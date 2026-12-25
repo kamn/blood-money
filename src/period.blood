@@ -150,7 +150,7 @@ pub fn parse_date_as(s: str, format: str) -> Option<Date> {
                 if !std.text.is_alphabetic(c.c) { break }
                 i += c.len
             }
-            let .Some(at) = name_index(MONTHS, std.text.lower(s[from..i])) else { return .None }
+            let .Some(at) = name_index(MONTHS, small_letters(s[from..i])) else { return .None }
             m = .Some(at.to_u32() + 1)
             continue
         }
@@ -251,8 +251,7 @@ pub fn parse_period(s: str, now: Now) -> Period fails { Fail } {
     let from = white_end(s, 0)
     while from < s.len() {
         let to = word_end(s, from)
-        let w = s[from..to].clone()
-        words.push(std.text.lower(w.replace("İ", "i\u{307}")))
+        words.push(small_letters(s[from..to]))
         from = white_end(s, to)
     }
     let p = Period {}
