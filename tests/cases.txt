@@ -1,0 +1,1430 @@
+### everyday
+2024/01/01 * Opening
+    Assets:Checking              $1,000.00
+    Equity:Opening
+
+2024/01/05 Grocer
+    ; :food:weekly:
+    Expenses:Food                   $45.10
+    Assets:Checking
+
+2024/01/20 ! (101) Landlord
+    Expenses:Rent                  $500.00  ; January
+    Assets:Checking
+
+2024/02/03 Grocer
+    Expenses:Food                   $30.00
+    Expenses:Home                    $9.99
+    Liabilities:Visa
+
+2024/02/15=2024/02/28 * Employer
+    Assets:Checking              $2,000.00
+    Income:Salary
+
+2024/03/02 Bookshop
+    ; Title: Dune
+    Expenses:Books                  $12.50
+    Assets:Cash
+$ bal
+           $2,442.40  Assets
+             $-12.50    Cash
+           $2,454.90    Checking
+          $-1,000.00  Equity:Opening
+             $597.59  Expenses
+              $12.50    Books
+              $75.10    Food
+               $9.99    Home
+             $500.00    Rent
+          $-2,000.00  Income:Salary
+             $-39.99  Liabilities:Visa
+--------------------
+                   0
+$ bal --flat
+             $-12.50  Assets:Cash
+           $2,454.90  Assets:Checking
+          $-1,000.00  Equity:Opening
+              $12.50  Expenses:Books
+              $75.10  Expenses:Food
+               $9.99  Expenses:Home
+             $500.00  Expenses:Rent
+          $-2,000.00  Income:Salary
+             $-39.99  Liabilities:Visa
+--------------------
+                   0
+$ bal --flat --no-total Expenses
+              $12.50  Expenses:Books
+              $75.10  Expenses:Food
+               $9.99  Expenses:Home
+             $500.00  Expenses:Rent
+$ bal --depth 1
+           $2,442.40  Assets
+          $-1,000.00  Equity
+             $597.59  Expenses
+          $-2,000.00  Income
+             $-39.99  Liabilities
+--------------------
+                   0
+$ bal --empty
+           $2,442.40  Assets
+             $-12.50    Cash
+           $2,454.90    Checking
+          $-1,000.00  Equity:Opening
+             $597.59  Expenses
+              $12.50    Books
+              $75.10    Food
+               $9.99    Home
+             $500.00    Rent
+          $-2,000.00  Income:Salary
+             $-39.99  Liabilities:Visa
+--------------------
+                   0
+$ bal not Expenses
+           $2,442.40  Assets
+             $-12.50    Cash
+           $2,454.90    Checking
+          $-1,000.00  Equity:Opening
+          $-2,000.00  Income:Salary
+             $-39.99  Liabilities:Visa
+--------------------
+            $-597.59
+$ bal Food or Rent
+             $575.10  Expenses
+              $75.10    Food
+             $500.00    Rent
+--------------------
+             $575.10
+$ bal expr 'amount > 100'
+           $3,000.00  Assets:Checking
+             $500.00  Expenses:Rent
+--------------------
+           $3,500.00
+$ bal --sort total
+          $-2,000.00  Income:Salary
+          $-1,000.00  Equity:Opening
+             $-39.99  Liabilities:Visa
+             $597.59  Expenses
+               $9.99    Home
+              $12.50    Books
+              $75.10    Food
+             $500.00    Rent
+           $2,442.40  Assets
+             $-12.50    Cash
+           $2,454.90    Checking
+--------------------
+                   0
+$ bal -C
+           $3,000.00  Assets:Checking
+          $-1,000.00  Equity:Opening
+          $-2,000.00  Income:Salary
+--------------------
+                   0
+$ bal -U
+            $-557.60  Assets
+             $-12.50    Cash
+            $-545.10    Checking
+             $597.59  Expenses
+              $12.50    Books
+              $75.10    Food
+               $9.99    Home
+             $500.00    Rent
+             $-39.99  Liabilities:Visa
+--------------------
+                   0
+$ bal -b 2024/02 -e 2024/03
+           $2,000.00  Assets:Checking
+              $39.99  Expenses
+              $30.00    Food
+               $9.99    Home
+          $-2,000.00  Income:Salary
+             $-39.99  Liabilities:Visa
+--------------------
+                   0
+$ bal -p 'last month'
+
+$ reg
+24-Jan-01 Opening               Assets:Checking           $1,000.00    $1,000.00
+                                Equity:Opening           $-1,000.00            0
+24-Jan-05 Grocer                Expenses:Food                $45.10       $45.10
+                                Assets:Checking             $-45.10            0
+24-Jan-20 Landlord              Expenses:Rent               $500.00      $500.00
+                                Assets:Checking            $-500.00            0
+24-Feb-03 Grocer                Expenses:Food                $30.00       $30.00
+                                Expenses:Home                 $9.99       $39.99
+                                Liabilities:Visa            $-39.99            0
+24-Feb-15 Employer              Assets:Checking           $2,000.00    $2,000.00
+                                Income:Salary            $-2,000.00            0
+24-Mar-02 Bookshop              Expenses:Books               $12.50       $12.50
+                                Assets:Cash                 $-12.50            0
+$ reg Food
+24-Jan-05 Grocer                Expenses:Food                $45.10       $45.10
+24-Feb-03 Grocer                Expenses:Food                $30.00       $75.10
+$ reg -M Expenses
+24-Jan-01 - 24-Jan-31           Expenses:Food                $45.10       $45.10
+                                Expenses:Rent               $500.00      $545.10
+24-Feb-01 - 24-Feb-29           Expenses:Food                $30.00      $575.10
+                                Expenses:Home                 $9.99      $585.09
+24-Mar-01 - 24-Mar-31           Expenses:Books               $12.50      $597.59
+$ reg --quarterly
+24-Jan-01 - 24-Mar-31           Assets:Cash                 $-12.50      $-12.50
+                                Assets:Checking           $2,454.90    $2,442.40
+                                Equity:Opening           $-1,000.00    $1,442.40
+                                Expenses:Books               $12.50    $1,454.90
+                                Expenses:Food                $75.10    $1,530.00
+                                Expenses:Home                 $9.99    $1,539.99
+                                Expenses:Rent               $500.00    $2,039.99
+                                Income:Salary            $-2,000.00       $39.99
+                                Liabilities:Visa            $-39.99            0
+$ reg -Y Checking
+24-Jan-01 - 24-Dec-31           Assets:Checking           $2,454.90    $2,454.90
+$ reg -W Food
+23-Dec-31 - 24-Jan-06           Expenses:Food                $45.10       $45.10
+24-Jan-28 - 24-Feb-03           Expenses:Food                $30.00       $75.10
+$ reg --related Food
+24-Jan-05 Grocer                Assets:Checking             $-45.10      $-45.10
+24-Feb-03 Grocer                Expenses:Home                 $9.99      $-35.11
+                                Liabilities:Visa            $-39.99      $-75.10
+$ reg --subtotal Expenses
+24-Jan-05 - 24-Mar-02           Expenses:Books               $12.50       $12.50
+                                Expenses:Food                $75.10       $87.60
+                                Expenses:Home                 $9.99       $97.59
+                                Expenses:Rent               $500.00      $597.59
+$ reg --head 2
+24-Jan-01 Opening               Assets:Checking           $1,000.00    $1,000.00
+                                Equity:Opening           $-1,000.00            0
+24-Jan-05 Grocer                Expenses:Food                $45.10       $45.10
+                                Assets:Checking             $-45.10            0
+$ reg --tail 2
+24-Feb-15 Employer              Assets:Checking           $2,000.00    $2,000.00
+                                Income:Salary            $-2,000.00            0
+24-Mar-02 Bookshop              Expenses:Books               $12.50       $12.50
+                                Assets:Cash                 $-12.50            0
+$ reg --sort -amount Expenses
+24-Jan-20 Landlord              Expenses:Rent               $500.00      $500.00
+24-Jan-05 Grocer                Expenses:Food                $45.10      $545.10
+24-Feb-03 Grocer                Expenses:Food                $30.00      $575.10
+24-Mar-02 Bookshop              Expenses:Books               $12.50      $587.60
+24-Feb-03 Grocer                Expenses:Home                 $9.99      $597.59
+$ reg --date-format %Y-%m-%d Books
+2024-03-02 Bookshop             Expenses:Books               $12.50       $12.50
+$ reg --invert Income
+24-Feb-15 Employer              Income:Salary             $2,000.00    $2,000.00
+$ reg @Grocer
+24-Jan-05 Grocer                Expenses:Food                $45.10       $45.10
+                                Assets:Checking             $-45.10            0
+24-Feb-03 Grocer                Expenses:Food                $30.00       $30.00
+                                Expenses:Home                 $9.99       $39.99
+                                Liabilities:Visa            $-39.99            0
+$ reg %food
+24-Jan-05 Grocer                Expenses:Food                $45.10       $45.10
+                                Assets:Checking             $-45.10            0
+$ reg %Title=Dune
+24-Mar-02 Bookshop              Expenses:Books               $12.50       $12.50
+                                Assets:Cash                 $-12.50            0
+$ reg --limit 'payee =~ /shop/'
+24-Mar-02 Bookshop              Expenses:Books               $12.50       $12.50
+                                Assets:Cash                 $-12.50            0
+$ reg --amount 'amount * 2' Food
+24-Jan-05 Grocer                Expenses:Food                $90.20       $90.20
+24-Feb-03 Grocer                Expenses:Food                $60.00      $150.20
+$ print
+2024/01/01 * Opening
+    Assets:Checking                        $1,000.00
+    Equity:Opening
+
+2024/01/05 Grocer
+    ; :food:weekly:
+    Expenses:Food                             $45.10
+    Assets:Checking
+
+2024/01/20 ! (101) Landlord
+    Expenses:Rent                            $500.00  ; January
+    Assets:Checking
+
+2024/02/03 Grocer
+    Expenses:Food                             $30.00
+    Expenses:Home                              $9.99
+    Liabilities:Visa
+
+2024/02/15=2024/02/28 * Employer
+    Assets:Checking                        $2,000.00
+    Income:Salary
+
+2024/03/02 Bookshop
+    ; Title: Dune
+    Expenses:Books                            $12.50
+    Assets:Cash
+$ csv Expenses
+"2024/01/05","","Grocer","Expenses:Food","$","45.1",""," :food:weekly:"
+"2024/01/20","101","Landlord","Expenses:Rent","$","500","!"," January"
+"2024/02/03","","Grocer","Expenses:Food","$","30","",""
+"2024/02/03","","Grocer","Expenses:Home","$","9.99","",""
+"2024/03/02","","Bookshop","Expenses:Books","$","12.5",""," Title: Dune"
+$ accounts
+Assets:Cash
+Assets:Checking
+Equity:Opening
+Expenses:Books
+Expenses:Food
+Expenses:Home
+Expenses:Rent
+Income:Salary
+Liabilities:Visa
+$ accounts --count
+1 Assets:Cash
+4 Assets:Checking
+1 Equity:Opening
+1 Expenses:Books
+2 Expenses:Food
+1 Expenses:Home
+1 Expenses:Rent
+1 Income:Salary
+1 Liabilities:Visa
+$ payees
+Bookshop
+Employer
+Grocer
+Landlord
+Opening
+$ tags
+Title
+food
+weekly
+$ commodities
+$
+$ reg --monthly --empty Rent
+24-Jan-01 - 24-Jan-31           Expenses:Rent               $500.00      $500.00
+$ reg --collapse
+
+$ reg --aux-date Salary
+24-Feb-28 Employer              Income:Salary            $-2,000.00   $-2,000.00
+$ reg --wide Books
+24-Mar-02 Bookshop                           Expenses:Books                                        $12.50               $12.50
+$ print Landlord
+### shares and prices
+P 2024/01/01 ACME $10.00
+P 2024/02/01 ACME $12.00
+P 2024/01/01 € $1.10
+
+2024/01/02 Buy
+    Assets:Broker              10 ACME @ $10.00
+    Assets:Cash
+
+2024/01/10 Buy more
+    Assets:Broker              5 ACME {$11.00} [2024/01/10] @ $11.00
+    Assets:Cash
+
+2024/02/02 Sell
+    Assets:Broker             -5 ACME {$11.00} [2024/01/10] @ $12.00
+    Assets:Cash                    $60.00
+    Income:Gain                    $-5.00
+
+2024/02/05 Exchange
+    Assets:Euro                 €100.00 @@ $110.00
+    Assets:Cash
+$ bal
+            $-205.00
+             10 ACME
+             €100.00  Assets
+             10 ACME    Broker
+            $-205.00    Cash
+             €100.00    Euro
+              $-5.00  Income:Gain
+--------------------
+            $-210.00
+             10 ACME
+             €100.00
+$ bal --lots
+            $-205.00
+10 ACME {$10.00} [2024/01/02]
+€100.00 {$1.10} [2024/02/05]  Assets
+10 ACME {$10.00} [2024/01/02]    Broker
+            $-205.00    Cash
+€100.00 {$1.10} [2024/02/05]    Euro
+              $-5.00  Income:Gain
+--------------------
+            $-210.00
+10 ACME {$10.00} [2024/01/02]
+€100.00 {$1.10} [2024/02/05]
+$ bal -B
+               $5.00  Assets
+             $100.00    Broker
+            $-205.00    Cash
+             $110.00    Euro
+              $-5.00  Income:Gain
+--------------------
+                   0
+$ bal -V
+              $25.00  Assets
+             $120.00    Broker
+            $-205.00    Cash
+             $110.00    Euro
+              $-5.00  Income:Gain
+--------------------
+              $20.00
+$ bal -X €
+              €22.73  Assets
+             €109.09    Broker
+            €-186.36    Cash
+             €100.00    Euro
+              €-4.55  Income:Gain
+--------------------
+              €18.18
+$ reg Broker
+24-Jan-02 Buy                   Assets:Broker               10 ACME      10 ACME
+24-Jan-10 Buy more              Assets:Broker                5 ACME      15 ACME
+24-Feb-02 Sell                  Assets:Broker               -5 ACME      10 ACME
+$ reg -B Broker
+24-Jan-02 Buy                   Assets:Broker               $100.00      $100.00
+24-Jan-10 Buy more              Assets:Broker                $55.00      $155.00
+24-Feb-02 Sell                  Assets:Broker               $-55.00      $100.00
+$ prices
+2024/01/01 ACME           $10.00
+2024/01/02 ACME           $10.00
+2024/01/10 ACME           $11.00
+2024/02/01 ACME           $12.00
+2024/02/02 ACME           $12.00
+2024/01/01 €               $1.10
+2024/02/05 €               $1.10
+$ print
+2024/01/02 Buy
+    Assets:Broker                            10 ACME @ $10.00
+    Assets:Cash
+
+2024/01/10 Buy more
+    Assets:Broker                       5 ACME {$11.00} [2024/01/10] @ $11.00
+    Assets:Cash
+
+2024/02/02 Sell
+    Assets:Broker                       -5 ACME {$11.00} [2024/01/10] @ $12.00
+    Assets:Cash                               $60.00
+    Income:Gain                               $-5.00
+
+2024/02/05 Exchange
+    Assets:Euro                              €100.00 @@ $110.00
+    Assets:Cash
+$ commodities
+$
+ACME
+€
+$ bal -G Broker
+              $20.00  Assets:Broker
+$ reg -V Broker
+24-Jan-02 Buy                   Assets:Broker               $100.00      $100.00
+24-Jan-10 Commodities revalued  <Revalued>                   $10.00      $110.00
+24-Jan-10 Buy more              Assets:Broker                $55.00      $165.00
+24-Feb-01 Commodities revalued  <Revalued>                   $15.00      $180.00
+24-Feb-02 Sell                  Assets:Broker               $-60.00      $120.00
+### budget and rules
+= /Food/
+    (Budget:Food)                 -1
+
+~ Monthly
+    Expenses:Food                  $100
+    Assets:Checking
+
+2024/01/05 Grocer
+    Expenses:Food                   $45
+    Assets:Checking
+
+2024/02/05 Grocer
+    Expenses:Food                  $145
+    Assets:Checking
+$ bal
+               $-190  Assets:Checking
+               $-190  Budget:Food
+                $190  Expenses:Food
+--------------------
+               $-190
+$ bal --real
+               $-190  Assets:Checking
+                $190  Expenses:Food
+--------------------
+                   0
+### strict
+account A
+2024/01/01 x
+    A                           $1
+    Typo
+$ bal --strict
+                  $1  A
+                 $-1  Typo
+--------------------
+                   0
+Warning: "j", line 3: Unknown commodity '$'
+Warning: "j", line 4: Unknown account 'Typo'
+### empty
+
+$ bal
+
+$ reg
+
+$ print
+### bugs we fixed: wrong answers
+2024/01/05 a
+    A                              $1
+    A:Sub                          $5
+    A2                             $7
+    B
+2024/01/06 b
+    A                              $2
+    A                           3 EUR
+    B
+$ !reg -M -s '^A$'
+24-Jan-01 - 24-Jan-31           A                                $3
+                                                              3 EUR           $3
+                                                                           3 EUR
+$ !accounts
+A
+A:Sub
+A2
+B
+$ !reg -S amount '^A$'
+24-Jan-05 a                     A                                $1           $1
+24-Jan-06 b                     A                                $2           $3
+                                A                             3 EUR           $3
+                                                                           3 EUR
+### bugs we fixed: misspelt setting
+commodity $
+    formt $1,000.00
+    ; a comment
+2024/01/01 a
+    A    $5
+    B
+$ !bal A
+                  $5  A
+Warning: "j", line 2: Ignoring unknown commodity setting 'formt'
+### where we differ: periods side by side, statements, close
+2024/01/05 * Pay
+    Assets:Bank            $1,000.00
+    Income:Job
+2024/01/20 Shop
+    Expenses:Food             $30.50
+    Assets:Bank
+2024/03/02 Trip
+    Expenses:Travel        100.00 EUR @ $1.10
+    Liabilities:Visa         $-60.00
+    Assets:Bank
+2024/03/03 Odd
+    Stuff:Thing                $5.00
+    Assets:Bank
+P 2024/03/31 EUR $1.20
+$ !bal -M
+                     2024-01  2024-02     2024-03       Total
+Assets:Bank          $969.50        0     $-55.00     $914.50
+Expenses:Food         $30.50        0           0      $30.50
+Expenses:Travel            0        0  100.00 EUR  100.00 EUR
+Income:Job        $-1,000.00        0           0  $-1,000.00
+Liabilities:Visa           0        0     $-60.00     $-60.00
+Stuff:Thing                0        0       $5.00       $5.00
+Total                      0        0    $-110.00    $-110.00
+                                       100.00 EUR  100.00 EUR
+$ !bal -M -X $ --depth 1
+                2024-01  2024-02  2024-03       Total
+Assets          $969.50        0  $-55.00     $914.50
+Expenses         $30.50        0  $120.00     $150.50
+Income       $-1,000.00        0        0  $-1,000.00
+Liabilities           0        0  $-60.00     $-60.00
+Stuff                 0        0    $5.00       $5.00
+Total                 0        0   $10.00      $10.00
+$ !is -M
+                     2024-01  2024-02      2024-03        Total
+Income
+  Income:Job       $1,000.00        0            0    $1,000.00
+  Total            $1,000.00        0            0    $1,000.00
+Expenses
+  Expenses:Food       $30.50        0            0       $30.50
+  Expenses:Travel          0        0   100.00 EUR   100.00 EUR
+  Total               $30.50        0   100.00 EUR       $30.50
+                                                     100.00 EUR
+Net                  $969.50        0  -100.00 EUR      $969.50
+                                                    -100.00 EUR
+Warning: left out, as their names do not say whether they are assets, liabilities, equity, income or expenses: Stuff:Thing. Say so in the journal with "account NAME" and below it "    note type: income".
+$ !is -p 2024 --quarterly -X $
+                      2024Q1  2024Q2  2024Q3  2024Q4      Total
+Income
+  Income:Job       $1,000.00       0       0       0  $1,000.00
+  Total            $1,000.00       0       0       0  $1,000.00
+Expenses
+  Expenses:Food       $30.50       0       0       0     $30.50
+  Expenses:Travel    $120.00       0       0       0    $120.00
+  Total              $150.50       0       0       0    $150.50
+Net                  $849.50       0       0       0    $849.50
+Warning: left out, as their names do not say whether they are assets, liabilities, equity, income or expenses: Stuff:Thing. Say so in the journal with "account NAME" and below it "    note type: income".
+$ !bs -M
+                    2024-01-31  2024-02-29  2024-03-31
+Assets
+  Assets:Bank          $969.50     $969.50     $914.50
+  Total                $969.50     $969.50     $914.50
+Liabilities
+  Liabilities:Visa           0           0      $60.00
+  Total                      0           0      $60.00
+Net                    $969.50     $969.50     $854.50
+Warning: left out, as their names do not say whether they are assets, liabilities, equity, income or expenses: Stuff:Thing. Say so in the journal with "account NAME" and below it "    note type: income".
+$ !bs -b 2024/03/01 -e 2024/03/03
+                    2024-03-02
+Assets
+  Assets:Bank          $919.50
+  Total                $919.50
+Liabilities
+  Liabilities:Visa      $60.00
+  Total                 $60.00
+Net                    $859.50
+$ !bs --json
+{"report":"balancesheet",
+"periods":[{"at_end_of":"2024-06-15"}],
+"sections":[
+{"name":"Assets","accounts":[
+  {"account":"Assets:Bank","amounts":[[{"commodity":"$","quantity":"914.50"}]]}],
+ "sum":{"amounts":[[{"commodity":"$","quantity":"914.50"}]]}},
+{"name":"Liabilities","accounts":[
+  {"account":"Liabilities:Visa","amounts":[[{"commodity":"$","quantity":"60.00"}]]}],
+ "sum":{"amounts":[[{"commodity":"$","quantity":"60.00"}]]}}],
+"net":{"amounts":[[{"commodity":"$","quantity":"854.50"}]]},
+"left_out":["Stuff:Thing"]}
+{"warning":{"message":"left out, as their names do not say whether they are assets, liabilities, equity, income or expenses: Stuff:Thing. Say so in the journal with \"account NAME\" and below it \"    note type: income\".","file":null,"line":null}}
+$ !reg -M --json Travel
+[
+{"date":"2024-03-01","payee":"- 24-Mar-31","code":null,"state":"uncleared","account":"Expenses:Travel","amount":[{"commodity":"EUR","quantity":"100.00"}],"total":[{"commodity":"EUR","quantity":"100.00"}],"note":null,"tags":{},"file":null,"line":null}
+]
+$ !close -p 2024
+2024/12/31 * Closing
+    ; Closing: 2024/12/31
+    Expenses:Food                                  $-30.50
+    Expenses:Travel                            -100.00 EUR
+    Income:Job                                   $1,000.00
+    Equity:Retained Earnings
+$ !bal -M --sort amount
+Error: --sort does not work in this report
+[exit 1]
+### where we differ: envelopes
+~ Monthly
+    Expenses:Food     $400
+    Expenses:Fun      $100
+    Assets:Checking
+~ Yearly
+    Expenses          $30
+    Assets:Checking
+
+2024/01/10 a
+    Expenses:Food:Out  $350
+    Assets:Checking
+2024/02/10 b
+    Expenses:Food     $420
+    Expenses:Fun      $250
+    Expenses:Car      $30
+    Assets:Checking
+$ !envelopes -e 2024/02/01
+Envelopes, 2024-01
+               Before  Added  Spent  Left
+Expenses            0    $30      0   $30
+Expenses:Food       0   $400   $350   $50
+Expenses:Fun        0   $100      0  $100
+Total               0   $530   $350  $180
+$ !envelopes -e 2024/03/01
+Envelopes, 2024-02
+               Before  Added  Spent  Left
+Expenses          $30      0    $30     0
+Expenses:Food     $50   $400   $420   $30
+Expenses:Fun     $100   $100   $250  $-50
+Total            $180   $500   $700  $-20
+$ !envelopes Food
+Envelopes, 2024-06
+               Before  Added  Spent   Left
+Expenses:Food   $1230   $400      0  $1630
+Total           $1230   $400      0  $1630
+$ !envelopes Food --json -b 2024/02/01 -e 2024/03/01
+{"from":"2024-02-01","to":"2024-02-29","envelopes":[{"account":"Expenses:Food","before":[{"commodity":"$","quantity":"50"}],"added":[{"commodity":"$","quantity":"400"}],"spent":[{"commodity":"$","quantity":"420"}],"left":[{"commodity":"$","quantity":"30"}]}],"total":{"before":[{"commodity":"$","quantity":"50"}],"added":[{"commodity":"$","quantity":"400"}],"spent":[{"commodity":"$","quantity":"420"}],"left":[{"commodity":"$","quantity":"30"}]},"spent_without_envelope":[]}
+### bugs we fixed: print keeps the lot that is sold
+2024/01/01 buy
+    Broker  10 ABC @ $5.00
+    Cash
+2024/02/01 sell
+    Broker  -4 ABC {$5.00} [2024/01/01] @ $7.00
+    Cash  $28.00
+    Income:Gain
+$ !print @sell
+2024/02/01 sell
+    Broker                              -4 ABC {$5.00} [2024/01/01] @ $7.00
+    Cash                                      $28.00
+    Income:Gain
+### bugs we fixed: a currency nobody showed the decimals of
+P 2024/01/01 EUR $2.10
+2024/01/02 x
+    A  $1.00
+    B
+$ !bal A -X EUR --no-total
+       EUR0.47619048  A
+$ !bal A -X EUR --json
+{"report":"balance",
+"periods":[{"first_day":"2024-01-02","last_day":"2024-01-02"}],
+"sections":[
+{"name":"Accounts","accounts":[
+  {"account":"A","amounts":[[{"commodity":"EUR","quantity":"0.47619048"}]]}],
+ "sum":{"amounts":[[{"commodity":"EUR","quantity":"0.47619048"}]]}}]}
+### where we differ: what looks odd
+2024/01/01 Shop
+    Expenses:Food  $10
+    Assets:Bank
+2024/01/02 Shop
+    Expenses:Food  $12
+    Assets:Bank
+2024/01/03 Shop
+    Expenses:Food  $10
+    Assets:Bank
+2024/02/01 Shop
+    Expenses:Food  $1200
+    Assets:Bank
+2024/02/02 The shop
+    Expenses:Fodo  $1200
+    Assets:Bank
+2024/03/01 Bank
+    Assets:Euro  100 EUR
+    Assets:Bank  $-1100
+2042/03/01 Shop
+    Expenses:Food  $11
+    Assets:Bank
+$ !check
+line 10, 2024/02/01 Shop: $1200 in Expenses:Food is more than 10 times the most before with this payee, $12
+line 13, 2024/02/02 The shop: The same amount as in 2024/02/01 Shop (line 10)
+line 13, 2024/02/02 The shop: Expenses:Fodo is used once, and is nearly Expenses:Food, used 5 times
+line 16, 2024/03/01 Bank: No rate for this exchange: write what one EUR costs, as in "100 EUR @ $1.10", or all of it, as in "100 EUR @@ $110.00"
+line 19, 2042/03/01 Shop: This is 6468 days ahead
+$ !check --json
+{"warnings":[{"code":"large-amount","message":"$1200 in Expenses:Food is more than 10 times the most before with this payee, $12","file":"j","line":10},{"code":"possible-repeat","message":"The same amount as in 2024/02/01 Shop (line 10)","file":"j","line":13},{"code":"similar-account","message":"Expenses:Fodo is used once, and is nearly Expenses:Food, used 5 times","file":"j","line":13},{"code":"no-rate","message":"No rate for this exchange: write what one EUR costs, as in \"100 EUR @ $1.10\", or all of it, as in \"100 EUR @@ $110.00\"","file":"j","line":16},{"code":"odd-date","message":"This is 6468 days ahead","file":"j","line":19}]}
+### where we differ: a mistyped year
+1400/01/01 a
+    A  $1
+    B
+9999/12/30 b
+    A  $1
+    B
+$ !reg --daily --empty A
+Error: More than 100,000 periods: use longer ones, or --begin and --end
+[exit 1]
+$ !bal -D
+Error: More than 10,000 periods: use longer ones, or --begin and --end
+[exit 1]
+### notes and tags in JSON
+2024/03/01 Hotel
+    ; two "nights"
+    ; :travel:work:
+    ; project: kitchen
+    ; miles:: 120
+    Travel     $200  ; near the station :late:
+    Tools      $50  ; Project: garden
+    Bank
+
+$ !reg --json Travel Tools
+[
+{"date":"2024-03-01","payee":"Hotel","code":null,"state":"uncleared","account":"Travel","amount":[{"commodity":"$","quantity":"200"}],"total":[{"commodity":"$","quantity":"200"}],"note":"two \"nights\"\nnear the station :late:","tags":{"late":null,"miles":"120","project":"kitchen","travel":null,"work":null},"file":"j","line":6},
+{"date":"2024-03-01","payee":"Hotel","code":null,"state":"uncleared","account":"Tools","amount":[{"commodity":"$","quantity":"50"}],"total":[{"commodity":"$","quantity":"250"}],"note":"two \"nights\"","tags":{"miles":"120","Project":"garden","travel":null,"work":null},"file":"j","line":7}
+]
+### other syntax
+account Assets:Checking
+    alias chk
+    note Everyday account
+commodity $
+    format $1,000.00
+payee Shop
+    alias ^SHOP.*
+tag Ref
+alias food=Expenses:Food
+bucket Assets:Checking
+apply tag trip
+apply account Personal
+2024-01-01 SHOP 123
+    food                        $1000
+end apply account
+end apply tag
+comment
+2024-01-01 not read
+end comment
+; a note
+2024-01-02 Split
+    Expenses:A                  ($10 / 4)
+    Expenses:B                  ($5 * 2)
+    [Savings]                   $1
+    [chk]                       $-1
+    (Memo)                      7 widgets
+    chk
+2024-01-03 Check
+    chk                          = $-1,013.50
+    Expenses:Adjust
+Y 2023
+05/06 Old
+    Expenses:A                  $1
+$ bal
+          $-1,015.50  Assets:Checking
+           $1,014.50  Expenses
+               $3.50    A
+               $1.00    Adjust
+              $10.00    B
+           $1,000.00    Food
+           7 widgets  Memo
+               $1.00  Savings
+--------------------
+           7 widgets
+$ reg
+24-Jan-01 Shop                  Expenses:Food             $1,000.00    $1,000.00
+                                Assets:Checking          $-1,000.00            0
+24-Jan-02 Split                 Expenses:A                    $2.50        $2.50
+                                Expenses:B                   $10.00       $12.50
+                                [Savings]                     $1.00       $13.50
+                                [Assets:Checking]            $-1.00       $12.50
+                                (Memo)                    7 widgets       $12.50
+                                                                       7 widgets
+                                Assets:Checking             $-12.50    7 widgets
+24-Jan-03 Check                 Assets:Checking              $-1.00       $-1.00
+                                                                       7 widgets
+                                Expenses:Adjust               $1.00    7 widgets
+23-May-06 Old                   Expenses:A                    $1.00        $1.00
+                                                                       7 widgets
+                                Assets:Checking              $-1.00    7 widgets
+$ print
+2024/01/01 Shop
+    Expenses:Food                          $1,000.00
+    Assets:Checking
+
+2024/01/02 Split
+    Expenses:A                             ($10 / 4)
+    Expenses:B                              ($5 * 2)
+    [Savings]                                  $1.00
+    [Assets:Checking]                         $-1.00
+    (Memo)                                 7 widgets
+    Assets:Checking
+
+2024/01/03 Check
+    Assets:Checking                           $-1.00 = $-1,013.50
+    Expenses:Adjust
+
+2023/05/06 Old
+    Expenses:A                                 $1.00
+    Assets:Checking
+$ accounts
+Assets:Checking
+Expenses:A
+Expenses:Adjust
+Expenses:B
+Expenses:Food
+Memo
+Savings
+$ payees
+Check
+Old
+Shop
+Split
+$ tags
+trip
+### numbers
+D $1,000.00
+2024/01/01 Mixed
+    A                           1.000,50 EUR
+    B                           -0.333333 BTC
+    C                           0.333333 BTC
+    D
+2024/01/02 Large
+    A                           $123,456,789,012,345,678,901,234,567,890.12
+    D
+$ bal
+$123,456,789,012,345,678,901,234,567,890.12
+        1.000,50 EUR  A
+       -0.333333 BTC  B
+        0.333333 BTC  C
+$-123,456,789,012,345,678,901,234,567,890.12
+       -1.000,50 EUR  D
+--------------------
+                   0
+$ reg
+24-Jan-01 Mixed                 A                      1.000,50 EUR 1.000,50 EUR
+                                B                      -0.333333 BTC -0.333333 BTC
+                                                                    1.000,50 EUR
+                                C                      0.333333 BTC 1.000,50 EUR
+                                D                      -1.000,50 EUR            0
+24-Jan-02 Large                 A                      $123,456,789,012,345,678,901,234,567,890.12 $123,456,789,012,345,678,901,234,567,890.12
+                                D                      $-123,456,789,012,345,678,901,234,567,890.12            0
+### sql
+2024/01/05 Grocer
+    ; Trip: Rome
+    Expenses:Food                   $45.10
+    Assets:Checking
+
+2024/02/03 * (12) Hotel
+    Expenses:Travel              100.00 EUR @ $1.10
+    Assets:Checking
+
+2024/02/09 Grocer
+    Expenses:Food                   $30.00
+    Expenses:Home                   $10.00
+    Assets:Checking
+$ !sql 'select payee, sum(amount) from postings where account like '\''Expenses:%'\'' group by payee order by 2 desc limit 5'
+payee   sum(amount)
+Grocer       $85.10
+Hotel    100.00 EUR
+$ !sql 'select payee, sum(amount), count(*) as n from postings group by payee' --json
+[
+{"payee":"Grocer","sum(amount)":[],"n":5},
+{"payee":"Hotel","sum(amount)":[{"commodity":"$","quantity":"-110.00"},{"commodity":"EUR","quantity":"100.00"}],"n":2}
+]
+$ !sql 'select month, commodity, sum(quantity) as total, avg(quantity) from posts where quantity > 0 group by 1, 2'
+month    commodity  total  avg(quantity)
+2024-01  $           45.1           45.1
+2024-02  $             40             20
+2024-02  EUR          100            100
+$ !sql 'SELECT DISTINCT payee, code, tag('\''trip'\'') AS trip FROM postings ORDER BY payee DESC'
+payee   code  trip
+Hotel   12
+Grocer        Rome
+Grocer
+$ !sql 'select account, sum(amount) from postings group by account having sum(amount) > 50' -X $
+account          sum(amount)
+Expenses:Food         $75.10
+Expenses:Travel      $110.00
+$ !sql 'select sum(quantity), count(*) from postings where payee = '\''Nobody'\''' --json
+[
+{"sum(quantity)":null,"count(*)":0}
+]
+$ !sql 'select 0.1 + 0.2 = 0.3, 1/3*3, 7/2, round(-2.5) from postings limit 1'
+0.1 + 0.2 = 0.3  1/3*3  7/2  round(-2.5)
+              1      1  3.5           -3
+### rules apply to later entries only
+2024/01/01 Before
+    Expenses:Food                   $10.00
+    Assets:Cash
+
+= Expenses:Food
+    (Budget:Food)                      -1
+
+2024/01/02 After
+    Expenses:Food                   $20.00
+    Assets:Cash
+$ !bal Budget
+             $-20.00  Budget:Food
+### the cost of a lot is a price of that day
+2024/01/01 Buy
+    Assets:Shares                100 FOO {$2.00}
+    Assets:Cash                   $-200.00
+$ !reg -V
+24-Jan-01 Buy                   Assets:Shares               $200.00      $200.00
+                                Assets:Cash                $-200.00            0
+$ !prices
+2024/01/01 FOO             $2.00
+### basis goes before market value
+P 2024/01/01 $ 2 EUR
+2024/01/01 Buy
+    Assets:Shares                 10 FOO {$1.00} @ $10.00
+    Assets:Cash
+$ !bal -B
+                   0  Assets
+                $-10    Cash
+                 $10    Shares
+--------------------
+                   0
+$ !bal -B -H
+                   0  Assets
+                $-10    Cash
+                 $10    Shares
+--------------------
+                   0
+$ !bal -B -X EUR
+                   0  Assets
+             -20 EUR    Cash
+              20 EUR    Shares
+--------------------
+                   0
+### of wide and columns the last counts
+2024/01/01 Buy
+    A                              $1.00
+    B
+$ !reg --columns 60 --wide
+24-Jan-01 Buy                                A                                                      $1.00                $1.00
+                                             B                                                     $-1.00                    0
+$ !reg --wide --columns 60
+24-Jan-01 Buy            A                   $1.00     $1.00
+                         B                  $-1.00         0
+### bugs we fixed: revaluation keeps every adjustment
+P 2024/01/01 X $10
+P 2024/02/01 X $12.345
+P 2024/03/01 X $9.1
+2024/01/02 a
+    A                           3 X @ $10
+    B
+2024/02/10 b
+    A                           2 X @ $12
+    B
+2024/03/05 c
+    A                           -1 X @ $9
+    B
+$ reg --unround -V -H
+24-Jan-02 a                     A                               $30          $30
+                                B                              $-30            0
+24-Feb-10 b                     A                               $24          $24
+                                B                              $-24            0
+24-Mar-05 c                     A                               $-9          $-9
+                                B                                $9            0
+$ reg -V -H
+24-Jan-02 a                     A                               $30          $30
+                                B                              $-30            0
+24-Feb-10 b                     A                               $24          $24
+                                B                              $-24            0
+24-Mar-05 c                     A                               $-9          $-9
+                                B                                $9            0
+$ !reg -G
+24-Feb-01 Commodities revalued  <Revalued>                   $7.035       $7.035
+24-Feb-10 Commodities revalued  <Revalued>                  $-1.035           $6
+24-Mar-01 Commodities revalued  <Revalued>                   $-14.5        $-8.5
+24-Mar-05 Commodities revalued  <Revalued>                    $-0.5          $-9
+### bugs we fixed: unusable period that nothing uses
+~ every 0 days
+    A                           $1
+    B
+2024/01/01 x
+    A                           $5
+    B
+$ bal
+                  $5  A
+                 $-5  B
+--------------------
+                   0
+### found by mutation: ways to ask
+2024/01/02 (12) Corner Shop  ; weekly run
+    ; Project: garden
+    Food  $10.00
+    Bank
+2024/01/03 (77) Shop
+    Food  $20.00  ; :treat:
+    Fun  $5.00
+    Bank
+2024/01/04 Boss
+    Bank  $100.00
+    Job
+$ !reg payee corner
+24-Jan-02 Corner Shop           Food                         $10.00       $10.00
+                                Bank                        $-10.00            0
+$ !reg desc /corner/ and Food
+24-Jan-02 Corner Shop           Food                         $10.00       $10.00
+$ !reg code 77 and Food
+24-Jan-03 Shop                  Food                         $20.00       $20.00
+$ !reg '#12'
+24-Jan-02 Corner Shop           Food                         $10.00       $10.00
+                                Bank                        $-10.00            0
+$ !reg note weekly
+24-Jan-02 Corner Shop           Food                         $10.00       $10.00
+                                Bank                        $-10.00            0
+$ !reg tag treat
+24-Jan-03 Shop                  Food                         $20.00       $20.00
+$ !reg Food Fun
+24-Jan-02 Corner Shop           Food                         $10.00       $10.00
+24-Jan-03 Shop                  Food                         $20.00       $30.00
+                                Fun                           $5.00       $35.00
+$ !reg Food and @Corner or Job
+24-Jan-02 Corner Shop           Food                         $10.00       $10.00
+24-Jan-04 Boss                  Job                        $-100.00      $-90.00
+$ !reg '(' Food or Fun ')' and not @Corner
+24-Jan-03 Shop                  Food                         $20.00       $20.00
+                                Fun                           $5.00       $25.00
+$ !reg Food --limit 'note'
+24-Jan-02 Corner Shop           Food                         $10.00       $10.00
+24-Jan-03 Shop                  Food                         $20.00       $30.00
+$ !reg --limit '(payee =~ /shop/) & (amount > 5)'
+24-Jan-02 Corner Shop           Food                         $10.00       $10.00
+24-Jan-03 Shop                  Food                         $20.00       $30.00
+$ !reg --limit 'code == "77" && !(account =~ /Bank/)'
+24-Jan-03 Shop                  Food                         $20.00       $20.00
+                                Fun                           $5.00       $25.00
+$ !reg --cost Food
+24-Jan-02 Corner Shop           Food                         $10.00       $10.00
+24-Jan-03 Shop                  Food                         $20.00       $30.00
+$ !print --sort account
+2024/01/04 Boss
+    Bank                                     $100.00
+    Job
+
+2024/01/02 (12) Corner Shop
+    ; weekly run
+    ; Project: garden
+    Food                                      $10.00
+    Bank
+
+2024/01/03 (77) Shop
+    Food                                      $20.00  ; :treat:
+    Fun                                        $5.00
+    Bank
+$ !print --sort -amount
+2024/01/04 Boss
+    Bank                                     $100.00
+    Job
+
+2024/01/03 (77) Shop
+    Food                                      $20.00  ; :treat:
+    Fun                                        $5.00
+    Bank
+
+2024/01/02 (12) Corner Shop
+    ; weekly run
+    ; Project: garden
+    Food                                      $10.00
+    Bank
+### found by mutation: less usual lines
+year 2023
+02/28 a
+    A  1 X
+    B
+apply year 2020
+02/29 b
+    A  1 X  ; [02/29=03/05]
+    B  ; [=2020/03/06] but [12] is not a date
+end apply year
+12/31 c
+    A  "odd name 1" 5
+    B
+2024/12/30 d
+    A  0.5 Y
+    B
+2024/12/30 e
+    A  2 Z @ $3.00
+    B
+$ !reg A
+23-Feb-28 a                     A                               1 X          1 X
+20-Feb-29 b                     A                               1 X          2 X
+23-Dec-31 c                     A                      "odd name 1" 5          2 X
+                                                                  "odd name 1" 5
+24-Dec-30 d                     A                             0.5 Y          2 X
+                                                                           0.5 Y
+                                                                  "odd name 1" 5
+24-Dec-30 e                     A                               2 Z          2 X
+                                                                           0.5 Y
+                                                                             2 Z
+                                                                  "odd name 1" 5
+### found by mutation: dates and weeks
+2020/02/29 a
+    A  1
+    B
+2100/02/28 b
+    A  2
+    B
+2020/12/31 c
+    A  4
+    B
+2021/01/03 d
+    A  8
+    B
+2024/12/30 e
+    A  16
+    B
+$ !reg --sort date A
+20-Feb-29 a                     A                                 1            1
+20-Dec-31 c                     A                                 4            5
+21-Jan-03 d                     A                                 8           13
+24-Dec-30 e                     A                                16           29
+00-Feb-28 b                     A                                 2           31
+$ !reg -W --sort date A -e 2025/01/10
+20-Feb-23 - 20-Feb-29           A                                 1            1
+20-Dec-27 - 21-Jan-02           A                                 4            5
+21-Jan-03 - 21-Jan-09           A                                 8           13
+24-Dec-29 - 25-Jan-04           A                                16           29
+$ !reg A -b 2020/12/30 -e 2021/01/04
+20-Dec-31 c                     A                                 4            4
+21-Jan-03 d                     A                                 8           12
+$ !bal A -p '2020'
+                   5  A
+$ !bal A -p 'every 2 days from 2020/12/30 to 2021/01/04'
+       2020-12-30..2020-12-31  2021-01-01..2021-01-02  2021-01-03  Total
+A                           4                       0           8     12
+Total                       4                       0           8     12
+### found by mutation: prices
+P 2024/01/01 09:00:00 X $1.00
+P 2024/01/01 17:30:59 X $2.00
+P 2024/01/01 12:00:00 X $3.00
+P 2024/01/05 X $4.00
+P 2024/01/05 Y $9.00
+2024/01/02 a
+    A  10 X {$1.50} [2024/01/01] (first) @ $2.50
+    B
+2024/01/03 b
+    A  -4 X {$1.50} [2024/01/01] (first) @ $3.00
+    B  $12.00
+    Gain
+$ !prices
+2024/01/01 X               $2.00
+2024/01/02 X               $2.50
+2024/01/03 X               $3.00
+2024/01/05 X               $4.00
+$ !prices X -b 2024/01/02 -e 2024/01/05
+2024/01/02 X               $2.50
+2024/01/03 X               $3.00
+$ !bal -V A -e 2024/01/02 -b 2024/01/01
+
+$ !bal --lots
+6 X {$1.50} [2024/01/01] (first)  A
+              $-3.00  B
+              $-6.00  Gain
+--------------------
+              $-9.00
+6 X {$1.50} [2024/01/01] (first)
+$ !print
+2024/01/02 a
+    A                                   10 X {$1.50} [2024/01/01] (first) @ $2.50
+    B
+
+2024/01/03 b
+    A                                   -4 X {$1.50} [2024/01/01] (first) @ $3.00
+    B                                         $12.00
+    Gain
+$ !commodities --count
+3 $
+2 X
+### found by mutation: names that have to be declared
+payee Shop
+tag Good
+account A
+account B
+commodity $
+2024/01/01 Shop  ; Good: 1
+    A  $1
+    B
+2024/01/02 Shp  ; Bad: 1
+    A  $1  ; :Worse:
+    B
+$ !bal --strict --flat
+                  $2  A
+                 $-2  B
+--------------------
+                   0
+Warning: "j", line 11: Unknown payee 'Shp'
+Warning: "j", line 11: Unknown metadata tag 'Bad'
+Warning: "j", line 11: Unknown metadata tag 'Worse'
+### found by mutation: check
+2024/01/01 Shop
+    Expenses:Food  $10
+    Assets:Bank
+2024/01/02 Shop
+    Expenses:Food  $11
+    Assets:Bank
+2024/01/20 Shop
+    Expenses:Food  $12
+    Assets:Bank
+2024/02/01 Shop
+    Expenses:Food  $120
+    Assets:Bank
+2024/03/01 Shop
+    Expenses:Foodie  $13
+    Assets:Bank
+2024/06/01 Other
+    Expenses:Food  $1201
+    Assets:Bank
+2023/05/30 Late
+    Expenses:Food  $14
+    Assets:Bank
+2023/06/02 Not late
+    Expenses:Food  $15
+    Assets:Bank
+$ !check
+Nothing looks odd.
+### budget
+~ Monthly
+    Income:Job  $-3000
+    Expenses:Food  $400
+    Expenses:Fun  $100
+    Assets:Savings  $500
+    Assets:Bank
+2024/01/01 Boss
+    Assets:Bank  $3100
+    Income:Job
+2024/01/05 Shop
+    Expenses:Food:Market  $450  ; Project: garden
+    Assets:Bank
+2024/01/06 Vet
+    Expenses:Pets  $25  ; Project: house
+    Assets:Bank
+2024/02/01 Save
+    Assets:Savings  $400
+    Assets:Bank
+2024/02/03 Trip
+    ; Project: garden
+    Expenses:Food  100 EUR @ $1.10
+    Assets:Bank
+$ !budget -p 2024/01
+Budget, 2024-01
+                  Planned  Actual   Left
+Income
+  Income:Job        $3000   $3100  $-100
+  Total             $3000   $3100  $-100
+Expenses
+  Expenses:Food      $400    $450   $-50
+  Expenses:Fun       $100       0   $100
+  Total              $500    $450    $50
+Other
+  Assets:Savings     $500       0   $500
+  Total              $500       0   $500
+Not planned
+  Expenses:Pets         0     $25   $-25
+$ !budget -e 2024/03/01 Food
+Budget, 2024-02
+                 Planned   Actual      Left
+Expenses
+  Expenses:Food     $400  100 EUR      $400
+                                   -100 EUR
+  Total             $400  100 EUR      $400
+                                   -100 EUR
+$ !budget -b 2024/01/01 -e 2024/03/01 --no-total -X $
+Error: --exchange does not work in this report
+[exit 1]
+$ !bal Expenses --pivot Project -M
+        2024-01  2024-02    Total
+garden     $450  100 EUR     $450
+                          100 EUR
+house       $25        0      $25
+Total      $475  100 EUR     $475
+                          100 EUR
+$ !cashflow -M
+                        2024-01  2024-02  Total
+Income
+  Income:Job              $3100        0  $3100
+  Total                   $3100        0  $3100
+Expenses
+  Expenses:Food               0    $-110  $-110
+  Expenses:Food:Market    $-450        0  $-450
+  Expenses:Pets            $-25        0   $-25
+  Total                   $-475    $-110  $-585
+Net                       $2625    $-110  $2515
+$ !cashflow -p 2024/01
+                        2024-01
+Income
+  Income:Job              $3100
+  Total                   $3100
+Expenses
+  Expenses:Food:Market    $-450
+  Expenses:Pets            $-25
+  Total                   $-475
+Net                       $2625
+$ !bal --now 2024/02/10 --forecast 2024/05/01 -M Savings Food
+                      2024-01  2024-02  2024-03  2024-04    Total
+Assets:Savings              0     $400     $500     $500    $1400
+Expenses:Food               0  100 EUR     $400     $400     $800
+                                                          100 EUR
+Expenses:Food:Market     $450        0        0        0     $450
+Total                    $450     $400     $900     $900    $2650
+                               100 EUR                    100 EUR
+Not in the forecast: what is still to come of the plan of 2024-02-01, as there are entries up to 2024-02-03. Look at it with budget
+$ !reg --now 2024/02/10 --forecast 2024/04/01 Savings
+24-Feb-01 Save                  Assets:Savings                 $400         $400
+24-Mar-01 Forecast              Assets:Savings                 $500         $900
+Not in the forecast: what is still to come of the plan of 2024-02-01, as there are entries up to 2024-02-03. Look at it with budget
+### gains
+2022/01/10 Buy
+    Assets:Broker  10 ACME @ $10
+    Assets:Bank
+2023/02/01 Buy
+    Assets:Broker  10 ACME @ $20
+    Assets:Bank
+2023/01/10 Sell
+    Assets:Broker  -4 ACME {$10} [2022/01/10] @ $30
+    Assets:Bank  $120
+    Income:Gains
+2024/02/01 Sell
+    Assets:Broker  -6 ACME {$10} [2022/01/10] @ $30
+    Assets:Broker  -2 ACME {$20} [2023/02/01] @@ $59
+    Assets:Bank  $239
+    Income:Gains
+$ !gains
+                                                          Cost  Proceeds  Gain
+2023/01/10  4 ACME bought 2022/01/10                       $40      $120   $80
+2024/02/01  6 ACME bought 2022/01/10, over a year before   $60      $180  $120
+2024/02/01  2 ACME bought 2023/02/01                       $40       $59   $19
+Total                                                     $140      $359  $219
+$ !gains -p 2023
+                                      Cost  Proceeds  Gain
+2023/01/10  4 ACME bought 2022/01/10   $40      $120   $80
+Total                                  $40      $120   $80
+$ !gains --json -b 2024/02/01
+{"sales":[{"date":"2024-02-01","account":"Assets:Broker","commodity":"ACME","quantity":"6","bought":"2022-01-10","over_a_year":true,"cost":[{"commodity":"$","quantity":"60"}],"proceeds":[{"commodity":"$","quantity":"180"}],"gain":[{"commodity":"$","quantity":"120"}],"file":"j","line":12},
+{"date":"2024-02-01","account":"Assets:Broker","commodity":"ACME","quantity":"2","bought":"2023-02-01","over_a_year":false,"cost":[{"commodity":"$","quantity":"40"}],"proceeds":[{"commodity":"$","quantity":"59"}],"gain":[{"commodity":"$","quantity":"19"}],"file":"j","line":13}],"total":{"cost":[{"commodity":"$","quantity":"100"}],"proceeds":[{"commodity":"$","quantity":"239"}],"gain":[{"commodity":"$","quantity":"139"}]},"cost_unknown":0}
+$ !gains Nowhere
+Nothing was sold.
+### time tracking
+i 2024/02/01 09:00:00 Work:Garden  Dug a hole
+o 2024/02/01 10:30:00
+i 2024/02/01 11:00:00 Work:House  Paint  ; Project: x
+o 2024/02/01 13:15:00
+i 2024/02/01 23:30 Work:Garden
+i 2024/02/01 23:45 Work:House
+o 2024/02/02 0:30 Work:Garden
+o 2024/02/02 1:00
+$ !bal
+               6.00h  Work
+               2.50h    Garden
+               3.50h    House
+--------------------
+               6.00h
+$ !reg
+24-Feb-01 Dug a hole            (Work:Garden)                 1.50h        1.50h
+24-Feb-01 Paint                 (Work:House)                  2.25h        3.75h
+24-Feb-01                       (Work:Garden)                 1.00h        4.75h
+24-Feb-01                       (Work:House)                  1.25h        6.00h
+$ !print
+2024/02/01 Dug a hole
+    (Work:Garden)                              1.50h
+
+2024/02/01 Paint  ; Project: x
+    (Work:House)                               2.25h
+
+2024/02/01 <Unspecified payee>
+    (Work:Garden)                              1.00h
+
+2024/02/01 <Unspecified payee>
+    (Work:House)                               1.25h
+$ !bal --pivot Project
+        2024-02-01
+(none)       3.75h
+x            2.25h
+Total        6.00h
+### found by mutation: budget, cash flow and gains
+~ Monthly
+    Expenses:Food  $400
+    Assets:Bank
+2023/12/31 Old
+    Assets:Bank  $7
+    Income:Job
+2024/01/10 Buy
+    Assets:Broker  10 ACME @ $10
+    Assets:Bank
+2024/02/01 Shop
+    Expenses:Food  $30
+    Expenses:Pets  $5
+    Assets:Bank
+2025/01/10 Sell
+    Assets:Broker  -2 ACME {$10} [2024/01/10] @ $30
+    Assets:Bank  $60
+    Income:Gains
+2025/01/11 Sell
+    Assets:Broker  -1 ACME {$10} [2024/01/10] @ $30
+    Assets:Bank  $30
+    Income:Gains
+2025/01/12 Sell
+    Assets:Broker  -1 ACME @ $30
+    Assets:Bank
+2025/01/13 Sell
+    Assets:Broker  -1 ACME @ $30
+    Assets:Bank
+$ !budget -p 2024/02 --json
+{"from":"2024-02-01","to":"2024-02-29","sections":[{"name":"Expenses","accounts":[{"account":"Expenses:Food","planned":[{"commodity":"$","quantity":"400"}],"actual":[{"commodity":"$","quantity":"30"}],"left":[{"commodity":"$","quantity":"370"}]}],"sum":{"planned":[{"commodity":"$","quantity":"400"}],"actual":[{"commodity":"$","quantity":"30"}],"left":[{"commodity":"$","quantity":"370"}]}},{"name":"Not planned","accounts":[{"account":"Expenses:Pets","planned":[],"actual":[{"commodity":"$","quantity":"5"}],"left":[{"commodity":"$","quantity":"-5"}]}]}]}
+$ !cashflow -b 2024/01/01 -e 2024/02/01
+                 2024-01
+Other assets
+  Assets:Broker    $-100
+  Total            $-100
+Net                $-100
+$ !cashflow -p 2024/01
+                 2024-01
+Other assets
+  Assets:Broker    $-100
+  Total            $-100
+Net                $-100
+$ !gains
+                                                          Cost  Proceeds  Gain
+2025/01/10  2 ACME bought 2024/01/10                       $20       $60   $40
+2025/01/11  1 ACME bought 2024/01/10, over a year before   $10       $30   $20
+Total                                                      $30       $90   $60
+Left out, as they do not say which shares were sold: 2. See them with --json.
+$ !gains -b 2025/01/12
+Left out, as they do not say which shares were sold: 2. See them with --json.

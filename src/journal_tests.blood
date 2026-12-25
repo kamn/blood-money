@@ -1,0 +1,34 @@
+namespace money
+
+priv fn tags_shown(line: str) -> str {
+    let j = Journal.new(Now { today: day_of(2024, 1, 1), week_start: 0 }, false)
+    let t = j.keep(line)
+    let all: Vec<Tag> = []
+    j.tags_in(t, mut all)
+    let out: Vec<str> = []
+    for t in all {
+        let name = j.s(t.name).to_owned()
+        out.push(if t.value is .Some(v) { "$name=${j.s(v)}" } else { name })
+    }
+    std.text.join(out, "|")
+}
+
+test "tags of a line" {
+    assert tags_shown(" Name: some value ") == "Name=some value"
+    assert tags_shown(":a:b: text :c:") == "a|b|c"
+    assert tags_shown("no tags: here") == ""
+    assert tags_shown("Sum:: 1 + 2") == "Sum=1 + 2"
+    assert tags_shown(":: x") == ""
+    assert tags_shown("::") == ""
+}
+
+test "accounts in the order of a chart" {
+    let j = Journal.new(Now { today: day_of(2024, 1, 1), week_start: 0 }, false)
+    let a = j.add_account("A:B:C")?
+    let b = j.add_account("A B")?
+    let c = j.add_account("A:B")?
+    assert (j.accounts[a].parent ?? 99) == c
+    let out: Vec<str> = []
+    for i in j.chart() { out.push(j.accounts[i].name.clone()) }
+    assert std.text.join(out, "|") == "A|A:B|A:B:C|A B"
+}

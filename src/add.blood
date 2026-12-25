@@ -1,0 +1,37 @@
+// Add and correct entries, and save the journal so that nothing is lost.
+namespace money
+
+/// What a save did.
+pub struct Saved {
+    before: str
+    after: str
+    json: str
+    text: str
+}
+
+pub const REVERSES: str = "Reverses"
+
+pub const CORRECTS: str = "Corrects"
+
+/// A text that can stand in a note, on one line.
+pub fn in_note(s: str) -> str { "" }
+
+/// The short name of an entry, from what it says.
+pub fn entry_name(j: Journal, x: Xact) -> str { "" }
+
+pub fn old_name(j: Journal, x: Xact) -> str { "" }
+
+/// Lines of the journal to change: so many bytes from the start of one on, which must be `old`, become `new`.
+pub struct Edit {
+    at: u64
+    old: Vec<u8>
+    new: Vec<u8>
+}
+
+pub fn add_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+pub fn correct_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+    fail failed("other", "not written yet")
+}

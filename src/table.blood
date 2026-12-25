@@ -1,0 +1,83 @@
+// The reports that are tables: balances by period, income, balance sheet, closing a year, envelopes.
+namespace money
+
+@derive(Copy, Eq)
+pub enum What {
+    Changes
+    Income
+    Sheet
+}
+
+/// What an account is for, by its name.
+@derive(Copy, Eq)
+pub enum Kind {
+    Asset
+    Liability
+    Equity
+    Income
+    Expense
+}
+
+pub fn kind_of(j: Journal, a: u32) -> Option<Kind> { .None }
+
+pub struct Column {
+    from: Date
+    to: Date
+}
+
+pub fn Column.label(c: Column) -> str { "" }
+
+pub fn columns_of(o: Options, j: Journal, first: Date, last: Date) -> Vec<Column> fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+pub struct Row {
+    account: str
+    cells: Vec<Sum>
+}
+
+pub struct Section {
+    name: str
+    rows: Vec<Row>
+    total: Vec<Sum>
+}
+
+pub fn plus_all(mut sums: Vec<Sum>, more: Vec<Sum>) {}
+
+/// A posting that a report is about, by its place and that of its entry, and its day.
+@derive(Copy)
+pub struct Taken {
+    x: u32
+    p: u32
+    date: Date
+}
+
+pub fn take_postings(j: Journal, f: Filter) -> Vec<Taken> fails { Fail } { fail failed("other", "not written yet") }
+
+pub fn text_table(
+    mut out: std.bytes.Bytes, k: Comms, what: What, labels: Vec<str>, sections: Vec<Section>, net: Option<view Vec<Sum>>,
+    no_total: bool
+) {}
+
+pub fn json_table(
+    mut out: std.bytes.Bytes, name: str, k: Comms, what: What, cols: Vec<Column>, sum_up: bool, sections: Vec<Section>,
+    net: Option<view Vec<Sum>>, left_out: Vec<str>
+) {}
+
+pub fn one_period(o: Options, j: Journal, mut f: Filter) -> Column fails { Fail } { fail failed("other", "not written yet") }
+
+pub fn plan_days(j: Journal, plan: Plan, first: Option<Date>, last: Date) -> Vec<Date> fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+pub fn table_report(o: Options, mut j: Journal, what: What, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+pub fn close_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+pub fn envelopes_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+    fail failed("other", "not written yet")
+}

@@ -1,0 +1,38 @@
+// What looks odd in a journal, and the day up to which nothing may change.
+namespace money
+
+/// Something to look at, which is no error.
+pub struct Warning {
+    code: str
+    message: str
+    line: u32
+    other: Option<u32>
+}
+
+pub fn Warning.json(w: Warning) -> str { "" }
+
+pub fn Warning.text(w: Warning) -> str { "" }
+
+/// The first postings of entries that were reversed, and of what reverses them.
+pub fn taken_back(j: Journal) -> Set<u32> { [] }
+
+/// Each entry is given by its place in the journal. `fresh` are the accounts that are new.
+pub fn warnings_of(j: Journal, before: Vec<u32>, added: Vec<u32>, fresh: Vec<u32>) -> Vec<Warning> { [] }
+
+pub fn no_rate(j: Journal, x: Xact) -> Option<str> { .None }
+
+pub const LOCK: str = "; Lock:"
+
+pub fn locked_until(journal: [u8]) -> Option<Date> fails { Fail } { .None }
+
+pub fn refuse_locked(j: Journal, lock: Option<Date>, xacts: Vec<u32>) fails { Fail } {}
+
+pub fn is_locked(j: Journal, lock: Option<Date>, x: Xact) -> bool { false }
+
+pub fn check_command(o: Options, j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+pub fn lock_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+    fail failed("other", "not written yet")
+}

@@ -1,0 +1,23 @@
+// Read journals: entries, prices and the lines that say how to read others, in one pass.
+namespace money
+
+@derive(Copy)
+pub struct Checks {
+    /// Names that are not declared: 1 is a warning, 2 an error.
+    strict: u8 = 0
+    /// Do not check balances after `=`.
+    permissive: bool = false
+    use_aux: bool = false
+}
+
+/// Read files one after another. The first can come with its text, if that is not what it has on disk.
+pub fn read_files(files: Vec<str>, move given: Option<Vec<u8>>, now: Now, checks: Checks) -> Journal
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+/// Two spaces or a tab end a name, or the line does.
+pub fn name_end(s: str) -> u64 { 0 }
+
+/// The full path of a file, as an error names it.
+pub fn full_path(s: str) -> str needs { std.sys.Fs } { "" }

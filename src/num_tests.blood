@@ -1,0 +1,71 @@
+namespace money
+
+priv fn n(s: str) -> Num {
+    let digits: Vec<u8> = []
+    let places: u64 = 0
+    let after = false
+    for c in std.bytes.of_str(s) {
+        if c == '.' { after = true }
+        if c >= '0' && c <= '9' {
+            digits.push(c)
+            if after { places += 1 }
+        }
+    }
+    num_of_digits(digits, places, s.starts_with("-"))
+}
+
+priv fn num_text(a: Num, places: u32) -> str {
+    let b = std.bytes.Bytes.new()
+    a.write(mut b, places, '.', ',')
+    b.to_str() ?? "?"
+}
+
+test "numbers are written" {
+    assert num_text(n("1234567.5"), 2) == "1,234,567.50"
+    assert num_text(n("-0.05"), 2) == "-0.05"
+    assert num_text(n("0.125"), 2) == "0.12"
+    assert num_text(n("0.135"), 2) == "0.14"
+    assert num_text(n("2.5"), 0) == "2"
+    assert num_text(n("3.5"), 0) == "4"
+    assert num_text(n("-2.5"), 0) == "-2"
+}
+
+test "numbers are exact" {
+    let third = n("1").div(n("3")) ?? zero()
+    assert third.mul(n("3")) == n("1.00")
+    assert third.places() is .None
+    assert (n("1").div(n("8")) ?? zero()).places() is .Some(3)
+    let large = n("99999999999999999999999999.99")
+    assert num_text(large.add(n("0.01")), 0) == "100,000,000,000,000,000,000,000,000"
+    assert large.sub(large) == zero()
+    assert n("9223372036854775807").add(n("1")).cmp(n("9223372036854775807")) is .Greater
+    assert n("0.0000000000000000000000001").places() is .Some(25)
+    assert n("1").div(zero()) is .None
+}
+
+test "laws of numbers of any size" {
+    let r = std.rand.seeded(7)
+    for _ in 0..3000 {
+        let a = any_num(mut r)
+        let b = any_num(mut r)
+        let c = any_num(mut r)
+        assert a.add(b) == b.add(a)
+        assert a.add(b).add(c) == a.add(b.add(c))
+        assert a.add(b).sub(b) == a
+        assert a.mul(b.add(c)) == a.mul(b).add(a.mul(c))
+        if !b.is_zero() { assert (a.div(b) ?? zero()).mul(b) == a }
+        assert a.cmp(b) == b.cmp(a).reverse()
+        assert (a.cmp(b) is .Less) == (a.sub(b).sign() < 0)
+        assert a.key() == a.add(b).sub(b).key()
+        // What is written in full is read as the same.
+        if a.places() is .Some(p) { assert n(num_text(a, p)) == a }
+        assert a.round(2).sub(a).abs().cmp(n("0.005")) is .Less | .Equal
+    }
+}
+
+priv fn any_num(mut r: std.rand.Rng) -> Num {
+    let digits: Vec<u8> = []
+    let most: u64 = if r.below(3) == 0 { 40 } else { 8 }
+    for _ in 0..1 + r.below(most) { digits.push('0' + r.below(10).to_u8()) }
+    num_of_digits(digits, r.below(digits.len() + 3), r.below(2) == 0)
+}

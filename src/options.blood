@@ -1,0 +1,87 @@
+// The command line and settings files, and what they choose of a journal.
+namespace money
+
+pub struct Given {
+    name: str
+    value: str
+}
+
+pub struct Options {
+    files: Vec<str>
+    given: Vec<Given>
+    /// Its full name, or what was written if it is none.
+    command: str
+    kind: u8
+    args: Vec<str>
+    /// The day where we are.
+    real_today: Date
+}
+
+pub fn Options.has(o: Options, name: str) -> bool { false }
+
+pub fn Options.get(o: Options, name: str) -> Option<str> { .None }
+
+/// The last given of some, which take each other's place.
+pub fn Options.last(o: Options, names: [str]) -> Option<str> { .None }
+
+pub fn Options.number(o: Options, name: str) -> Option<u64> fails { Fail } { fail failed("other", "not written yet") }
+
+/// Read the command line, and the settings unless that says not to.
+pub fn read_options(words: Vec<str>) -> Options needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+/// An option as --help shows it. The letter is ' ' if it has none.
+pub struct OptionText {
+    name: str
+    letter: u8
+    text: str
+}
+
+/// The options of a command. Either those of every command, or its own.
+pub fn options_of(command: str, everywhere: bool) -> Vec<OptionText> { [] }
+
+/// The command that --help or `help` is about, or nothing.
+pub fn Options.asked(o: Options) -> str { "" }
+
+pub fn Options.is_plain_balance(o: Options) -> bool { false }
+
+pub fn Options.now(o: Options) -> Now fails { Fail } { fail failed("other", "not written yet") }
+
+pub fn Options.checks(o: Options) -> Checks { Checks {} }
+
+/// The period of -p, with the length of its parts if there is one.
+pub fn Options.period(o: Options, now: Now) -> Period fails { Fail } { fail failed("other", "not written yet") }
+
+pub struct Limits {
+    begin: Option<Date> = .None
+    end: Option<Date> = .None
+}
+
+/// The first day that is asked for, and the first after it.
+pub fn Options.span(o: Options, now: Now) -> Limits fails { Fail } { fail failed("other", "not written yet") }
+
+pub fn Options.depth(o: Options) -> Option<u64> fails { Fail } { fail failed("other", "not written yet") }
+
+/// Which postings a report is about.
+pub struct Filter {
+    begin: Option<Date>
+    end: Option<Date>
+    states: Vec<State>
+    real: bool
+    also: Vec<Expr>
+}
+
+/// Of a journal that has been read, so that the patterns can learn its accounts.
+pub fn new_filter(o: Options, mut j: Journal, args: Vec<str>) -> Filter fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+pub fn Filter.keeps(f: Filter, j: Journal, x: Xact, p: Post) -> bool fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+/// --amount, if it is given.
+pub fn amount_expr(o: Options, mut k: Comms, now: Now) -> Option<Expr> fails { Fail } {
+    fail failed("other", "not written yet")
+}

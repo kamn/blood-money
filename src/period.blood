@@ -1,0 +1,80 @@
+// Dates in all the ways they are written, and periods such as "monthly from 2024".
+namespace money
+
+@derive(Copy, Eq)
+pub enum Unit {
+    Day
+    Week
+    Month
+    Quarter
+    Year
+}
+
+/// So many of what each part is long.
+@derive(Copy, Eq)
+pub struct Step {
+    n: i32
+    unit: Unit
+}
+
+@derive(Copy)
+pub struct Period {
+    step: Option<Step> = .None
+    begin: Option<Date> = .None
+    /// The first day after it.
+    end: Option<Date> = .None
+}
+
+/// From a day up to another, which is not in it.
+@derive(Copy, Eq)
+pub struct Span {
+    from: Date
+    to: Date
+}
+
+/// A date at the start of a text.
+@derive(Copy)
+pub struct DateRead {
+    date: Date
+    /// How long it is.
+    len: u64
+    /// It has a day, and is no month.
+    whole: bool
+}
+
+/// The place in a list of names of this one, or of its first three letters.
+pub fn name_index(names: [str], s: str) -> Option<u64> { .None }
+
+pub const MONTHS: [str; 12] = [
+    "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
+    "december",
+]
+
+pub const DAYS: [str; 7] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+
+/// YEAR/MONTH/DAY or MONTH/DAY at the start of a text, with `/`, `-` or `.`. Without a day it is a month.
+pub fn read_date(s: str, year: i32) -> Option<DateRead> { .None }
+
+/// A date as it stands in a journal, and nothing else.
+pub fn whole_date(s: str, year: i32) -> Option<Date> { .None }
+
+/// The day of a text in a format such as %d/%m/%Y, for a bank's file.
+pub fn parse_date_as(s: str, format: str) -> Option<Date> { .None }
+
+/// The first day of the one that this day is in.
+pub fn Unit.start(u: Unit, d: Date, now: Now) -> Date { d }
+
+/// So many later.
+pub fn Unit.add(u: Unit, d: Date, n: i32) -> Date { d }
+
+/// Its parts, from the one with `first` in it up to the last one that begins on or before `last`.
+pub fn Period.parts(p: Period, first: Date, last: Date, now: Now) -> Vec<Span> { [] }
+
+/// The period or the day of some words.
+pub fn parse_period(s: str, now: Now) -> Period fails { Fail } { fail failed("other", "not written yet") }
+
+/// The first day of what an option such as --begin says.
+pub fn parse_day(s: str, now: Now) -> Date fails { Fail } { fail failed("other", "not written yet") }
+
+/// Write a date as a format with %Y %m %d and the like says.
+pub fn format_date(d: Date, format: str) -> str { "" }

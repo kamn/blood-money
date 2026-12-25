@@ -1,0 +1,431 @@
+// What is in a journal once it is read.
+namespace money
+
+/// A piece of the text that the journal keeps, by where it is in there. Most of that is what the
+/// files say, so that names, payees and notes need no copies.
+@derive(Copy, Eq, Hash, Default)
+pub struct Txt {
+    from: u32
+    to: u32
+}
+
+pub const NO_TEXT: Txt = Txt { from: 0, to: 0 }
+
+pub fn Txt.is_empty(t: Txt) -> bool { t.from == t.to }
+
+@derive(Copy, Eq)
+pub enum State {
+    None
+    Pending
+    Cleared
+}
+
+/// (Account), and [Account], which has BRACKET, too.
+pub const VIRTUAL: u16 = 1
+
+pub const BRACKET: u16 = 2
+
+/// The amount was left out.
+pub const LEFT_OUT: u16 = 4
+
+/// One more for what was left out, in another commodity.
+pub const FURTHER: u16 = 8
+
+/// Added by a rule.
+pub const GENERATED: u16 = 16
+
+/// Its cost is what the rest of the entry says.
+pub const EXCHANGED: u16 = 32
+
+/// The note starts on the line itself.
+pub const INLINE: u16 = 64
+
+pub struct Post {
+    amount: Num
+    comm: Comm
+    acct: u32
+    line: u32
+    flags: u16
+    state: State
+    /// Lines, each without its semicolon.
+    note: Txt
+    extra: Option<Box<Extra>>
+}
+
+/// `@ RATE`, or `@@ TOTAL` if it is of all.
+pub struct Rate {
+    n: Num
+    c: Comm
+    total: bool
+}
+
+/// What most postings do not have.
+@derive(Default)
+pub struct Extra {
+    /// What it counts for when the entry is added up: its cost.
+    cost: Option<Amount> = .None
+    rate: Option<Rate> = .None
+    /// What was written of the lot.
+    lot: Option<Lot> = .None
+    /// {{TOTAL COST}}
+    lot_total: Option<Amount> = .None
+    /// After `=`.
+    balance: Option<Amount> = .None
+    /// The amount was made to give that balance.
+    set: bool = false
+    /// An amount in parentheses.
+    sum: Option<Txt> = .None
+    date: Option<Date> = .None
+    aux: Option<Date> = .None
+}
+
+pub fn Post.has(p: Post, flag: u16) -> bool { p.flags & flag != 0 }
+
+/// Whether it is among those that add up to zero.
+pub fn Post.balances(p: Post) -> bool { p.flags & (VIRTUAL | BRACKET) != VIRTUAL }
+
+/// What it counts for when the entry is added up.
+pub fn Post.cost(p: Post) -> Amount {
+    if p.extra is .Some(e) {
+        if e.view().cost is .Some(c) { return c.clone() }
+    }
+    Amount { n: p.amount.clone(), c: p.comm }
+}
+
+pub fn Post.has_cost(p: Post) -> bool {
+    if p.extra is .Some(e) { return e.view().cost is .Some(_) }
+    false
+}
+
+/// Its own date, if it has one.
+pub fn Post.own_date(p: Post) -> Option<Date> {
+    if p.extra is .Some(e) { return e.view().date }
+    .None
+}
+
+pub struct Xact {
+    date: Date
+    aux: Option<Date>
+    state: State
+    inline_note: bool
+    /// Empty if there is none.
+    code: Txt
+    payee: Txt
+    note: Txt
+    file: u32
+    line: u32
+    last_line: u32
+    /// Where it is in the text.
+    text: Txt
+    /// Its postings are these of all: from the first up to the end.
+    first: u32
+    end: u32
+    /// Which tags "apply tag" gave it.
+    applied: u32
+}
+
+pub struct Account {
+    name: str
+    parent: Option<u32>
+    declared: bool
+    notes: Vec<Txt>
+    /// From "open", "close" and "commodity" below "account": its first and last day, and all it may hold.
+    opened: Option<Date>
+    closed: Option<Date>
+    only: Vec<Comm>
+}
+
+pub struct Price {
+    of: Comm
+    date: Date
+    seconds: u32
+    rate: Num
+    is_in: Comm
+    /// How many decimals to show of a rate that was worked out.
+    places: u32
+}
+
+/// `~ PERIOD`
+pub struct Plan {
+    file: u32
+    line: u32
+    period: Txt
+    posts: Vec<Post>
+}
+
+/// Its text is that of the journal from here to there.
+pub struct File {
+    path: str
+    text: Txt
+}
+
+/// What the words of a date depend on.
+@derive(Copy, Eq)
+pub struct Now {
+    today: Date
+    /// 0 is Sunday.
+    week_start: u32
+}
+
+/// Payees that belong to an account: "payee" below "account".
+pub struct PayeeAccount {
+    pattern: Pattern
+    acct: u32
+}
+
+pub struct Journal {
+    now: Now
+    /// --aux-date
+    use_aux: bool
+    /// All text, that of the files first.
+    text: str
+    files: Vec<File>
+    xacts: Vec<Xact>
+    posts: Vec<Post>
+    accounts: Vec<Account>
+    names: Map<str, u32>
+    comms: Comms
+    prices: Vec<Price>
+    plans: Vec<Plan>
+    payee_accounts: Vec<PayeeAccount>
+    /// Lists of notes that "apply tag" adds, the first one empty.
+    applied: Vec<Vec<Txt>>
+    /// What stands after `Name::`, by where that starts in the text.
+    computed: Map<u32, Expr>
+    warnings: Vec<Problem>
+}
+
+pub fn Journal.new(now: Now, use_aux: bool) -> Journal {
+    let applied: Vec<Vec<Txt>> = []
+    applied.push([])
+    Journal {
+        now, use_aux, text: "", files: [], xacts: [], posts: [], accounts: [], names: Map.new(), comms: Comms.new(),
+        prices: [], plans: [], payee_accounts: [], applied, computed: Map.new(), warnings: []
+    }
+}
+
+/// The text itself.
+pub fn Journal.s(j: Journal, t: Txt) -> view str { j.text[t.from..t.to] }
+
+/// Keep a text that is in none of the files.
+pub fn Journal.keep(mut j: Journal, s: str) -> Txt {
+    let from = j.text.len().to_u32()
+    j.text.push(s)
+    Txt { from, to: j.text.len().to_u32() }
+}
+
+/// The account of this name, and those above it.
+pub fn Journal.add_account(mut j: Journal, name: str) -> u32 fails { Fail } {
+    if j.names.lookup_str(name) is .Some(a) { return a }
+    if std.text.count(name, ":") >= 100 {
+        fail failed("other", "The account \"${clip(name, 60)}...\" has more than 100 parts")
+    }
+    let parent: Option<u32> = .None
+    let id: u32 = 0
+    let b: [u8] = name
+    for i in 0..=b.len() {
+        if i < b.len() && b[i] != ':' { continue }
+        let part: view str = name[0..i]
+        if j.names.lookup_str(part) is .Some(a) {
+            id = a
+        } else {
+            id = j.accounts.len().to_u32()
+            let own = part.to_owned()
+            j.names.insert(own.clone(), id)
+            j.accounts.push(Account { name: own, parent, declared: false, notes: [], opened: .None, closed: .None, only: [] })
+        }
+        parent = .Some(id)
+    }
+    id
+}
+
+pub fn Journal.account(j: Journal, p: Post) -> view str { j.accounts[p.acct].name }
+
+/// The day that a posting counts for.
+pub fn Journal.date(j: Journal, x: Xact, p: Post) -> Date {
+    if p.extra is .Some(e) {
+        if j.use_aux && e.view().aux is .Some(d) { return d }
+        if j.use_aux && x.aux is .Some(d) { return d }
+        if e.view().date is .Some(d) { return d }
+        return x.date
+    }
+    if j.use_aux && x.aux is .Some(d) { d } else { x.date }
+}
+
+pub fn state_of(x: Xact, p: Post) -> State { if p.state is .None { x.state } else { p.state } }
+
+// --- notes and tags -----------------------------------------------------------
+
+/// The lines of a note.
+pub fn Journal.lines_of(j: Journal, note: Txt, mut out: Vec<Txt>) {
+    if note.is_empty() { return }
+    let b: [u8] = j.text
+    let from = note.from
+    let i = note.from
+    while i < note.to {
+        if b[i] == '\n' {
+            out.push(Txt { from, to: i })
+            from = i + 1
+        }
+        i += 1
+    }
+    out.push(Txt { from, to: note.to })
+}
+
+/// The lines of notes that say something about a posting, those of its entry first.
+pub fn Journal.notes(j: Journal, x: Xact, p: Option<view Post>) -> Vec<Txt> {
+    let out: Vec<Txt> = []
+    for t in j.applied[x.applied] { out.push(t) }
+    j.lines_of(x.note, mut out)
+    if p is .Some(p) { j.lines_of(p.note, mut out) }
+    out
+}
+
+@derive(Copy)
+pub struct Tag {
+    name: Txt
+    /// None for a tag of a list, :like: or :like:this:
+    value: Option<Txt>
+    /// `Name:: EXPRESSION`
+    computed: bool
+}
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c >= 9 && c <= 13 }
+
+/// Without the spaces around it.
+pub fn Journal.trimmed(j: Journal, t: Txt) -> Txt {
+    let b: [u8] = j.text
+    let from = t.from
+    let to = t.to
+    while from < to && is_space(b[from]) { from += 1 }
+    while to > from && is_space(b[to - 1]) { to -= 1 }
+    Txt { from, to }
+}
+
+/// The tags of one line of a note.
+pub fn Journal.tags_in(j: Journal, line: Txt, mut out: Vec<Tag>) {
+    let b: [u8] = j.text
+    let t = j.trimmed(line)
+    let i = t.from
+    let is_first = true
+    while i < t.to {
+        while i < t.to && is_space(b[i]) { i += 1 }
+        let from = i
+        while i < t.to && !is_space(b[i]) { i += 1 }
+        if i == from { break }
+        if is_first && b[i - 1] == ':' && b[from] != ':' {
+            let computed = i - from > 1 && b[i - 2] == ':'
+            let end = if computed { i - 2 } else { i - 1 }
+            if end > from {
+                out.push(Tag { name: Txt { from, to: end }, value: .Some(j.trimmed(Txt { from: i, to: t.to })), computed })
+            }
+            return
+        }
+        is_first = false
+        if i - from > 2 && b[from] == ':' && b[i - 1] == ':' {
+            let start = from + 1
+            for k in from + 1..i {
+                if b[k] != ':' { continue }
+                if k > start { out.push(Tag { name: Txt { from: start, to: k }, value: .None, computed: false }) }
+                start = k + 1
+            }
+        }
+    }
+}
+
+/// The tags of a posting, or of an entry, in the order of the text.
+pub fn Journal.tags(j: Journal, x: Xact, p: Option<view Post>) -> Vec<Tag> {
+    let out: Vec<Tag> = []
+    for line in j.notes(x, p) { j.tags_in(line, mut out) }
+    out
+}
+
+/// The value of the tag of this name as it is written, that of the posting before that of its entry.
+pub fn Journal.tag(j: Journal, name: str, x: Xact, p: Option<view Post>) -> Option<Txt> {
+    let found: Option<Txt> = .None
+    for t in j.tags(x, p) {
+        if std.text.eq_ignore_ascii_case(j.s(t.name), name) { found = .Some(t.value ?? NO_TEXT) }
+    }
+    found
+}
+
+/// The value of a tag as text, or none if it has none.
+pub fn Journal.tag_text(j: Journal, t: Tag, x: Xact, p: Option<view Post>) -> Option<str> fails { Fail } {
+    let .Some(v) = t.value else { return .None }
+    if t.computed && j.computed.get_view(v.from) is .Some(e) {
+        return .Some(match e.eval(j, .Some(x), p)? {
+            .Null => "",
+            .Yes(b) => if b { "true" } else { "false" },
+            .Amount(a) => j.comms.text(a.n, a.c),
+            .Text(s) => s.clone(),
+            .Date(d) => written(d),
+            .Pattern(r) => r.source.clone(),
+        })
+    }
+    .Some(j.s(v).to_owned())
+}
+
+// --- accounts -----------------------------------------------------------------
+
+/// With the parentheses or brackets of a posting.
+pub fn bracketed(name: view str, flags: u16) -> str {
+    if flags & (VIRTUAL | BRACKET) == 0 { return name.to_owned() }
+    if flags & BRACKET == 0 { "($name)" } else { "[$name]" }
+}
+
+/// The account of a posting as it is written.
+pub fn Journal.shown_account(j: Journal, p: Post) -> str { bracketed(j.account(p), p.flags) }
+
+/// Compare names so that the accounts below one follow it.
+pub fn cmp_accounts(a: str, b: str) -> Ordering {
+    let x: [u8] = a
+    let y: [u8] = b
+    let i: u64 = 0
+    while i < x.len() && i < y.len() {
+        if x[i] != y[i] {
+            if x[i] == ':' { return .Less }
+            if y[i] == ':' { return .Greater }
+            return x[i].cmp(y[i])
+        }
+        i += 1
+    }
+    x.len().cmp(y.len())
+}
+
+/// The numbers of accounts in the order of a chart: those below one follow it.
+pub fn Journal.chart(j: Journal) -> Vec<u32> {
+    let all: Vec<u32> = []
+    for i in 0..j.accounts.len() { all.push(i.to_u32()) }
+    all.sort_by { a, b => cmp_accounts(j.accounts[a].name, j.accounts[b].name) }
+    all
+}
+
+/// The first day of the nearest account from this one up that has one.
+pub fn Journal.opened(j: Journal, a: u32) -> Option<Date> {
+    let up: Option<u32> = .Some(a)
+    while up is .Some(i) {
+        if j.accounts[i].opened is .Some(d) { return .Some(d) }
+        up = j.accounts[i].parent
+    }
+    .None
+}
+
+/// The last day of the nearest account from this one up that has one.
+pub fn Journal.closed(j: Journal, a: u32) -> Option<Date> {
+    let up: Option<u32> = .Some(a)
+    while up is .Some(i) {
+        if j.accounts[i].closed is .Some(d) { return .Some(d) }
+        up = j.accounts[i].parent
+    }
+    .None
+}
+
+/// The nearest account from this one up that says what it may hold.
+pub fn Journal.limited(j: Journal, a: u32) -> Option<u32> {
+    let up: Option<u32> = .Some(a)
+    while up is .Some(i) {
+        if !j.accounts[i].only.is_empty() { return .Some(i) }
+        up = j.accounts[i].parent
+    }
+    .None
+}

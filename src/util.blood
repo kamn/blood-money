@@ -1,0 +1,243 @@
+// Failures with their codes, text that may hold any bytes, output, and widths.
+namespace money
+
+/// One thing that is wrong, and where.
+@derive(Default)
+pub struct Problem {
+    code: str
+    message: str
+    /// Empty if it is about no file.
+    file: str = ""
+    line: u32 = 0
+    /// The entry or the line it is about.
+    context: str = ""
+}
+
+/// Reading goes on after a mistake, so there can be several.
+pub struct Fail {
+    problems: Vec<Problem>
+}
+
+/// `fail failed("bad-date", "Invalid date \"$s\"")`
+pub fn failed(code: str, message: str) -> Fail {
+    let problems: Vec<Problem> = []
+    problems.push(Problem { code: code.clone(), message: message.clone() })
+    Fail { problems }
+}
+
+/// The same, with where it is, unless that is known.
+pub fn Fail.at(move f: Fail, file: str, line: u32, context: str) -> Fail {
+    for p in mut f.problems {
+        if p.file.is_empty() {
+            p.file = file.clone()
+            p.line = line
+            p.context = clip(context, 2000).to_owned()
+        }
+    }
+    f
+}
+
+pub fn Fail.message(f: Fail) -> str {
+    if f.problems.is_empty() { "" } else { f.problems[0].message.clone() }
+}
+
+/// Not more than so many bytes of it.
+pub fn clip(s: str, most: u64) -> view str {
+    if s.len() <= most { s[0..s.len()] } else { s[0..s.floor_char_boundary(most)] }
+}
+
+// --- text ---------------------------------------------------------------------
+
+/// Bytes that are no UTF-8 stand in text as these, from here on, and are put back when it is
+/// written. No journal has these characters, which are for private use.
+priv const ODD: u32 = 0x10_FE00
+
+pub fn text_of(move b: Vec<u8>) -> str {
+    if std.bytes.is_valid_utf8(b) { return std.bytes.to_str(b) ?? "" }
+    let out = std.bytes.Bytes.with_capacity(b.len() + 64)
+    let i: u64 = 0
+    while i < b.len() {
+        let n = scalar_len(b, i)
+        if n == 0 {
+            out.push_str(std.text.from_scalar(ODD + b[i].to_u32()))
+            i += 1
+        } else {
+            out.push_bytes(b.view_of()[i..i + n])
+            i += n
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// How long the UTF-8 character here is, or 0 if there is none.
+priv fn scalar_len(b: [u8], i: u64) -> u64 {
+    let c = b[i]
+    let n: u64 = if c < 0x80 { 1 } else if c >= 0xF0 { 4 } else if c >= 0xE0 { 3 } else { 2 }
+    if i + n <= b.len() && std.bytes.is_valid_utf8(b[i..i + n]) { n } else { 0 }
+}
+
+/// The bytes that a text was made of.
+pub fn raw_bytes(s: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        // The first two bytes of all that stand for others.
+        if s[i] == 0xF4 && i + 3 < s.len() && s[i + 1] == 0x8F && s[i + 2] >= 0xB8 && s[i + 2] <= 0xBB {
+            out.push(((s[i + 2] & 3) << 6) | (s[i + 3] & 0x3F))
+            i += 4
+        } else {
+            out.push(s[i])
+            i += 1
+        }
+    }
+    out
+}
+
+/// A path as the system wants it.
+pub fn path_of(s: str) -> std.path.OsPath { std.path.OsPath.from_bytes(raw_bytes(s)) }
+
+/// Write to standard output what has gathered, if that is much. After `| head` nobody reads on,
+/// which is a failure without any problems.
+pub fn spill(mut out: std.bytes.Bytes) needs { std.sys.Stdio } fails { Fail } {
+    if out.len() > 65_536 { flush(mut out)? }
+}
+
+pub fn flush(mut out: std.bytes.Bytes) needs { std.sys.Stdio } fails { Fail } {
+    let odd = std.bytes.find_byte(out, 0, out.len(), 0xF4) < out.len()
+    let done = if odd { try std.sys.Stdio.write_out(raw_bytes(out)) } else { try std.sys.Stdio.write_out(out) }
+    out.clear()
+    if done is .Err(_) { fail Fail { problems: [] } }
+}
+
+// --- widths -------------------------------------------------------------------
+
+/// First and last of the marks that go onto the letter before.
+priv const MARKS: [u32; 22] = [
+    0x300, 0x36f, 0x483, 0x489, 0x591, 0x5bd, 0x610, 0x61a, 0x64b, 0x65f, 0x200b, 0x200f, 0x20d0, 0x20f0,
+    0xfe00, 0xfe0f, 0xfe20, 0xfe2f, 0xe0100, 0xe01ef, 0x7f, 0x9f,
+]
+
+/// First and last of the letters that take two columns: East Asian scripts and emoji.
+priv const WIDE: [u32; 132] = [
+    0x1100, 0x115f, 0x231a, 0x231b, 0x23e9, 0x23ec, 0x23f0, 0x23f0, 0x23f3, 0x23f3, 0x25fd, 0x25fe, 0x2614, 0x2615,
+    0x2648, 0x2653, 0x267f, 0x267f, 0x2693, 0x2693, 0x26a1, 0x26a1, 0x26aa, 0x26ab, 0x26bd, 0x26be, 0x26c4, 0x26c5,
+    0x26ce, 0x26ce, 0x26d4, 0x26d4, 0x26ea, 0x26ea, 0x26f2, 0x26f3, 0x26f5, 0x26f5, 0x26fa, 0x26fa, 0x26fd, 0x26fd,
+    0x2705, 0x2705, 0x270a, 0x270b, 0x2728, 0x2728, 0x274c, 0x274c, 0x274e, 0x274e, 0x2753, 0x2755, 0x2757, 0x2757,
+    0x2795, 0x2797, 0x27b0, 0x27b0, 0x27bf, 0x27bf, 0x2b1b, 0x2b1c, 0x2b50, 0x2b50, 0x2b55, 0x2b55, 0x2e80, 0x303e,
+    0x3041, 0xa4cf, 0xa960, 0xa97f, 0xac00, 0xd7a3, 0xf900, 0xfaff, 0xfe10, 0xfe19, 0xfe30, 0xfe6f, 0xff00, 0xff60,
+    0xffe0, 0xffe6, 0x1f004, 0x1f004, 0x1f0cf, 0x1f0cf, 0x1f18e, 0x1f18e, 0x1f191, 0x1f19a, 0x1f200, 0x1f320,
+    0x1f32d, 0x1f335, 0x1f337, 0x1f37c, 0x1f37e, 0x1f393, 0x1f3a0, 0x1f3ca, 0x1f3cf, 0x1f3d3, 0x1f3e0, 0x1f3f0,
+    0x1f3f4, 0x1f3f4, 0x1f3f8, 0x1f43e, 0x1f440, 0x1f440, 0x1f442, 0x1f4fc, 0x1f4ff, 0x1f53d, 0x1f54b, 0x1f567,
+    0x1f57a, 0x1f57a, 0x1f595, 0x1f596, 0x1f5a4, 0x1f5a4, 0x1f5fb, 0x1f64f,
+    0x1f680, 0x1f6c5, 0x1f6cc, 0x1f6cc,
+]
+
+priv const WIDE_TOO: [u32; 18] = [
+    0x1f6d0, 0x1f6d7, 0x1f6dc, 0x1f6df, 0x1f6eb, 0x1f6ec, 0x1f6f4, 0x1f6fc, 0x1f7e0, 0x1f7f0, 0x1f90c, 0x1f9ff,
+    0x1fa70, 0x1faff, 0x20000, 0x3fffd, 0x3fffd, 0x3fffd,
+]
+
+priv fn is_among(c: u32, all: [u32]) -> bool {
+    let i: u64 = 0
+    while i < all.len() {
+        if c >= all[i] && c <= all[i + 1] { return true }
+        i += 2
+    }
+    false
+}
+
+/// Columns that a letter takes on a terminal.
+pub fn char_width(c: u32) -> u64 {
+    if c >= 0x20 && c < 0x7f { return 1 }
+    if c < 0x20 || is_among(c, MARKS) { return 0 }
+    if is_among(c, WIDE) || is_among(c, WIDE_TOO) { 2 } else { 1 }
+}
+
+pub fn width(s: str) -> u64 {
+    let b: [u8] = s
+    let plain = true
+    for c in b {
+        if c < ' ' || c > '~' { plain = false }
+    }
+    if plain { return b.len() }
+    let n: u64 = 0
+    for c in s.chars() { n += char_width(c) }
+    n
+}
+
+pub fn spaces(mut out: std.bytes.Bytes, n: u64) {
+    for _ in 0..n { out.push_byte(' ') }
+}
+
+/// Fill up with spaces to a width, before it or after it.
+pub fn justify(mut out: std.bytes.Bytes, s: str, to: u64, right: bool) {
+    let space = to.saturating_sub(width(s))
+    if right { spaces(mut out, space) }
+    out.push_str(s)
+    if !right { spaces(mut out, space) }
+}
+
+priv fn dots(n: u64) -> view str { "...."[0..if n < 4 { n } else { 4 }] }
+
+/// The first letters that fit, and ".." for the rest.
+pub fn cut_end(s: str, to: u64) -> str {
+    let out: str = ""
+    let w: u64 = 0
+    for c in s.chars() {
+        w += char_width(c)
+        if w + 2 > to { break }
+        out.push_scalar(c)
+    }
+    // One column may be left before a wide letter.
+    out.push(dots(to - width(out)))
+    out
+}
+
+/// The last letters that fit, after "..".
+pub fn cut_start(s: str, to: u64) -> str {
+    let all: Vec<u32> = []
+    for c in s.chars() {
+        let n: u32 = c
+        all.push(n)
+    }
+    let at = all.len()
+    let w: u64 = 0
+    while at > 0 {
+        w += char_width(all[at - 1])
+        if w + 2 > to { break }
+        at -= 1
+    }
+    let rest: str = ""
+    for i in at..all.len() { rest.push_scalar(all[i]) }
+    "${dots(to - width(rest))}$rest"
+}
+
+/// The parts of an account before the last cut to two letters, from the left, until it fits.
+pub fn cut_account(s: str, to: u64) -> str {
+    let over = width(s).saturating_sub(to)
+    if over == 0 { return s.clone() }
+    let parts = s.split(":")
+    let last = parts.len() - 1
+    let out: str = ""
+    for i in 0..parts.len() {
+        if i > 0 { out.push(":") }
+        if i == last || over == 0 {
+            out.push(parts[i])
+            continue
+        }
+        let all: Vec<u32> = []
+        for c in parts[i].chars() {
+            let n: u32 = c
+            all.push(n)
+        }
+        while over > 0 && all.len() > 2 {
+            over = over.saturating_sub(char_width(all[all.len() - 1]))
+            all.truncate(all.len() - 1)
+        }
+        let part: str = ""
+        for c in all { part.push_scalar(c) }
+        // "Joint A" becomes "Joint".
+        out.push(part.trim_end_view())
+    }
+    if width(out) > to { cut_start(out, to) } else { out }
+}

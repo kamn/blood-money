@@ -1,0 +1,593 @@
+// Commodities and how they are written, amounts, and sums of several commodities.
+namespace money
+
+/// A place in the list of commodities. One bought at some price is a commodity of its own.
+@derive(Copy, Eq, Ord, Hash, Show, Default)
+pub struct Comm {
+    id: u32
+}
+
+/// Of plain numbers.
+pub const PLAIN: Comm = Comm { id: 0 }
+
+@derive(Eq)
+pub struct Amount {
+    n: Num
+    c: Comm
+}
+
+/// What was paid for it, and when.
+pub struct Lot {
+    price: Option<Amount> = .None
+    /// Written {=PRICE}: its value whatever the market says.
+    fixed: bool = false
+    date: Option<Date> = .None
+    note: Option<str> = .None
+}
+
+pub fn Lot.is_empty(l: Lot) -> bool { l.price is .None && !l.fixed && l.date is .None && l.note is .None }
+
+/// Text that is the same for the same lot.
+priv fn lot_key(base: Comm, l: Lot) -> str {
+    let s = "${base.id}|"
+    if l.price is .Some(p) { s.push("${p.n.key()} ${p.c.id}") }
+    s.push(if l.fixed { "|=|" } else { "||" })
+    if l.date is .Some(d) { s.push("${d.days}") }
+    if l.note is .Some(n) { s.push("|$n") }
+    s
+}
+
+pub struct Info {
+    symbol: str
+    /// As it is written, with quotes if it needs them.
+    name: str
+    /// Without its lot.
+    base: Comm
+    /// Its place in the list of lots.
+    lot: Option<u32>
+    look: Look
+    nomarket: bool
+    /// Something has a price in it, so that it is what others are worth.
+    money: bool
+    declared: bool
+}
+
+/// How amounts of a commodity are written.
+@derive(Copy, Default)
+pub struct Look {
+    /// Seen, so that the side and the space are known.
+    seen: bool = false
+    after: bool = false
+    space: bool = false
+    comma: Option<bool> = .None
+    group: Option<bool> = .None
+    /// The most decimals of any amount, or none if there was no amount.
+    places: Option<u32> = .None
+    /// Given by "format".
+    fixed: bool = false
+}
+
+/// How much the writing of an amount tells about its commodity.
+@derive(Copy, Eq)
+pub enum Tells {
+    /// An amount: all of it.
+    All
+    /// A price: not the decimals.
+    Look
+    /// A question: nothing.
+    Nothing
+    Format
+}
+
+pub struct Comms {
+    list: Vec<Info>
+    lots_paid: Vec<Lot>
+    names: Map<str, Comm>
+    lots: Map<str, Comm>
+    last: Comm
+    /// Set by "D".
+    default_comm: Option<Comm>
+    /// Show all decimals.
+    unround: bool
+}
+
+/// What was read, and where it ends.
+pub struct Read {
+    n: Num
+    c: Comm
+    end: u64
+}
+
+/// What cannot be part of a symbol without quotes.
+priv fn is_reserved(c: u8) -> bool {
+    match c {
+        '.' | ',' | ';' | ':' | '?' | '!' | '-' | '+' | '*' | '/' | '^' | '&' | '|' | '=' => true,
+        '<' | '>' | '{' | '}' | '[' | ']' | '(' | ')' | '@' | '"' | '~' | 127 => true,
+        _ => c <= ' ' || c >= '0' && c <= '9',
+    }
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+pub fn Comms.new() -> Comms {
+    let k = Comms {
+        list: [], lots_paid: [], names: Map.new(), lots: Map.new(), last: PLAIN, default_comm: .None, unround: false
+    }
+    k.add_symbol("")
+    k
+}
+
+priv fn Comms.add_symbol(mut k: Comms, symbol: str) -> Comm {
+    let c = Comm { id: k.list.len().to_u32() }
+    let odd = false
+    for b in std.bytes.of_str(symbol) {
+        if is_reserved(b) { odd = true }
+    }
+    k.list.push(Info {
+        symbol: symbol.clone(), name: if odd { "\"$symbol\"" } else { symbol.clone() }, base: c, lot: .None,
+        look: Look {}, nomarket: false, money: false, declared: false
+    })
+    k.names.insert(symbol.clone(), c)
+    c
+}
+
+/// Whether it can stand for a commodity, with quotes if need be.
+pub fn is_symbol(s: str) -> bool { !s.contains("\"") && !s.contains("\n") }
+
+pub fn Comms.info(k: Comms, c: Comm) -> view Info { k.list[c.id] }
+
+pub fn Comms.base(k: Comms, c: Comm) -> Comm { k.list[c.id].base }
+
+pub fn Comms.lot(k: Comms, c: Comm) -> Option<view Lot> {
+    if k.list[c.id].lot is .Some(i) { return .Some(k.lots_paid[i]) }
+    .None
+}
+
+/// Without its lot, unless that says what it is worth.
+pub fn Comms.shown(k: Comms, c: Comm) -> Comm {
+    if k.lot(c) is .Some(l) && l.fixed { c } else { k.base(c) }
+}
+
+pub fn Comms.find(k: Comms, symbol: str) -> Option<Comm> {
+    k.names.lookup_str(symbol)
+}
+
+/// The commodity of a symbol, which is new if nobody has used it.
+pub fn Comms.of(mut k: Comms, symbol: str) -> Comm {
+    if k.list[k.last.id].symbol == symbol { return k.last }
+    let c = if k.find(symbol) is .Some(c) { c } else { k.add_symbol(symbol) }
+    // The name can be an alias.
+    if k.list[c.id].symbol == symbol { k.last = c }
+    c
+}
+
+pub fn Comms.alias(mut k: Comms, name: str, of: Comm) {
+    k.names.insert(name.clone(), of)
+    k.last = PLAIN
+}
+
+pub fn Comms.with_lot(mut k: Comms, c: Comm, move lot: Lot) -> Comm {
+    let base = k.base(c)
+    if lot.is_empty() || base == PLAIN { return base }
+    let key = lot_key(base, lot)
+    if k.lots.lookup_str(key) is .Some(c) { return c }
+    let next = Comm { id: k.list.len().to_u32() }
+    let of = k.list[base.id]
+    let info = Info {
+        symbol: of.symbol.clone(), name: of.name.clone(), base, lot: .Some(k.lots_paid.len().to_u32()), look: of.look,
+        nomarket: of.nomarket, money: of.money, declared: of.declared
+    }
+    k.list.push(info)
+    k.lots_paid.push(lot)
+    k.lots.insert(key, next)
+    next
+}
+
+priv fn Comms.look(k: Comms, c: Comm) -> Look { k.list[k.base(c).id].look }
+
+/// The decimals it is shown with, or none if no amount had it.
+pub fn Comms.places(k: Comms, c: Comm) -> Option<u32> { k.look(c).places }
+
+/// Write a commodity as the bank does, if nobody has shown another way.
+pub fn Comms.first_look(mut k: Comms, c: Comm, after: bool, space: bool) {
+    if k.list[c.id].look.seen { return }
+    k.list[c.id].look.seen = true
+    k.list[c.id].look.after = after
+    k.list[c.id].look.space = space
+}
+
+/// The bank's decimals show as they are, even in a journal of whole amounts.
+pub fn Comms.at_least(mut k: Comms, c: Comm, n: Num) {
+    let p = n.places() ?? 0
+    let base = k.base(c)
+    let was = k.look(c)
+    if !was.fixed && (was.places is .None || (was.places ?? 0) < p) { k.list[base.id].look.places = .Some(p) }
+}
+
+priv fn cmp_option_num(a: Option<Num>, b: Option<Num>) -> Ordering {
+    if a is .Some(x) {
+        if b is .Some(y) { return x.cmp(y) }
+        return .Greater
+    }
+    if b is .Some(_) { .Less } else { .Equal }
+}
+
+/// The order in which commodities are shown.
+pub fn Comms.order(k: Comms, a: Comm, b: Comm) -> Ordering {
+    if a == b { return .Equal }
+    let x = k.info(a)
+    let y = k.info(b)
+    let by_name = x.symbol.cmp(y.symbol)
+    if !(by_name is .Equal) { return by_name }
+    let .Some(l) = k.lot(a) else { return if k.lot(b) is .Some(_) { .Less } else { .Equal } }
+    let .Some(m) = k.lot(b) else { return .Greater }
+    let p: Option<Num> = if l.price is .Some(p) { .Some(p.n.clone()) } else { .None }
+    let q: Option<Num> = if m.price is .Some(p) { .Some(p.n.clone()) } else { .None }
+    let by_price = cmp_option_num(p, q)
+    if !(by_price is .Equal) { return by_price }
+    let by_date = (if l.date is .Some(d) { d.days } else { std.i32.MIN }).cmp(if m.date is .Some(d) { d.days } else { std.i32.MIN })
+    if !(by_date is .Equal) { return by_date }
+    let note = if l.note is .Some(n) { " $n" } else { "" }
+    note.cmp(if m.note is .Some(n) { " $n" } else { "" })
+}
+
+/// Decimals for a value: as many as the commodity is shown with.
+priv fn Comms.decimals(k: Comms, n: Num, c: Comm) -> u32 {
+    if k.unround { return k.all_places(n, c) }
+    if c == PLAIN {
+        if n.places() is .Some(p) && p <= 8 { return p }
+        return places_up_to(n, 8)
+    }
+    if k.places(c) is .Some(p) { p } else { places_up_to(n, 8) }
+}
+
+/// The value as shown, which may be zero for a tiny one.
+pub fn Comms.round(k: Comms, n: Num, c: Comm) -> Num { n.round(k.decimals(n, c)) }
+
+/// Whether it shows as zero.
+pub fn Comms.is_nothing(k: Comms, n: Num, c: Comm) -> bool {
+    if n.is_zero() { return true }
+    k.round(n, c).is_zero()
+}
+
+priv fn Comms.put(k: Comms, mut out: std.bytes.Bytes, n: Num, c: Comm, places: u32) {
+    let look = k.look(c)
+    let point: u8 = if look.comma is .Some(true) { ',' } else { '.' }
+    let mark: u8 = if point == ',' { '.' } else { ',' }
+    let group: u8 = if look.group is .Some(true) { mark } else { 0 }
+    if c == PLAIN {
+        n.write(mut out, places, point, group)
+        return
+    }
+    let name = k.info(c)
+    if !look.after {
+        out.push_str(name.name)
+        if look.space { out.push_byte(' ') }
+    }
+    n.write(mut out, places, point, group)
+    if look.after {
+        if look.space { out.push_byte(' ') }
+        out.push_str(name.name)
+    }
+}
+
+/// An amount as a report shows it, with its lot.
+pub fn Comms.write(k: Comms, mut out: std.bytes.Bytes, n: Num, c: Comm) {
+    k.put(mut out, n, c, k.decimals(n, c))
+    k.write_lot(mut out, c)
+}
+
+pub fn Comms.text(k: Comms, n: Num, c: Comm) -> str {
+    let b = std.bytes.Bytes.new()
+    k.write(mut b, n, c)
+    b.to_str() ?? ""
+}
+
+/// With more decimals than usual, if it has them.
+pub fn Comms.more(k: Comms, n: Num, c: Comm, places: u32) -> str {
+    let b = std.bytes.Bytes.new()
+    k.put(mut b, n, c, std.num.max(k.places(c) ?? 0, places_up_to(n, places)))
+    b.to_str() ?? ""
+}
+
+/// With all its decimals, to be read again. A fraction without an end gets some more than usual.
+pub fn Comms.full(k: Comms, n: Num, c: Comm) -> str {
+    let b = std.bytes.Bytes.new()
+    k.put(mut b, n, c, k.all_places(n, c))
+    b.to_str() ?? ""
+}
+
+priv fn Comms.all_places(k: Comms, n: Num, c: Comm) -> u32 {
+    let usual = k.places(c) ?? 0
+    std.num.max(usual, if n.places() is .Some(p) { p } else { places_up_to(n, usual + 10) })
+}
+
+pub fn Comms.write_lot(k: Comms, mut out: std.bytes.Bytes, c: Comm) {
+    let .Some(l) = k.lot(c) else { return }
+    if l.price is .Some(p) {
+        out.push_str(if l.fixed { " {=" } else { " {" })
+        // One that was worked out may have no end.
+        out.push_str(if p.n.places() is .Some(_) { k.full(p.n, p.c) } else { k.more(p.n, p.c, 8) })
+        out.push_byte('}')
+    }
+    if l.date is .Some(d) {
+        out.push_str(" [")
+        write_date(mut out, d, '/')
+        out.push_byte(']')
+    }
+    if l.note is .Some(n) {
+        out.push_str(" (")
+        out.push_str(n)
+        out.push_byte(')')
+    }
+}
+
+/// Without marks between thousands, for programs.
+pub fn Comms.quantity(k: Comms, n: Num, c: Comm) -> str { plain_text(n, k.decimals(n, c)) }
+
+pub fn plain_text(n: Num, places: u32) -> str {
+    let b = std.bytes.Bytes.new()
+    n.write(mut b, places, '.', 0)
+    b.to_str() ?? ""
+}
+
+/// The number of decimals that shows all of it, but no more than `most`.
+priv fn places_up_to(n: Num, most: u32) -> u32 { n.round(most).plain().places() ?? 0 }
+
+// --- reading ------------------------------------------------------------------
+
+priv fn wrong_amount(why: str, all: str) -> Fail {
+    failed("bad-amount", "$why in amount \"${clip(all.trim_view(), 60)}\"")
+}
+
+pub fn skip_blank(b: [u8], from: u64) -> u64 {
+    let i = from
+    while i < b.len() && (b[i] == ' ' || b[i] == '\t') { i += 1 }
+    i
+}
+
+/// First and last of a symbol, and where what follows it starts.
+@derive(Copy)
+priv struct Symbol {
+    from: u64
+    to: u64
+    end: u64
+}
+
+priv fn read_symbol(all: str, at: u64) -> Symbol fails { Fail } {
+    let b: [u8] = all
+    if at < b.len() && b[at] == '"' {
+        let to = at + 1
+        while to < b.len() && b[to] != '"' { to += 1 }
+        if to >= b.len() { fail wrong_amount("Quote without an end", all) }
+        return Symbol { from: at + 1, to, end: to + 1 }
+    }
+    let to = at
+    while to < b.len() && !is_reserved(b[to]) { to += 1 }
+    if to == at {
+        if at >= b.len() { fail wrong_amount("Nothing to read", all) }
+        let c = std.text.from_scalar(std.text.decode_char(all, at).c)
+        fail wrong_amount("Unexpected \"$c\"", all)
+    }
+    Symbol { from: at, to, end: to }
+}
+
+/// Read an amount without its price or lot from the start of a text.
+pub fn Comms.read(mut k: Comms, all: str, tells: Tells) -> Read fails { Fail } {
+    let b: [u8] = all
+    let i = skip_blank(b, 0)
+    let negative = false
+    if i < b.len() && b[i] == '-' {
+        negative = true
+        i = skip_blank(b, i + 1)
+    }
+    let look = Look { seen: true }
+    let symbol: Option<Symbol> = .None
+    if i >= b.len() || !is_digit(b[i]) {
+        let s = read_symbol(all, i)?
+        i = skip_blank(b, s.end)
+        look.space = i > s.end
+        if i < b.len() && b[i] == '-' && !negative {
+            negative = true
+            i += 1
+        }
+        if i >= b.len() || !is_digit(b[i]) {
+            fail failed("bad-amount", "No quantity specified in amount \"${clip(all.trim_view(), 60)}\"")
+        }
+        symbol = .Some(s)
+    }
+    let start = i
+    while i < b.len() && (is_digit(b[i]) || b[i] == '.' || b[i] == ',') { i += 1 }
+    let stop = i
+    if symbol is .None {
+        let at = skip_blank(b, i)
+        if at < b.len() && (b[at] == '"' || !is_reserved(b[at])) {
+            let s = read_symbol(all, at)?
+            look.after = true
+            look.space = at > i
+            i = s.end
+            symbol = .Some(s)
+        }
+    }
+    let c = PLAIN
+    if symbol is .Some(s) {
+        if s.from == s.to { fail wrong_amount("Empty symbol", all) }
+        let name: view str = all[s.from..s.to]
+        c = k.of(name.to_owned())
+    }
+    let known = k.look(c)
+    let n = read_number(all, start, stop, known.comma is .Some(true), mut look)?
+    if !(tells is .Nothing) && c != PLAIN {
+        let places = n.places() ?? 0
+        let base = k.base(c)
+        if tells is .Format {
+            look.places = .Some(places)
+            look.fixed = true
+            if look.group is .None { look.group = .Some(false) }
+            k.list[base.id].look = look
+        } else if !known.fixed {
+            if !known.seen {
+                known.seen = true
+                known.after = look.after
+                known.space = look.space
+            }
+            if known.comma is .None { known.comma = look.comma }
+            if known.group is .None { known.group = look.group }
+            if tells is .All && (known.places is .None || (known.places ?? 0) < places) { known.places = .Some(places) }
+            k.list[base.id].look = known
+        }
+    }
+    Read { n: if negative { n.neg() } else { n }, c, end: i }
+}
+
+/// `comma` says that its commodity has a comma before the decimals. One comma or period with three
+/// digits after it can be either.
+priv fn read_number(all: str, from: u64, to: u64, comma: bool, mut look: Look) -> Num fails { Fail } {
+    let whole_text: [u8] = all
+    let b = whole_text[from..to]
+    let commas: u64 = 0
+    let points: u64 = 0
+    let last: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == ',' {
+            commas += 1
+            last = i
+        } else if b[i] == '.' {
+            points += 1
+            last = i
+        }
+    }
+    // Whether the last mark starts the decimals.
+    let pointed = false
+    let mark = b[last]
+    if commas + points > 0 {
+        let this = if mark == ',' { commas } else { points }
+        let other = if mark == ',' { points } else { commas }
+        let decimals = b.len() - last - 1
+        if this > 1 {
+            // 1.000.000 has none.
+        } else if other > 0 {
+            pointed = true
+        } else if decimals != 3 || last == 0 || last > 3 || b[0] == '0' {
+            if mark == '.' && comma { fail wrong_amount("A period where the commodity has a comma", all) }
+            pointed = true
+        } else {
+            pointed = (mark == ',') == comma
+        }
+    }
+    let end = if pointed { last } else { b.len() }
+    let decimals = if pointed { b.len() - last - 1 } else { 0 }
+    if end == 0 || pointed && decimals == 0 { fail wrong_amount("A mark without digits", all) }
+    if b.len() > 10_000 { fail wrong_amount("Too many digits", all) }
+    if commas + points > (if pointed { 1u64 } else { 0u64 }) {
+        let group: u8 = 0
+        let part: u64 = 0
+        let good = true
+        for i in 0..end {
+            if is_digit(b[i]) {
+                part += 1
+                continue
+            }
+            if group == 0 {
+                group = b[i]
+                good = good && part >= 1 && part <= 3
+            } else {
+                good = good && b[i] == group && part == 3
+            }
+            part = 0
+        }
+        if !good || part != 3 { fail wrong_amount("Incorrect marks between thousands", all) }
+        look.group = .Some(true)
+        look.comma = .Some(group == '.')
+    } else if end > 3 {
+        look.group = .Some(false)
+    }
+    if pointed { look.comma = .Some(mark == ',') }
+    // Most are short, and need no memory.
+    if b.len() <= 18 {
+        let n: i64 = 0
+        for c in b {
+            if is_digit(c) { n = n * 10 + (c - '0').to_i64() }
+        }
+        return Num.Dec(n, decimals.to_u8())
+    }
+    let digits: Vec<u8> = []
+    for c in b {
+        if is_digit(c) { digits.push(c) }
+    }
+    num_of_digits(digits, decimals, false)
+}
+
+// --- sums ---------------------------------------------------------------------
+
+/// Amounts of different commodities, by the number of the commodity. None of them is zero.
+@derive(Default)
+pub struct Sum {
+    all: Vec<Amount>
+}
+
+pub fn Sum.new() -> Sum { Sum { all: [] } }
+
+pub fn sum_of(n: Num, c: Comm) -> Sum {
+    let s = Sum.new()
+    s.add(n, c)
+    s
+}
+
+pub fn Sum.add(mut s: Sum, n: Num, c: Comm) {
+    if n.is_zero() { return }
+    let i: u64 = 0
+    while i < s.all.len() && s.all[i].c < c { i += 1 }
+    if i < s.all.len() && s.all[i].c == c {
+        let sum = s.all[i].n.add(n)
+        if sum.is_zero() {
+            let _ = try s.all.remove(i)
+        } else {
+            s.all[i].n = sum
+        }
+        return
+    }
+    let _ = try s.all.insert(i, Amount { n: n.clone(), c })
+}
+
+pub fn Sum.plus(mut s: Sum, o: Sum) {
+    for a in o.all { s.add(a.n, a.c) }
+}
+
+pub fn Sum.minus(mut s: Sum, o: Sum) {
+    for a in o.all { s.add(a.n.neg(), a.c) }
+}
+
+pub fn Sum.neg(s: Sum) -> Sum {
+    let out = Sum.new()
+    out.minus(s)
+    out
+}
+
+/// How much there is of one commodity.
+pub fn Sum.get(s: Sum, c: Comm) -> Num {
+    for a in s.all {
+        if a.c == c { return a.n.clone() }
+    }
+    zero()
+}
+
+/// Exactly nothing.
+pub fn Sum.is_zero(s: Sum) -> bool { s.all.is_empty() }
+
+/// Those that do not show as zero, in the order they are shown.
+pub fn Sum.sorted(s: Sum, k: Comms) -> Vec<Amount> {
+    let out: Vec<Amount> = []
+    for a in s.all {
+        if !k.is_nothing(a.n, a.c) { out.push(a.clone()) }
+    }
+    if out.len() > 1 { out.sort_by { a, b => k.order(a.c, b.c) } }
+    out
+}
+
+pub fn Sum.shows_zero(s: Sum, k: Comms) -> bool {
+    for a in s.all {
+        if !k.is_nothing(a.n, a.c) { return false }
+    }
+    true
+}

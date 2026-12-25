@@ -1,0 +1,122 @@
+// Expressions, as after --limit, and queries, which are the words on the command line.
+namespace money
+
+/// A pattern and the text it was made of. Upper and lower case are the same to it.
+pub struct Pattern {
+    source: str
+    matcher: regex.Matcher
+}
+
+pub fn Pattern.fits(p: Pattern, s: str) -> bool { regex.is_match(p.matcher, s) }
+
+pub enum Val {
+    Null
+    Yes(bool)
+    Amount(Amount)
+    Text(str)
+    Date(Date)
+    Pattern(Pattern)
+}
+
+@derive(Copy, Eq)
+pub enum Field {
+    Amount
+    Quantity
+    Commodity
+    Account
+    Payee
+    Note
+    Code
+    Date
+    Cleared
+    Pending
+    Uncleared
+    Real
+    Virtual
+    Depth
+}
+
+@derive(Copy, Eq)
+pub enum Op {
+    Add
+    Sub
+    Mul
+    Div
+    Eq
+    Ne
+    Lt
+    Le
+    Gt
+    Ge
+    Like
+    Unlike
+}
+
+/// A pattern for accounts, and for each account that was there when `learn` was called whether it fits.
+pub struct AccountPattern {
+    pattern: Pattern
+    known: Vec<bool>
+}
+
+pub struct TagPattern {
+    name: Pattern
+    value: Option<Pattern>
+}
+
+pub struct TwoSides {
+    op: Op
+    a: Expr
+    b: Expr
+}
+
+pub enum Expr {
+    Const(Val)
+    Field(Field)
+    Not(Box<Expr>)
+    Neg(Box<Expr>)
+    Abs(Box<Expr>)
+    All(Vec<Expr>)
+    Any(Vec<Expr>)
+    Two(Box<TwoSides>)
+    /// The value of a tag.
+    TagValue(Pattern)
+    Account(AccountPattern)
+    Payee(Pattern)
+    Note(Pattern)
+    Code(Pattern)
+    Tag(TagPattern)
+}
+
+pub fn pattern(s: str) -> Pattern fails { Fail } {
+    let m = regex.Matcher.compile("(?i)$s", regex.CompileOptions { budget: .Runtime }) catch {
+        _ => { fail failed("bad-expression", "Cannot use the pattern \"${clip(s, 60)}\"") }
+    }
+    Pattern { source: s.clone(), matcher: m }
+}
+
+pub fn Expr.eval(e: Expr, j: Journal, x: Option<view Xact>, p: Option<view Post>) -> Val fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+/// Whether it is true of a posting.
+pub fn Expr.holds(e: Expr, j: Journal, x: Xact, p: Post) -> bool fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+/// Find out now which accounts its patterns fit, which is faster for many postings.
+pub fn Expr.learn(mut e: Expr, j: Journal) {}
+
+pub fn parse_expr(s: str, mut k: Comms, now: Now) -> Expr fails { Fail } { parse_expr_as(s, mut k, now, .Nothing)? }
+
+/// Where its amounts tell how their commodities look.
+pub fn parse_expr_as(s: str, mut k: Comms, now: Now, tells: Tells) -> Expr fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+/// Words, where quotes and slashes keep together what is between them.
+pub fn split_words(s: str) -> Vec<str> { [] }
+
+/// None if there are no words, and all are meant.
+pub fn query(words: Vec<str>, mut k: Comms, now: Now) -> Option<Expr> fails { Fail } {
+    fail failed("other", "not written yet")
+}

@@ -1,0 +1,59 @@
+namespace money
+
+/// The amounts one after another, as they are shown in the end.
+priv fn shown_amounts(all: str) -> str {
+    let k = Comms.new()
+    let read: Vec<Option<Amount>> = []
+    for a in all.split(" | ") {
+        let r = try k.read(a, .All)
+        read.push(if r is .Ok(r) && r.end == a.len() { .Some(Amount { n: r.n.clone(), c: r.c }) } else { .None })
+    }
+    let out: Vec<str> = []
+    for a in read { out.push(if a is .Some(a) { k.text(a.n, a.c) } else { "error" }) }
+    std.text.join(out, " | ")
+}
+
+test "amounts are read and written the way of their commodity" {
+    assert shown_amounts("1,000 EUR") == "1,000 EUR"
+    assert shown_amounts("1.000 EUR") == "1.000 EUR"
+    assert shown_amounts("1,50 EUR | 1.000 EUR") == "1,50 EUR | 1.000,00 EUR"
+    assert shown_amounts("1,50 EUR | 1,000 EUR") == "1,500 EUR | 1,000 EUR"
+    assert shown_amounts("1.50 EUR | 1,000 EUR") == "1.50 EUR | 1,000.00 EUR"
+    assert shown_amounts("1.000.000,5 EUR") == "1.000.000,5 EUR"
+    assert shown_amounts("0,500 EUR") == "0,500 EUR"
+    assert shown_amounts("$5 | 5 $ | -$5 | $-5") == "$5 | $5 | $-5 | $-5"
+    assert shown_amounts("\"a b\" 5 | EUR 5 | 5EUR") == "\"a b\" 5 | EUR 5 | EUR 5"
+    assert shown_amounts("€100 | 5") == "€100 | 5"
+    assert shown_amounts("$10,.00 | $1,00,000 | 5. | .5 | 5 E-U | $ | $10x$ | +5") == "error | error | error | error | error | error | error | error"
+    assert shown_amounts("1,5 X | 1.5 X") == "1,5 X | error"
+}
+
+test "a sum is the same in any order" {
+    let r = std.rand.seeded(5)
+    for _ in 0..500 {
+        let all: Vec<Amount> = []
+        for _ in 0..r.below(8) {
+            all.push(Amount { n: num_of_digits("${r.below(9)}", r.below(3), r.below(2) == 0), c: Comm { id: r.below(4).to_u32() } })
+        }
+        let a = Sum.new()
+        for x in all { a.add(x.n, x.c) }
+        all.reverse()
+        let b = Sum.new()
+        for x in all { b.add(x.n, x.c) }
+        assert a.all == b.all
+        b.minus(a)
+        assert b.is_zero()
+        assert a.neg().neg().all == a.all
+    }
+}
+
+test "a lot is a commodity of its own" {
+    let k = Comms.new()
+    let a = k.of("AAPL")
+    let usd = k.of("$")
+    let one = k.with_lot(a, Lot { price: .Some(Amount { n: whole_num(5), c: usd }) })
+    let same = k.with_lot(one, Lot { price: .Some(Amount { n: num_of_digits("500", 2, false), c: usd }) })
+    assert one == same && one != a && k.base(one) == a
+    assert k.with_lot(one, Lot {}) == a
+    assert k.text(whole_num(2), one) == "AAPL2 {$5}"
+}

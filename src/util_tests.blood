@@ -1,0 +1,26 @@
+namespace money
+
+test "any bytes come back" {
+    let r = std.rand.seeded(3)
+    for _ in 0..2000 {
+        let b: Vec<u8> = []
+        for _ in 0..r.below(12) { b.push(if r.below(2) == 0 { r.below(256).to_u8() } else { 'a' }) }
+        let s = text_of(b.clone())
+        assert raw_bytes(s) == b
+    }
+}
+
+test "names are cut to a width" {
+    assert width("a寿e\u{301}") == 4
+    assert cut_end("寿司屋さんのとても", 8) == "寿司屋.."
+    assert cut_start("寿司寿司", 7) == "...寿司"
+    assert cut_account("Assets:Bank:Checking:Joint Account:Very Long", 22) == "As:Ba:Ch:Joi:Very Long"
+    assert cut_account("Assets:Bank:Checking", 10) == "..Checking"
+    for name in ["a\0\0\0\0\0\0b:c\0\0\0\0", "\u{1}\u{1}é東\u{1}:x", "Assets:Bank"] {
+        for to in 2..12 {
+            assert width(cut_end(name, to)) <= to
+            assert width(cut_start(name, to)) <= to
+            assert width(cut_account(name, to)) <= to
+        }
+    }
+}

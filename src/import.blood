@@ -1,0 +1,6 @@
+// Add what is new in the bank's file.
+namespace money
+
+pub fn import_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+    fail failed("other", "not written yet")
+}

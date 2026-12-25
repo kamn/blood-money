@@ -1,0 +1,47 @@
+// The reports that show postings and accounts one by one: balance, register, print, csv and lists.
+namespace money
+
+/// What a report shows for each posting: --amount, or what the posting is worth.
+pub struct Amounts {
+    worth: Worth
+    expr: Option<Expr>
+}
+
+pub fn new_amounts(o: Options, mut j: Journal) -> Amounts fails { Fail } { fail failed("other", "not written yet") }
+
+pub fn Amounts.of(mut a: Amounts, j: Journal, x: Xact, p: Post, on: Date) -> Raw fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+/// The day at whose prices a report shows what all is worth.
+pub fn last_day(j: Journal, f: Filter) -> Date { j.now.today }
+
+/// For each account the one that stands for it in a report of so many levels.
+pub fn folded(j: Journal, depth: Option<u64>) -> Vec<u32> { [] }
+
+/// The lot as it was written, for an entry that is to be read again.
+pub fn write_written_lot(mut out: std.bytes.Bytes, k: Comms, l: Lot, total: Option<view Amount>) {}
+
+pub fn balance_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+pub fn register_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+pub fn print_entries_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+pub fn csv_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+pub fn names_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+pub fn prices_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+    fail failed("other", "not written yet")
+}

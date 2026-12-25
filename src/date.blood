@@ -1,0 +1,114 @@
+// Proleptic Gregorian dates as days since 1970-01-01.
+namespace money
+
+@derive(Copy, Eq, Ord, Hash, Show, Default)
+pub struct Date {
+    days: i32
+}
+
+/// A year with the number of a month and of a day.
+@derive(Copy, Eq, Show)
+pub struct Ymd {
+    y: i32
+    m: u32
+    d: u32
+}
+
+pub fn is_leap(y: i32) -> bool { y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) }
+
+pub fn days_in_month(y: i32, m: u32) -> u32 {
+    match m {
+        2 => if is_leap(y) { 29 } else { 28 },
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+priv fn div_down(a: i32, b: i32) -> i32 { a.to_i64().div_floor(b.to_i64()).to_i32() }
+
+/// The remainder that is never below zero.
+pub fn rem_down(a: i32, b: i32) -> i32 { a.to_i64().rem_floor(b.to_i64()).to_i32() }
+
+/// None unless it is a real day of the calendar.
+pub fn Date.new(y: i32, m: u32, d: u32) -> Option<Date> {
+    if m < 1 || m > 12 || d < 1 || d > days_in_month(y, m) { return .None }
+    // Howard Hinnant's days_from_civil
+    let y = if m <= 2 { y - 1 } else { y }
+    let era = div_down(y, 400)
+    let of_era = y - era * 400
+    let of_year = (153 * ((m.to_i32() + 9) % 12) + 2) / 5 + d.to_i32() - 1
+    let day = of_era * 365 + of_era / 4 - of_era / 100 + of_year
+    .Some(Date { days: era * 146_097 + day - 719_468 })
+}
+
+/// A day that is known to be real.
+pub fn day_of(y: i32, m: u32, d: u32) -> Date { Date.new(y, m, d) ?? Date { days: 0 } }
+
+pub fn Date.ymd(date: Date) -> Ymd {
+    let z = date.days + 719_468
+    let era = div_down(z, 146_097)
+    let day = z - era * 146_097
+    let of_era = (day - day / 1460 + day / 36_524 - day / 146_096) / 365
+    let of_year = day - (365 * of_era + of_era / 4 - of_era / 100)
+    let part = (5 * of_year + 2) / 153
+    let d = (of_year - (153 * part + 2) / 5 + 1).to_u32()
+    let m = (if part < 10 { part + 3 } else { part - 9 }).to_u32()
+    let y = of_era + era * 400
+    Ymd { y: if m <= 2 { y + 1 } else { y }, m, d }
+}
+
+/// 0 is Sunday, 6 is Saturday.
+pub fn Date.weekday(date: Date) -> u32 { rem_down(date.days + 4, 7).to_u32() }
+
+pub fn Date.add_days(date: Date, n: i32) -> Date { Date { days: date.days + n } }
+
+/// So many months later, or the last day of a month that is too short.
+pub fn Date.add_months(date: Date, n: i32) -> Date {
+    let was = date.ymd()
+    let t = was.y * 12 + was.m.to_i32() - 1 + n
+    let y = div_down(t, 12)
+    let m = (t - y * 12 + 1).to_u32()
+    let most = days_in_month(y, m)
+    day_of(y, m, if was.d < most { was.d } else { most })
+}
+
+/// 1 is the first of January.
+pub fn Date.day_of_year(date: Date) -> u32 { (date.days - day_of(date.ymd().y, 1, 1).days + 1).to_u32() }
+
+/// The week of ISO 8601.
+pub fn Date.iso_week(date: Date) -> u32 {
+    let thursday = date.add_days(3 - (date.weekday().to_i32() + 6) % 7)
+    (thursday.day_of_year() - 1) / 7 + 1
+}
+
+/// 2024/03/31, or with another mark.
+pub fn write_date(mut out: std.bytes.Bytes, date: Date, mark: u8) {
+    let t = date.ymd()
+    let y = t.y.to_u32()
+    let b: [u8; 10] = [48; 10]
+    b[0] = '0' + (y / 1000 % 10).to_u8()
+    b[1] = '0' + (y / 100 % 10).to_u8()
+    b[2] = '0' + (y / 10 % 10).to_u8()
+    b[3] = '0' + (y % 10).to_u8()
+    b[4] = mark
+    b[5] = '0' + (t.m / 10).to_u8()
+    b[6] = '0' + (t.m % 10).to_u8()
+    b[7] = mark
+    b[8] = '0' + (t.d / 10).to_u8()
+    b[9] = '0' + (t.d % 10).to_u8()
+    out.push_bytes(b)
+}
+
+/// 2024/03/31, as in a journal.
+pub fn written(date: Date) -> str {
+    let b = std.bytes.Bytes.new()
+    write_date(mut b, date, '/')
+    b.to_str() ?? ""
+}
+
+/// 2024-03-31
+pub fn iso(date: Date) -> str {
+    let b = std.bytes.Bytes.new()
+    write_date(mut b, date, '-')
+    b.to_str() ?? ""
+}

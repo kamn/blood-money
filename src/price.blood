@@ -1,0 +1,65 @@
+// What a commodity is worth in another on some day.
+namespace money
+
+/// A rate, which is that of the second for the first if it is not `back`.
+pub struct DayRate {
+    date: Date
+    seconds: u32
+    rate: Num
+    back: bool
+}
+
+@derive(Default)
+pub struct Prices {
+    /// All days with a new price, in their order.
+    days: Vec<Date>
+}
+
+pub fn new_prices(j: Journal) -> Prices { Prices { days: [] } }
+
+/// What a report shows of an amount.
+@derive(Copy)
+pub enum Mode {
+    Quantity
+    Basis
+    /// In this commodity, or in the one it is priced in.
+    Market(Option<Comm>)
+    Gain(Option<Comm>)
+}
+
+pub struct Worth {
+    mode: Mode
+    /// Each posting at the price of its own day.
+    then: bool
+    /// What it cost goes before what it is worth.
+    cost: bool
+    lots: bool
+    prices: Prices
+}
+
+/// Amounts as they are, and what they cost if that is needed.
+@derive(Default)
+pub struct Raw {
+    sum: Sum
+    cost: Sum
+}
+
+pub fn new_raw() -> Raw { Raw { sum: Sum.new(), cost: Sum.new() } }
+
+pub fn Raw.plus(mut r: Raw, o: Raw) {
+    r.sum.plus(o.sum)
+    r.cost.plus(o.cost)
+}
+
+pub fn new_worth(o: Options, mut j: Journal) -> Worth {
+    Worth { mode: .Quantity, then: false, cost: false, lots: false, prices: new_prices(j) }
+}
+
+/// What a posting adds. The worth remembers the rates it has found, so it is `mut`.
+pub fn Worth.of(mut w: Worth, j: Journal, p: Post, on: Date) -> Raw { new_raw() }
+
+/// What is shown for some amounts on a day.
+pub fn Worth.show(mut w: Worth, j: Journal, raw: Raw, on: Date) -> Sum { Sum.new() }
+
+/// Whether it can be another one on another day.
+pub fn Worth.changes(w: Worth) -> bool { false }

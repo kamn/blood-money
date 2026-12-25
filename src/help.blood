@@ -1,0 +1,4 @@
+// `--help`, for the whole program and for each command.
+namespace money
+
+pub fn write_help(mut out: std.bytes.Bytes, command: str) {}

@@ -1,0 +1,6 @@
+// One select over the table postings.
+namespace money
+
+pub fn sql_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+    fail failed("other", "not written yet")
+}

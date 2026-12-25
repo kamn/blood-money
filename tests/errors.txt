@@ -1,0 +1,177 @@
+### does not balance
+2024/01/01 Off
+    A                           $10
+    B                           $-9
+$ bal => unbalanced 3
+### failed balance check
+2024/01/01 Off
+    A                           $10 = $11
+    B
+$ bal => balance-assertion 2
+### two empty amounts
+2024/01/01 Off
+    A                           $10
+    B
+    C
+$ bal => two-empty-amounts 4
+### bad date
+2024/13/01 Off
+    A                           $10
+    B
+$ bal => bad-date 1
+### several errors, and the good entry between them is no reason to go on
+2024/01/01 Off
+    A                           $10
+    B                           $-9
+
+2024/01/02 Good
+    A                           $1
+    B
+
+2024/01/03 Off
+    A                           $10x$
+    B
+$ bal => unbalanced 3 bad-amount 10
+### math without parentheses
+2024/01/01 Off
+    A                           $10 / 3
+    B
+$ bal => bad-amount 2
+### a number that is none
+2024/01/01 a
+    A    $10,.00
+    B
+$ bal => bad-amount 2
+### missing include
+include nowhere.dat
+$ bal => file 1
+### unknown names
+account A
+2024/01/01 x
+    A                           $1
+    Typo                        $-1
+$ bal --pedantic => unknown-commodity 3
+### price in itself
+P 2024/01/01 EUR 5 EUR
+$ bal => bad-price 1
+### year
+Y -5
+$ bal => bad-date 1
+### unknown directives
+accont Food
+Account Food
+inclde other.ledger
+apply foo bar
+ete x
+$ bal => unknown-directive 1 unknown-directive 2 unknown-directive 3 unknown-directive 4 unknown-directive 5
+### what we do not have is said so
+h 2024/01/01 09:00:00 Work
+b 2024/01/01 11:30:00
+$ bal => not-supported 1 not-supported 2
+### options and commands
+2024/01/01 a
+    A    $1
+    B
+$ nonsense => unknown-command -
+$ bal --nonsense => unknown-option -
+$ bal --format '%(account)' => unknown-option -
+$ reg -b never => bad-date -
+$ print => no-json -
+$ reg --limit 'nothing > 1' => bad-expression -
+$ reg --limit '10 GBP > 5 EUR' => bad-expression -
+### sql
+2024/01/01 a
+    A    $1
+    B    -1 EUR
+$ sql => bad-query -
+$ sql 'select payer from postings' => bad-query -
+$ sql 'select payee from postings join postings' => bad-query -
+$ sql 'select payee from (select 1 from postings)' => bad-query -
+$ sql 'insert into postings values (1)' => bad-query -
+$ sql 'select payee, count(*) from postings' => bad-query -
+$ sql 'select payee from postings where sum(line) > 1' => bad-query -
+$ sql 'select '\''x from postings' => bad-query -
+$ sql 'select sum(quantity) from postings' => mixed-commodities -
+$ sql 'select max(amount) from postings' => mixed-commodities -
+$ sql 'select payee from postings' --sort date => other -
+### a note is no account
+2024/01/01 a
+    A    10 EUR
+    * ;A   -10 EUR
+$ bal => other 3
+### uuid of a payee, and value
+payee Foo
+    uuid 2024-1
+account A
+    value 5
+$ bal => not-supported 2 not-supported 4
+### amounts and dates that are nearly right
+2024/01/01 a
+    A  .5 Y
+    B
+2024/01/02 b
+    A  2 Z (@) $3.00
+    B
+2024/01/03 c
+    A  2 Z @ $-3.00
+    B
+1399/12/31 d
+    A  1
+    B
+2023/02/29 e
+    A  1
+    B
+2024/01/04 f
+    A  1  ; [2024/13/01]
+    B
+$ bal => bad-amount 2 bad-amount 5 bad-price 8 bad-date 10 bad-date 13 bad-date 17
+### limits of an account, and lines that say nothing
+account Assets:Bank
+    open 2024/01/10
+    close 2024/06/30
+    commodity $
+2024/01/09 a
+    Assets:Bank  $1
+    B
+2024/01/10 b
+    Assets:Bank  $1
+    B
+2024/06/30 c
+    Assets:Bank:Sub  $1
+    B
+2024/07/01 d
+    B  $1
+    Assets:Bank:Sub
+2024/03/01 e
+    Assets:Bank  1 EUR @ $1.10
+    B
+2024/03/02 f
+    [Assets:Bank]  $0
+    B  0 EUR
+2024/01/01 open Assets:Bank
+$ bal => no-postings 23 account-closed 6 account-closed 16 wrong-commodity 18
+### a day that is none
+account A
+    open soon
+2024/01/01 a
+    A  1
+    B
+$ bal => bad-date 2
+### time
+i 2024/01/01 09:00 A
+i 2024/01/01 09:30 A
+i 2024/01/01 25:00 B
+i 2024/01/01 10:00
+o 2024/01/01 08:00
+o 2024/01/01 10:00 B
+o 2024/01/01 10:00
+o 2024/01/01 10:00
+$ bal => other 2 bad-date 3 other 4 bad-date 5 other 6 other 8
+### nothing planned
+2024/01/01 a
+    A  1
+    B
+$ budget => other -
+$ bal --forecast 2025/01/01 => other -
+$ cashflow => other -
+$ bal --depth 1 --pivot X => other -

@@ -1,0 +1,4 @@
+// A ledger for agents: plain-text journals in, answers and safe changes out.
+namespace money
+
+pub fn main() -> u8 { 0 }

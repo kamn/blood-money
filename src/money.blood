@@ -1,0 +1,24 @@
+// Plans and what became of them, where cash went, and what was gained by selling.
+namespace money
+
+/// Go on with the plans up to this day.
+pub fn forecast(mut j: Journal, until: str) fails { Fail } { fail failed("other", "not written yet") }
+
+pub fn sells_any(p: Post) -> bool { false }
+
+/// The new entries with the shares named that each sale takes: --sell.
+pub fn pick_lots(o: Options, old: [u8], new: [u8], how: str) -> Vec<u8> needs { std.sys.Host } fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+pub fn budget_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+pub fn cashflow_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+pub fn gains_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+    fail failed("other", "not written yet")
+}

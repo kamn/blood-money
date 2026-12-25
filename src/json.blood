@@ -1,0 +1,38 @@
+// JSON, which --json asks for: text, lists, postings, and errors on standard error.
+namespace money
+
+pub fn quoted(s: str) -> str { "" }
+
+pub fn quoted_or_null(s: Option<str>) -> str { "" }
+
+/// Items that are JSON already, as a list.
+pub fn json_list(items: Vec<str>) -> str { "" }
+
+pub fn json_amount(k: Comms, n: Num, c: Comm) -> str { "" }
+
+/// The amounts of a sum, none for zero. The quantity is text, as a number may not keep all digits.
+pub fn json_sum(k: Comms, s: Sum) -> str { "" }
+
+/// The notes, or none, and the tags as JSON.
+pub struct NoteAndTags {
+    note: Option<str>
+    tags: str
+}
+
+/// The notes and tags of a posting and its entry, whose tags it may replace.
+pub fn note_and_tags(j: Journal, x: Xact, p: Post) -> NoteAndTags fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+pub fn state_name(s: State) -> str { "" }
+
+/// A line of the register. Sums stand in no file.
+pub fn register_line(
+    j: Journal, date: Date, payee: str, account: str, x: Option<view Xact>, p: Option<view Post>, amount: Sum, total: Sum
+) -> str fails { Fail } {
+    fail failed("other", "not written yet")
+}
+
+pub fn json_error(p: Problem) -> str { "" }
+
+pub fn json_warning(p: Problem) -> str { "" }

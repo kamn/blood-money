@@ -1,0 +1,275 @@
+// Exact numbers: a small decimal without heap memory while it fits, else a fraction of any size.
+namespace money
+
+/// Numerator and denominator, reduced, the second above zero.
+pub struct Ratio {
+    n: std.bigint.BigInt
+    d: std.bigint.BigInt
+}
+
+pub enum Num {
+    /// This many units of 10^-places. The places are as written, so 5.00 keeps two.
+    Dec(i64, u8)
+    Big(Box<Ratio>)
+}
+
+/// More places do not fit into the small form.
+priv const MOST: u8 = 18
+
+priv const TEN: [i64; 19] = [
+    1, 10, 100, 1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000,
+    10_000_000_000, 100_000_000_000, 1_000_000_000_000, 10_000_000_000_000, 100_000_000_000_000,
+    1_000_000_000_000_000, 10_000_000_000_000_000, 100_000_000_000_000_000, 1_000_000_000_000_000_000,
+]
+
+pub fn zero() -> Num { Num.Dec(0, 0) }
+
+pub fn whole_num(n: i64) -> Num { Num.Dec(n, 0) }
+
+priv fn big_ten(n: u32) -> std.bigint.BigInt { std.bigint.BigInt.from_u64(10).pow(n) }
+
+priv fn is_even(n: std.bigint.BigInt) -> bool { (n.to_u64_wrapping() & 1) == 0 }
+
+priv fn quotient(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt {
+    a.div(b) catch { std.DivByZero { .. } => std.bigint.BigInt.zero() }
+}
+
+priv fn remainder(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt {
+    a.rem(b) catch { std.DivByZero { .. } => std.bigint.BigInt.zero() }
+}
+
+priv fn gcd(a: std.bigint.BigInt, b: std.bigint.BigInt) -> std.bigint.BigInt {
+    let x = a.abs()
+    let y = b.abs()
+    while !y.is_zero() {
+        let r = remainder(x, y)
+        x = y
+        y = r
+    }
+    x
+}
+
+/// Half goes to the even one. The denominator is above zero.
+priv fn round_half_even(n: std.bigint.BigInt, d: std.bigint.BigInt) -> std.bigint.BigInt {
+    let q = quotient(n, d)
+    let r = remainder(n, d).abs()
+    let twice = r.add(r)
+    let up = match twice.cmp(d) {
+        .Less => false,
+        .Greater => true,
+        .Equal => !is_even(q),
+    }
+    if !up { return q }
+    if n.is_neg() { q.sub(std.bigint.BigInt.one()) } else { q.add(std.bigint.BigInt.one()) }
+}
+
+/// How many decimals write one part of `d` in full, if that is possible.
+priv fn places_of(d: std.bigint.BigInt) -> Option<u32> {
+    let rest = d.clone()
+    let twos: u32 = 0
+    while is_even(rest) && !rest.is_zero() {
+        rest = rest.shr(1)
+        twos += 1
+    }
+    let fives: u32 = 0
+    // Larger steps first, for denominators with many digits.
+    let step: u32 = 64
+    while step > 0 {
+        let by = std.bigint.BigInt.from_u64(5).pow(step)
+        while remainder(rest, by).is_zero() {
+            rest = quotient(rest, by)
+            fives += step
+        }
+        step = if step == 64 { 1 } else { 0 }
+    }
+    if rest == std.bigint.BigInt.one() { .Some(if twos > fives { twos } else { fives }) } else { .None }
+}
+
+priv fn ratio(n: std.bigint.BigInt, d: std.bigint.BigInt) -> Num {
+    let g = gcd(n, d)
+    if d.is_neg() { g = g.neg() }
+    let n = quotient(n, g)
+    let d = quotient(d, g)
+    if places_of(d) is .Some(p) && p <= MOST {
+        let units = n.mul(quotient(big_ten(p), d))
+        let small = (try units.to_i64_checked()).ok()
+        if small is .Some(v) && v != std.i64.MIN { return Num.Dec(v, p.to_u8()) }
+    }
+    Num.Big(Box.new(Ratio { n, d }))
+}
+
+priv fn num_parts(a: Num) -> Ratio {
+    match a {
+        .Dec(n, p) => Ratio { n: std.bigint.BigInt.from_i64(n), d: std.bigint.BigInt.from_i64(TEN[p]) },
+        .Big(b) => b.get(),
+    }
+}
+
+/// A whole number of units of 10^-places, given by its digits.
+pub fn num_of_digits(digits: [u8], places: u64, negative: bool) -> Num {
+    if digits.len() <= 18 && places <= MOST {
+        let n: i64 = 0
+        for c in digits { n = n * 10 + (c - '0').to_i64() }
+        return Num.Dec(if negative { 0 - n } else { n }, places.to_u8())
+    }
+    let n = std.bigint.BigInt.parse(std.text.from_utf8_lossy(digits)) ?? std.bigint.BigInt.zero()
+    ratio(if negative { n.neg() } else { n }, big_ten(places.to_u32()))
+}
+
+/// How many decimals it takes to write this in full, if that is possible.
+pub fn Num.places(a: Num) -> Option<u32> {
+    match a {
+        .Dec(_, p) => .Some(p.to_u32()),
+        .Big(b) => places_of(b.view().d),
+    }
+}
+
+pub fn Num.is_zero(a: Num) -> bool {
+    match a {
+        .Dec(n, _) => n == 0,
+        .Big(_) => false,
+    }
+}
+
+pub fn Num.sign(a: Num) -> i32 {
+    match a {
+        .Dec(n, _) => if n > 0 { 1 } else if n < 0 { -1 } else { 0 },
+        .Big(b) => if b.view().n.is_neg() { -1 } else { 1 },
+    }
+}
+
+pub fn Num.neg(a: Num) -> Num {
+    match a {
+        .Dec(n, p) => Num.Dec(0 - n, p),
+        .Big(b) => Num.Big(Box.new(Ratio { n: b.view().n.neg(), d: b.view().d.clone() })),
+    }
+}
+
+pub fn Num.abs(a: Num) -> Num { if a.sign() < 0 { a.neg() } else { a.clone() } }
+
+/// The units of a decimal with more places, if they fit.
+@inline
+priv fn scaled(n: i64, by: u8) -> Option<i64> {
+    if by == 0 { return .Some(n) }
+    (try n.checked_mul(TEN[by])).ok()
+}
+
+pub fn Num.add(a: Num, b: Num) -> Num {
+    if a is .Dec(x, p) && b is .Dec(y, q) {
+        let most = if p > q { p } else { q }
+        if scaled(x, most - p) is .Some(x) && scaled(y, most - q) is .Some(y) {
+            let sum = (try x.checked_add(y)).ok()
+            // The lowest one has no opposite.
+            if sum is .Some(n) && n != std.i64.MIN { return Num.Dec(n, most) }
+        }
+    }
+    let l = num_parts(a)
+    let r = num_parts(b)
+    ratio(l.n.mul(r.d).add(r.n.mul(l.d)), l.d.mul(r.d))
+}
+
+pub fn Num.sub(a: Num, b: Num) -> Num { a.add(b.neg()) }
+
+pub fn Num.mul(a: Num, b: Num) -> Num {
+    if a is .Dec(x, p) && b is .Dec(y, q) && p + q <= MOST {
+        let product = (try x.checked_mul(y)).ok()
+        if product is .Some(n) && n != std.i64.MIN { return Num.Dec(n, p + q) }
+    }
+    let l = num_parts(a)
+    let r = num_parts(b)
+    ratio(l.n.mul(r.n), l.d.mul(r.d))
+}
+
+/// None for a division by zero.
+pub fn Num.div(a: Num, b: Num) -> Option<Num> {
+    if b.is_zero() { return .None }
+    let l = num_parts(a)
+    let r = num_parts(b)
+    .Some(ratio(l.n.mul(r.d), l.d.mul(r.n)))
+}
+
+pub fn Num.round(a: Num, places: u32) -> Num {
+    if a is .Dec(_, p) && p <= places { return a.clone() }
+    let r = num_parts(a)
+    let ten = big_ten(places)
+    ratio(round_half_even(r.n.mul(ten), r.d), ten)
+}
+
+/// The same value always in the same form.
+pub fn Num.plain(a: Num) -> Num {
+    match a {
+        .Dec(n, p) => {
+            let n = n
+            let p = p
+            while p > 0 && n % 10 == 0 {
+                n /= 10
+                p -= 1
+            }
+            Num.Dec(n, p)
+        },
+        .Big(_) => a.clone(),
+    }
+}
+
+pub fn Num.cmp(a: Num, b: Num) -> Ordering {
+    if a is .Dec(x, p) && b is .Dec(y, q) {
+        let most = if p > q { p } else { q }
+        if scaled(x, most - p) is .Some(x) && scaled(y, most - q) is .Some(y) { return x.cmp(y) }
+    }
+    let l = num_parts(a)
+    let r = num_parts(b)
+    l.n.mul(r.d).cmp(r.n.mul(l.d))
+}
+
+impl Eq for Num {
+    fn eq(a: Num, b: Num) -> bool { a.cmp(b) is .Equal }
+}
+
+/// Text that is the same for the same value, for keys.
+pub fn Num.key(a: Num) -> str {
+    match a.plain() {
+        .Dec(n, p) => "$n:$p",
+        .Big(b) => "${b.view().n.to_str()}/${b.view().d.to_str()}",
+    }
+}
+
+/// Write it with so many decimals, rounded, and marks between thousands if `group` is not 0.
+pub fn Num.write(a: Num, mut out: std.bytes.Bytes, places: u32, point: u8, group: u8) {
+    if a is .Dec(n, p) && p <= places {
+        let digits: [u8; 20] = [48; 20]
+        let left = n.unsigned_abs()
+        let at: u64 = 20
+        while left > 0 || 20 - at <= p {
+            at -= 1
+            digits[at] = '0' + (left % 10).to_u8()
+            left /= 10
+        }
+        put_digits(mut out, n < 0, digits[at..], p.to_u64(), places.to_u64(), point, group)
+        return
+    }
+    let r = num_parts(a)
+    let n = round_half_even(r.n.mul(big_ten(places)), r.d)
+    let digits = n.abs().to_str()
+    let least = places.to_u64() + 1
+    if digits.len() < least { digits = "${std.text.repeat("0", least - digits.len())}$digits" }
+    put_digits(mut out, n.is_neg(), digits, places.to_u64(), places.to_u64(), point, group)
+}
+
+/// Digits of which the last `has` are decimals, filled up to `places` of them.
+priv fn put_digits(mut out: std.bytes.Bytes, negative: bool, digits: [u8], has: u64, places: u64, point: u8, group: u8) {
+    if negative { out.push_byte('-') }
+    let whole = digits.len() - has
+    if group == 0 {
+        out.push_bytes(digits[..whole])
+    } else {
+        for i in 0..whole {
+            if i > 0 && (whole - i) % 3 == 0 { out.push_byte(group) }
+            out.push_byte(digits[i])
+        }
+    }
+    if places > 0 {
+        out.push_byte(point)
+        out.push_bytes(digits[whole..])
+        for _ in has..places { out.push_byte('0') }
+    }
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "blood-money"
+    entry: "money.main"
+    deps: [Dep { name: "regex", source: .Blood, caps: [] }]
+}
