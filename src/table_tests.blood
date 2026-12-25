@@ -1,0 +1,90 @@
+namespace money
+
+priv fn empty_journal() -> Journal { Journal.new(Now { today: day_of(2024, 6, 15), week_start: 0 }, false) }
+
+test "what an account is" {
+    let j = empty_journal()
+    let shop = j.add_account("Shop:Bank:Till")?
+    let bank = j.names.lookup_str("Shop:Bank") ?? 99
+    assert kind_of(j, shop) is .None
+    j.accounts[bank].notes.push(j.keep(" type: Cash "))
+    assert kind_of(j, shop) is .Some(.Asset)
+    assert kind_of(j, j.names.lookup_str("Shop") ?? 99) is .None
+    // The nearest one says it, and a note says more than a name.
+    j.accounts[shop].notes.push(j.keep("type:debts"))
+    assert kind_of(j, shop) is .Some(.Liability)
+    let food = j.add_account("EXPENSES:Food")?
+    assert kind_of(j, food) is .Some(.Expense)
+    j.accounts[food].notes.push(j.keep("type: other"))
+    assert kind_of(j, food) is .Some(.Expense)
+    assert kind_of(j, j.add_account("revenue")?) is .Some(.Income)
+    assert kind_of(j, j.add_account("Equity:Opening")?) is .Some(.Equity)
+}
+
+test "periods have short names" {
+    for (from, to, want) in [
+        (day_of(2024, 2, 1), day_of(2024, 2, 29), "2024-02"), (day_of(2024, 4, 1), day_of(2024, 6, 30), "2024Q2"),
+        (day_of(2024, 1, 1), day_of(2024, 12, 31), "2024"), (day_of(2024, 1, 9), day_of(2024, 1, 9), "2024-01-09"),
+        (day_of(2024, 2, 1), day_of(2024, 4, 30), "2024-02-01..2024-04-30"),
+        (day_of(2024, 2, 1), day_of(2025, 1, 31), "2024-02-01..2025-01-31"),
+        (day_of(2024, 1, 31), day_of(2024, 2, 28), "2024-01-31..2024-02-28"),
+    ] {
+        assert Column { from, to }.label() == want
+    }
+}
+
+priv fn table_shown(k: Comms, sections: Vec<Section>, net: Option<view Vec<Sum>>) -> str {
+    let out = std.bytes.Bytes.new()
+    text_table(mut out, k, .Income, ["Jan", "Total"], sections, net, false)
+    out.to_str() ?? ""
+}
+
+test "commodities go below one another" {
+    let k = Comms.new()
+    let eur = k.of("EUR")
+    let usd = k.of("$")
+    let both = sum_of(Num.Dec(5, 0), eur)
+    both.add(Num.Dec(-12, 0), usd)
+    let rows: Vec<Row> = []
+    rows.push(Row { account: "寿司", cells: [both.clone(), Sum.new()] })
+    let sections: Vec<Section> = []
+    sections.push(Section { name: "Food", rows, total: [both.clone(), Sum.new()] })
+    sections.push(Section { name: "None", rows: [], total: [] })
+    assert table_shown(k, sections, .None) == "          Jan  Total\nFood\n  寿司   $-12      0\n         EUR5\n  Total  $-12      0\n         EUR5\nNone\n"
+}
+
+/// Every line of a table ends at the last digit of its last cell, whatever is in the cells.
+test "columns end below one another" {
+    let r = std.rand.seeded(11)
+    for _ in 0..300 {
+        let k = Comms.new()
+        let comms = [k.of("$"), k.of("EUR"), k.of("寿")]
+        let rows: Vec<Row> = []
+        let total = no_sums(2)
+        for _ in 0..r.below(6) {
+            let cells = no_sums(2)
+            for i in 0..2 {
+                for c in comms {
+                    if r.below(2) == 0 { cells[i].add(Num.Dec(r.below(100_000).to_i64() - 50_000, 2), c) }
+                }
+            }
+            plus_all(mut total, cells)
+            rows.push(Row { account: ["a", "Expenses:Food", "é東:x"][r.below(3)].clone(), cells })
+        }
+        // A sum of rows does not depend on their order.
+        let again = no_sums(2)
+        for i in 0..rows.len() { plus_all(mut again, rows[rows.len() - 1 - i].cells) }
+        for i in 0..2 { assert again[i].all == total[i].all }
+        let sections: Vec<Section> = []
+        sections.push(Section { name: "", rows, total })
+        let shown = table_shown(k, sections, .Some(again))
+        let lines = shown.lines()
+        for l in lines { assert width(l) <= width(lines[0]) && l.trim_end() == l }
+        // The first line of each cell of the last column is never empty.
+        let full: u64 = 0
+        for l in lines {
+            if width(l) == width(lines[0]) { full += 1 }
+        }
+        assert full >= sections[0].rows.len() + 3
+    }
+}

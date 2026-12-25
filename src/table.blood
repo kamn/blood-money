@@ -1,6 +1,14 @@
 // The reports that are tables: balances by period, income, balance sheet, closing a year, envelopes.
 namespace money
 
+/// Marks what `close` wrote, which would empty the income statement.
+priv const CLOSING: str = "Closing"
+
+/// The row of --pivot for what has no such tag.
+priv const NO_TAG: str = "(none)"
+
+priv const NO_ROW: u32 = std.u32.MAX
+
 @derive(Copy, Eq)
 pub enum What {
     Changes
@@ -8,7 +16,7 @@ pub enum What {
     Sheet
 }
 
-/// What an account is for, by its name.
+/// What an account is for.
 @derive(Copy, Eq)
 pub enum Kind {
     Asset
@@ -18,17 +26,74 @@ pub enum Kind {
     Expense
 }
 
-pub fn kind_of(j: Journal, a: u32) -> Option<Kind> { .None }
+priv fn kind_named(s: str) -> Option<Kind> {
+    let s = s.trim_view()
+    for (names, kind) in [
+        (["asset", "assets", "cash"], Kind.Asset), (["liability", "liabilities", "debt"], Kind.Liability),
+        (["debts", "debts", "debts"], Kind.Liability), (["equity", "equity", "equity"], Kind.Equity),
+        (["income", "revenue", "revenues"], Kind.Income), (["expense", "expenses", "expenses"], Kind.Expense),
+    ] {
+        for name in names {
+            if std.text.eq_ignore_ascii_case(s, name) { return .Some(kind) }
+        }
+    }
+    .None
+}
 
+/// From "note type: income" for it or one above it, or else from the first part of its name.
+pub fn kind_of(j: Journal, a: u32) -> Option<Kind> {
+    let up: Option<u32> = .Some(a)
+    while up is .Some(i) {
+        for t in j.accounts[i].notes {
+            let note = j.s(t).trim_view()
+            if note.starts_with("type:") && kind_named(note[5..]) is .Some(k) { return .Some(k) }
+        }
+        up = j.accounts[i].parent
+    }
+    let name = j.accounts[a].name
+    kind_named(name[0..name.find(":") ?? name.len()])
+}
+
+/// Both days are part of it.
 pub struct Column {
     from: Date
     to: Date
 }
 
-pub fn Column.label(c: Column) -> str { "" }
+pub fn Column.label(c: Column) -> str {
+    let t = c.from.ymd()
+    let next = c.to.add_days(1)
+    if c.from == c.to { return iso(c.from) }
+    let first = iso(c.from)
+    if t.d == 1 {
+        if c.from.add_months(1) == next { return first[0..7].clone() }
+        if c.from.add_months(3) == next && t.m % 3 == 1 { return "${first[0..4]}Q${t.m / 3 + 1}" }
+        if c.from.add_months(12) == next && t.m == 1 { return first[0..4].clone() }
+    }
+    "$first..${iso(c.to)}"
+}
 
+/// The periods from the first day to the last, which --begin and --end replace.
 pub fn columns_of(o: Options, j: Journal, first: Date, last: Date) -> Vec<Column> fails { Fail } {
-    fail failed("other", "not written yet")
+    let limits = o.span(j.now)?
+    let from = limits.begin ?? first
+    let to = if limits.end is .Some(e) { e.add_days(-1) } else { last }
+    let out: Vec<Column> = []
+    if to < from { return out }
+    let period = o.period(j.now)?
+    if period.step is .None {
+        out.push(Column { from, to })
+        return out
+    }
+    let parts = period.parts(from, to, j.now)
+    if parts.len() > 10_000 { fail failed("other", "More than 10,000 periods: use longer ones, or --begin and --end") }
+    for p in parts {
+        let c = Column { from: p.from, to: p.to.add_days(-1) }
+        if limits.begin is .Some(b) && b > c.from { c.from = b }
+        if limits.end is .Some(_) && to < c.to { c.to = to }
+        out.push(c)
+    }
+    out
 }
 
 pub struct Row {
@@ -42,7 +107,11 @@ pub struct Section {
     total: Vec<Sum>
 }
 
-pub fn plus_all(mut sums: Vec<Sum>, more: Vec<Sum>) {}
+pub fn no_sums(n: u64) -> Vec<Sum> { Vec.from_fn(n) { _ => Sum.new() } }
+
+pub fn plus_all(mut sums: Vec<Sum>, more: Vec<Sum>) {
+    for i in 0..std.num.min(sums.len(), more.len()) { sums[i].plus(more[i]) }
+}
 
 /// A posting that a report is about, by its place and that of its entry, and its day.
 @derive(Copy)
@@ -52,32 +121,451 @@ pub struct Taken {
     date: Date
 }
 
-pub fn take_postings(j: Journal, f: Filter) -> Vec<Taken> fails { Fail } { fail failed("other", "not written yet") }
+/// The postings that are asked for.
+pub fn take_postings(j: Journal, f: Filter) -> Vec<Taken> fails { Fail } {
+    let out: Vec<Taken> = []
+    for i in 0..j.xacts.len() {
+        let x = j.xacts[i]
+        for n in x.first..x.end {
+            let p = j.posts[n]
+            if f.keeps(j, x, p)? { out.push(Taken { x: i.to_u32(), p: n, date: j.date(x, p) }) }
+        }
+    }
+    out
+}
+
+/// The first and the last day of some postings.
+priv fn days_taken(posts: Vec<Taken>) -> Option<Column> {
+    if posts.is_empty() { return .None }
+    let c = Column { from: posts[0].date, to: posts[0].date }
+    for t in posts {
+        if t.date < c.from { c.from = t.date }
+        if t.date > c.to { c.to = t.date }
+    }
+    .Some(c)
+}
+
+priv struct TableRow {
+    kind: Option<Kind>
+    cells: Vec<Raw>
+}
+
+pub fn table_report(o: Options, mut j: Journal, what: What, mut out: std.bytes.Bytes)
+needs { std.sys.Stdio, std.sys.Env } fails { Fail } {
+    let f = new_filter(o, mut j, o.args)?
+    let amounts = new_amounts(o, mut j)?
+    let begin = f.begin
+    let changes = what is .Changes
+    let sheet = what is .Sheet
+    // A balance counts everything before it, too.
+    if sheet { f.begin = .None }
+    let posts = take_postings(j, f)?
+    if what is .Income { posts.retain { t => j.tag(CLOSING, j.xacts[t.x], .Some(j.posts[t.p])) is .None } }
+    let cols: Vec<Column> = []
+    if days_taken(posts) is .Some(days) {
+        cols = columns_of(o, j, days.from, days.to)?
+    } else if begin is .Some(b) {
+        cols = columns_of(o, j, b, b)?
+    }
+    let single = o.period(j.now)?.step is .None
+    if sheet && single && f.end is .None && !cols.is_empty() && cols[0].to < j.now.today { cols[0].to = j.now.today }
+    let n = cols.len()
+    let sum_up = changes && !single || what is .Income && n > 1
+
+    let to = folded(j, o.depth()?)
+    // With --pivot, rows are what a tag says, not accounts.
+    let pivot = o.get("pivot")
+    if pivot is .Some(_) && o.depth()? is .Some(_) {
+        fail failed("other", "--depth is about accounts, so it does not work with --pivot")
+    }
+    let said: Map<str, u32> = Map.new()
+    let row_of: Vec<u32> = Vec.filled(j.accounts.len(), NO_ROW)
+    let rows: Vec<TableRow> = []
+    for t in posts {
+        let x = j.xacts[t.x]
+        let p = j.posts[t.p]
+        let at = cols.view_of().partition_point { c => c.to < t.date }
+        if at == n || t.date < cols[at].from && !sheet {
+            fail failed("other", "A posting of ${iso(t.date)} is outside the period")
+        }
+        let r = NO_ROW
+        if pivot is .Some(tag) {
+            let value = j.s(j.tag(tag, x, .Some(p)) ?? NO_TEXT)
+            let name: view str = if value.is_empty() { NO_TAG } else { value }
+            r = said.lookup_str(name) ?? NO_ROW
+            if r == NO_ROW { said.insert(name.to_owned(), rows.len().to_u32()) }
+        } else {
+            r = row_of[to[p.acct]]
+            if r == NO_ROW { row_of[to[p.acct]] = rows.len().to_u32() }
+        }
+        if r == NO_ROW {
+            r = rows.len().to_u32()
+            rows.push(TableRow { kind: if changes { .None } else { kind_of(j, p.acct) }, cells: Vec.from_fn(n) { _ => new_raw() } })
+        }
+        rows[r].cells[at].plus(amounts.of(j, x, p, t.date)?)
+    }
+
+    let names: Vec<str> = match what {
+        .Changes => [""],
+        .Income => ["Income", "Expenses"],
+        .Sheet => ["Assets", "Liabilities"],
+    }
+    let kinds: Vec<Option<Kind>> = match what {
+        .Changes => [.None],
+        .Income => [.Some(Kind.Income), .Some(Kind.Expense)],
+        .Sheet => [.Some(Kind.Asset), .Some(Kind.Liability)],
+    }
+    let sections: Vec<Section> = names.map { name =>
+        Section { name: name.clone(), rows: [], total: no_sums(if sum_up { n + 1 } else { n }) }
+    }
+    let net = sections[0].total.clone()
+    let unknown: Vec<str> = []
+    let order: Vec<(str, u32)> = []
+    if pivot is .Some(_) {
+        order = said.into_entries()
+        order.sort_by { a, b => a.0.cmp(b.0) }
+    } else {
+        for a in j.chart() {
+            if row_of[a] != NO_ROW { order.push((j.accounts[a].name.clone(), row_of[a])) }
+        }
+    }
+    for (account, r) in order {
+        let kind = rows[r].kind
+        let flip = !changes && (kind is .Some(.Income | .Liability))
+        let so_far = new_raw()
+        let cells: Vec<Sum> = []
+        let sum = Sum.new()
+        let empty = true
+        for i in 0..n {
+            if sheet { so_far.plus(rows[r].cells[i]) }
+            // One total is worth what it is now, as in ledger, and others what they were then.
+            let day = if single { last_day(j, f) } else { cols[i].to }
+            let cell = amounts.worth.show(j, if sheet { so_far } else { rows[r].cells[i] }, day)
+            if flip { cell = cell.neg() }
+            empty = empty && cell.shows_zero(j.comms)
+            if sum_up { sum.plus(cell) }
+            cells.push(cell)
+        }
+        if sum_up {
+            empty = empty && sum.shows_zero(j.comms)
+            cells.push(sum)
+        }
+        let s: u64 = 0
+        while s < kinds.len() && kinds[s] != kind { s += 1 }
+        if s == kinds.len() {
+            if !empty && kind is .None { unknown.push(account.clone()) }
+            continue
+        }
+        plus_all(mut sections[s].total, cells)
+        // What is owed is taken off, and so are expenses.
+        for i in 0..cells.len() {
+            if s == 1 { net[i].minus(cells[i]) } else { net[i].plus(cells[i]) }
+        }
+        if !empty || o.has("empty") { sections[s].rows.push(Row { account: account.clone(), cells }) }
+    }
+    if !unknown.is_empty() {
+        warn(mut out, Problem {
+            code: "other",
+            message: "left out, as their names do not say whether they are assets, liabilities, equity, income or expenses: ${std.text.join(unknown, ", ")}. Say so in the journal with \"account NAME\" and below it \"    note type: income\".",
+        })?
+    }
+    let shown: Option<view Vec<Sum>> = if changes { .None } else { .Some(net) }
+    if o.has("json") {
+        let name = match what {
+            .Changes => "balance",
+            .Income => "incomestatement",
+            .Sheet => "balancesheet",
+        }
+        json_table(mut out, name, j.comms, what, cols, sum_up, sections, shown, unknown)
+        return
+    }
+    let labels: Vec<str> = []
+    for c in cols { labels.push(if sheet { iso(c.to) } else { c.label() }) }
+    if sum_up { labels.push("Total") }
+    text_table(mut out, j.comms, what, labels, sections, shown, o.has("no-total"))
+}
+
+/// A line of a table, where several commodities of a cell go below one another.
+priv struct TableLine {
+    name: str
+    cells: Vec<Vec<str>>
+}
+
+priv fn table_line(k: Comms, name: str, sums: Vec<Sum>) -> TableLine {
+    let cells: Vec<Vec<str>> = []
+    for s in sums {
+        let all: Vec<str> = []
+        for a in s.sorted(k) { all.push(k.text(a.n, a.c)) }
+        if all.is_empty() { all.push("0") }
+        cells.push(all)
+    }
+    TableLine { name: name.clone(), cells }
+}
 
 pub fn text_table(
     mut out: std.bytes.Bytes, k: Comms, what: What, labels: Vec<str>, sections: Vec<Section>, net: Option<view Vec<Sum>>,
     no_total: bool
-) {}
+) {
+    let indent = if what is .Changes { "" } else { "  " }
+    let lines: Vec<TableLine> = []
+    let heads: Vec<Vec<str>> = []
+    for l in labels {
+        let one: Vec<str> = []
+        one.push(l.clone())
+        heads.push(one)
+    }
+    lines.push(TableLine { name: "", cells: heads })
+    for s in sections {
+        if !s.name.is_empty() { lines.push(TableLine { name: s.name.clone(), cells: [] }) }
+        for r in s.rows { lines.push(table_line(k, "$indent${r.account}", r.cells)) }
+        if !no_total && !s.total.is_empty() { lines.push(table_line(k, "${indent}Total", s.total)) }
+    }
+    if net is .Some(net) { lines.push(table_line(k, "Net", net)) }
+    let first: u64 = 0
+    let widths: Vec<u64> = Vec.filled(labels.len(), 0)
+    for l in lines {
+        first = std.num.max(first, width(l.name))
+        for i in 0..std.num.min(widths.len(), l.cells.len()) {
+            for s in l.cells[i] { widths[i] = std.num.max(widths[i], width(s)) }
+        }
+    }
+    for l in lines {
+        let deep: u64 = if l.cells.is_empty() { 1 } else { 0 }
+        for c in l.cells { deep = std.num.max(deep, c.len()) }
+        for i in 0..deep {
+            let start = out.len()
+            justify(mut out, if i == 0 { l.name } else { "" }, first, false)
+            for c in 0..std.num.min(widths.len(), l.cells.len()) {
+                out.push_str("  ")
+                justify(mut out, if i < l.cells[c].len() { l.cells[c][i] } else { "" }, widths[c], true)
+            }
+            let end = out.len()
+            while end > start && is_space(out.byte(end - 1)) { end -= 1 }
+            out.truncate(end)
+            out.push_byte('\n')
+        }
+    }
+}
+
+/// The cells of a row as JSON, the last one apart if it is their sum.
+priv fn push_json_cells(mut out: std.bytes.Bytes, k: Comms, cells: Vec<Sum>, sum_up: bool) {
+    let n = if sum_up { cells.len() - 1 } else { cells.len() }
+    out.push_str("\"amounts\":[")
+    for i in 0..n {
+        if i > 0 { out.push_byte(',') }
+        out.push_str(json_sum(k, cells[i]))
+    }
+    out.push_byte(']')
+    if sum_up {
+        out.push_str(",\"total\":")
+        out.push_str(json_sum(k, cells[n]))
+    }
+}
 
 pub fn json_table(
     mut out: std.bytes.Bytes, name: str, k: Comms, what: What, cols: Vec<Column>, sum_up: bool, sections: Vec<Section>,
     net: Option<view Vec<Sum>>, left_out: Vec<str>
-) {}
+) {
+    out.push_str("{\"report\":\"$name\",\n\"periods\":[")
+    for i in 0..cols.len() {
+        let c = cols[i]
+        if i > 0 { out.push_byte(',') }
+        out.push_str(if what is .Sheet {
+            "{\"at_end_of\":\"${iso(c.to)}\"}"
+        } else {
+            "{\"first_day\":\"${iso(c.from)}\",\"last_day\":\"${iso(c.to)}\"}"
+        })
+    }
+    out.push_str("],\n\"sections\":[")
+    for i in 0..sections.len() {
+        let s = sections[i]
+        out.push_str(if i > 0 { ",\n" } else { "\n" })
+        out.push_str("{\"name\":\"${if s.name.is_empty() { "Accounts" } else { s.name.clone() }}\",\"accounts\":[")
+        for r in 0..s.rows.len() {
+            if r > 0 { out.push_byte(',') }
+            out.push_str("\n  {\"account\":${quoted(s.rows[r].account)},")
+            push_json_cells(mut out, k, s.rows[r].cells, sum_up)
+            out.push_byte('}')
+        }
+        out.push_str("],\n \"sum\":{")
+        push_json_cells(mut out, k, s.total, sum_up)
+        out.push_str("}}")
+    }
+    out.push_byte(']')
+    if net is .Some(net) {
+        out.push_str(",\n\"net\":{")
+        push_json_cells(mut out, k, net, sum_up)
+        out.push_str("},\n\"left_out\":${json_list(left_out.map { s => quoted(s) })}")
+    }
+    out.push_str("}\n")
+}
 
-pub fn one_period(o: Options, j: Journal, mut f: Filter) -> Column fails { Fail } { fail failed("other", "not written yet") }
+// --- the year-end close -------------------------------------------------------
 
+/// Fill up with spaces to so many letters, however wide they are.
+priv fn pad_letters(mut out: std.bytes.Bytes, s: str, to: u64, right: bool) {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    if right { spaces(mut out, to.saturating_sub(n)) }
+    out.push_str(s)
+    if !right { spaces(mut out, to.saturating_sub(n)) }
+}
+
+/// Print the entry that moves income and expenses into equity.
+pub fn close_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes)
+needs { std.sys.Stdio, std.sys.Env } fails { Fail } {
+    let f = new_filter(o, mut j, o.args)?
+    let amounts = new_amounts(o, mut j)?
+    let .Some(end) = f.end else {
+        fail failed("other", "Say which period to close, such as \"close -p 2024\", or --end for everything before a day")
+    }
+    if o.period(j.now)?.step is .Some(_) { fail failed("other", "close takes one period at a time") }
+    let sums = no_sums(j.accounts.len())
+    for t in take_postings(j, f)? {
+        let p = j.posts[t.p]
+        if !p.has(VIRTUAL) && (kind_of(j, p.acct) is .Some(.Income | .Expense)) {
+            sums[p.acct].plus(amounts.of(j, j.xacts[t.x], p, t.date)?.sum)
+        }
+    }
+    let lines = std.bytes.Bytes.new()
+    for a in j.chart() {
+        let sum = Sum.new()
+        for s in sums[a].all { sum.add(s.n.neg(), j.comms.base(s.c)) }
+        sum.all.sort_by { a, b => j.comms.order(a.c, b.c) }
+        for s in sum.all {
+            lines.push_str("    ")
+            pad_letters(mut lines, j.accounts[a].name, 38, false)
+            lines.push_str("  ")
+            pad_letters(mut lines, j.comms.full(s.n, s.c), 14, true)
+            lines.push_byte('\n')
+        }
+    }
+    if lines.is_empty() {
+        complain(mut out, "Nothing to close.")?
+        return
+    }
+    let day = written(end.add_days(-1))
+    out.push_str("$day * Closing\n    ; $CLOSING: $day\n")
+    out.push_bytes(lines)
+    out.push_str("    Equity:Retained Earnings\n")
+}
+
+// --- envelopes ----------------------------------------------------------------
+
+/// The month of today, or the last one before --end, or what -b, -e and -p say. Takes --begin out
+/// of the filter, for what came before.
+pub fn one_period(o: Options, j: Journal, mut f: Filter) -> Column fails { Fail } {
+    let begin = f.begin
+    f.begin = .None
+    let last = last_day(j, f)
+    // Only its length counts here.
+    let length = Period { step: .Some(o.period(j.now)?.step ?? Step { n: 1, unit: .Month }) }
+    let parts = length.parts(last, last, j.now)
+    if parts.is_empty() { fail failed("other", "There is no such period") }
+    let col = Column { from: begin ?? parts[0].from, to: if f.end is .Some(_) { last } else { parts[0].to.add_days(-1) } }
+    if col.to < col.from { fail failed("other", "--end is not after --begin") }
+    col
+}
+
+/// The days on which a `~` entry happens, from what it says or else the first day, to the last.
 pub fn plan_days(j: Journal, plan: Plan, first: Option<Date>, last: Date) -> Vec<Date> fails { Fail } {
-    fail failed("other", "not written yet")
+    let every = parse_period(j.s(plan.period), j.now)?
+    if every.step is .None {
+        fail failed("bad-date", "\"~ ${clip(j.s(plan.period), 60)}\" does not say how often, as \"~ Monthly\" does")
+    }
+    let days: Vec<Date> = []
+    let .Some(from) = (if every.begin is .Some(_) { every.begin } else { first }) else { return days }
+    for p in every.parts(from, last, j.now) { days.push(p.from) }
+    days
 }
 
-pub fn table_report(o: Options, mut j: Journal, what: What, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
-    fail failed("other", "not written yet")
+/// What an account was given: before, added, spent, left; and the first day it was given anything.
+priv struct Envelope {
+    acct: u32
+    cells: Vec<Sum>
+    since: Date
 }
 
-pub fn close_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
-    fail failed("other", "not written yet")
+priv fn json_envelope(k: Comms, c: Vec<Sum>) -> str {
+    "\"before\":${json_sum(k, c[0])},\"added\":${json_sum(k, c[1])},\"spent\":${json_sum(k, c[2])},\"left\":${json_sum(k, c[3])}"
 }
 
-pub fn envelopes_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
-    fail failed("other", "not written yet")
+/// What the `~` entries put aside for each account and is left of it, with what was left or
+/// overspent before. For the month of today, or the last one before --end.
+pub fn envelopes_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) fails { Fail } {
+    let f = new_filter(o, mut j, [])?
+    let amounts = new_amounts(o, mut j)?
+    let wanted: Vec<Pattern> = []
+    for a in o.args { wanted.push(pattern(a)?) }
+    let col = one_period(o, j, mut f)?
+
+    let posts = take_postings(j, f)?
+    let first: Option<Date> = if days_taken(posts) is .Some(d) { .Some(d.from) } else { .None }
+    let row_of: Vec<u32> = Vec.filled(j.accounts.len(), NO_ROW)
+    let rows: Vec<Envelope> = []
+    for plan in j.plans {
+        let days = plan_days(j, plan, first, col.to)?
+        for p in plan.posts {
+            // The other side is where the money comes from.
+            if p.amount.sign() <= 0 || p.has(LEFT_OUT) && kind_of(j, p.acct) != .Some(Kind.Expense) { continue }
+            for day in days {
+                if row_of[p.acct] == NO_ROW {
+                    row_of[p.acct] = rows.len().to_u32()
+                    rows.push(Envelope { acct: p.acct, cells: no_sums(4), since: day })
+                }
+                let r = row_of[p.acct]
+                if day < rows[r].since { rows[r].since = day }
+                let at: u64 = if day >= col.from { 1 } else { 0 }
+                rows[r].cells[at].add(p.amount, j.comms.base(p.comm))
+            }
+        }
+    }
+    if rows.is_empty() {
+        fail failed("other", "There are no envelopes by ${iso(col.to)}: a journal gives money to them with entries such as \"~ Monthly\"")
+    }
+    let unplanned = Sum.new()
+    for t in posts {
+        if t.date > col.to { continue }
+        let p = j.posts[t.p]
+        let sum = amounts.of(j, j.xacts[t.x], p, t.date)?.sum
+        // The nearest one, if there is one for Expenses and one for Expenses:Food.
+        let up: Option<u32> = .Some(p.acct)
+        while up is .Some(a) {
+            let r = row_of[a]
+            if r != NO_ROW {
+                if t.date >= rows[r].since {
+                    if t.date < col.from { rows[r].cells[0].minus(sum) } else { rows[r].cells[2].plus(sum) }
+                }
+                break
+            }
+            up = j.accounts[a].parent
+        }
+        if up is .None && t.date >= col.from && kind_of(j, p.acct) == .Some(Kind.Expense) { unplanned.plus(sum) }
+    }
+    rows.sort_by { a, b => j.accounts[a.acct].name.cmp(j.accounts[b.acct].name) }
+    let all = Section { name: "", rows: [], total: no_sums(4) }
+    for r in mut rows {
+        let name = j.accounts[r.acct].name
+        if !wanted.is_empty() && wanted.find_index({ m => m.fits(name) }) is .None { continue }
+        let left = r.cells[0].clone()
+        left.plus(r.cells[1])
+        left.minus(r.cells[2])
+        r.cells[3] = left
+        plus_all(mut all.total, r.cells)
+        all.rows.push(Row { account: name.clone(), cells: std.mem.take(mut r.cells) })
+    }
+    let k = j.comms
+    if o.has("json") {
+        let items = all.rows.map { r => "{\"account\":${quoted(r.account)},${json_envelope(k, r.cells)}}" }
+        out.push_str("{\"from\":\"${iso(col.from)}\",\"to\":\"${iso(col.to)}\",\"envelopes\":${json_list(items)},\"total\":{${json_envelope(k, all.total)}},\"spent_without_envelope\":${json_sum(k, unplanned)}}\n")
+        return
+    }
+    out.push_str("Envelopes, ${col.label()}\n")
+    let sections: Vec<Section> = []
+    sections.push(all)
+    text_table(mut out, k, .Changes, ["Before", "Added", "Spent", "Left"], sections, .None, o.has("no-total"))
+    if !unplanned.shows_zero(k) {
+        let loose = unplanned.sorted(k).map { a => k.text(a.n, a.c) }
+        out.push_str("Spent without an envelope: ${std.text.join(loose, ", ")}\n")
+    }
 }
