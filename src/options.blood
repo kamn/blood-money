@@ -304,11 +304,6 @@ pub fn trim_white(s: view str) -> view str {
     if begun { s[from..to] } else { s[0..0] }
 }
 
-priv fn is_a_file(f: str) -> bool needs { std.sys.Fs } {
-    let st = try std.sys.Fs.stat_os(path_of(f))
-    st is .Ok(s) && s.kind is .File
-}
-
 /// The settings file: the one that is named, or the first one that is there.
 priv fn settings_file(o: Options) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     if o.get("init-file") is .Some(f) { return .Some(f) }
@@ -322,7 +317,7 @@ priv fn settings_file(o: Options) -> Option<str> needs { std.sys.Fs, std.sys.Env
         all.push("$h/.ledgerrc")
     }
     for f in all {
-        if is_a_file(f) { return .Some(f.clone()) }
+        if is_file(f) { return .Some(f.clone()) }
     }
     .None
 }

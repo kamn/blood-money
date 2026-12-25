@@ -1627,6 +1627,7 @@ priv fn files_like(name: str) -> Vec<str> needs { std.sys.Fs } {
     found
 }
 
-priv fn is_file(f: str) -> bool needs { std.sys.Fs } {
+/// Whether it is there, itself or behind a link.
+pub fn is_file(f: str) -> bool needs { std.sys.Fs } {
     (try std.sys.Fs.stat_follow_os(path_of(f))).ok() is .Some(s) && s.kind == .File
 }

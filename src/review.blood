@@ -468,8 +468,7 @@ priv fn missing_files(j: Journal, x: Xact, mut out: Vec<Warning>) needs { std.sy
         let journal = j.files[x.file].path
         let folder: view str = journal[0..if (try journal.rfind("/")).ok() is .Some(i) { i + 1 } else { 0 }]
         let place = if name.starts_with("/") { name.to_owned() } else { "$folder$name" }
-        let is_file = if (try std.sys.Fs.stat_os(path_of(place))).ok() is .Some(s) { s.kind is .File } else { false }
-        if !is_file { out.push(new_warning(j, x, "missing-file", "There is no file \"$name\"")) }
+        if !is_file(place) { out.push(new_warning(j, x, "missing-file", "There is no file \"$name\"")) }
     }
 }
 
