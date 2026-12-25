@@ -479,10 +479,9 @@ A:Sub
 A2
 B
 $ !reg -S amount '^A$'
-24-Jan-06 b                     A                             3 EUR        3 EUR
 24-Jan-05 a                     A                                $1           $1
-                                                                           3 EUR
 24-Jan-06 b                     A                                $2           $3
+                                A                             3 EUR           $3
                                                                            3 EUR
 ### bugs we fixed: misspelt setting
 commodity $

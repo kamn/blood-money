@@ -50,6 +50,12 @@ test "the keys of --sort" {
     assert other is .Err(f) && f.message() == "--sort T does not work in this report"
 }
 
+priv fn least_of(k: Comms, all: Vec<Vec<Amount>>) -> Option<Comm> {
+    let least: Option<Comm> = .None
+    for a in all { least = least_comm(k, least, a) }
+    least
+}
+
 test "amounts have one order" {
     let r = std.rand.seeded(7)
     let k = Comms.new()
@@ -57,25 +63,26 @@ test "amounts have one order" {
     // The same symbol, as a lot.
     of.push(k.with_lot(of[1], Lot { price: .Some(Amount { n: whole_num(2), c: of[0] }) }))
     let sums: Vec<Vec<Amount>> = []
-    for i in 0..60 {
+    for _ in 0..60 {
         let s = Sum.new()
         for c in of { if r.below(2) == 0 { s.add(whole_num(r.below(5).to_i64() - 2), c) } }
         sums.push(s.sorted(k))
     }
+    let least = least_of(k, sums)
     for a in sums {
-        assert cmp_amounts(k, a, a) is .Equal
+        assert cmp_amounts(k, least, a, a) is .Equal
         for b in sums {
-            assert cmp_amounts(k, a, b) == cmp_amounts(k, b, a).reverse()
+            assert cmp_amounts(k, least, a, b) == cmp_amounts(k, least, b, a).reverse()
             // Only what is the same counts as the same.
-            assert (cmp_amounts(k, a, b) is .Equal) == (a == b)
-            if cmp_amounts(k, a, b) is .Greater { continue }
-            for c in sums { assert cmp_amounts(k, b, c) is .Greater || !(cmp_amounts(k, a, c) is .Greater) }
+            assert (cmp_amounts(k, least, a, b) is .Equal) == (a == b)
+            if cmp_amounts(k, least, a, b) is .Greater { continue }
+            for c in sums { assert cmp_amounts(k, least, b, c) is .Greater || !(cmp_amounts(k, least, a, c) is .Greater) }
         }
     }
     let back = sums.clone()
     back.reverse()
-    sums.sort_by { a, b => cmp_amounts(k, a, b) }
-    back.sort_by { a, b => cmp_amounts(k, a, b) }
+    sums.sort_by { a, b => cmp_amounts(k, least, a, b) }
+    back.sort_by { a, b => cmp_amounts(k, least, a, b) }
     assert sums == back
 }
 
@@ -86,18 +93,26 @@ test "amounts of one commodity are sorted as numbers" {
     for _ in 0..500 {
         let x = r.below(9).to_i64() - 4
         let y = r.below(9).to_i64() - 4
-        assert cmp_amounts(k, sum_of(whole_num(x), c).sorted(k), sum_of(whole_num(y), c).sorted(k)) == x.cmp(y)
+        assert cmp_amounts(k, .Some(c), sum_of(whole_num(x), c).sorted(k), sum_of(whole_num(y), c).sorted(k)) == x.cmp(y)
     }
 }
 
-test "amounts of several commodities go by the first that differs" {
+test "amounts of one commodity stand together, and nothing is a zero of the first" {
+    let r = std.rand.seeded(10)
     let k = Comms.new()
-    let eur = k.of("EUR")
-    let usd = k.of("USD")
-    let few = sum_of(whole_num(1), eur).sorted(k)
-    let much = sum_of(whole_num(100), usd).sorted(k)
-    let debt = sum_of(whole_num(-100), usd).sorted(k)
-    assert cmp_amounts(k, much, few) is .Less && cmp_amounts(k, debt, []) is .Less && cmp_amounts(k, [], much) is .Less
+    let of: Vec<Comm> = [k.of("USD"), k.of("EUR"), k.of("GBP")]
+    for _ in 0..200 {
+        let sums: Vec<Vec<Amount>> = []
+        for _ in 0..r.below(12) { sums.push(sum_of(whole_num(r.below(7).to_i64() - 3), of[r.below(3)]).sorted(k)) }
+        let least = least_of(k, sums)
+        sums.sort_by { a, b => cmp_amounts(k, least, a, b) }
+        let groups: Vec<Comm> = [if a.is_empty() { least ?? PLAIN } else { a[0].c } for a in sums]
+        let numbers: Vec<Num> = [if a.is_empty() { zero() } else { a[0].n.clone() } for a in sums]
+        for i in 1..sums.len() {
+            let by_group = k.order(groups[i - 1], groups[i])
+            assert by_group is .Less || by_group is .Equal && !(numbers[i - 1].cmp(numbers[i]) is .Greater)
+        }
+    }
 }
 
 test "--head and --tail leave the ends" {

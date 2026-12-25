@@ -126,19 +126,22 @@ priv fn cmp_by_keys(keys: Vec<SortBy>, one: SortKey -> Ordering) -> Ordering {
     .Equal
 }
 
-/// By amount: one commodity after another that either has, in the order they are shown. One that is
-/// missing is zero, and the first difference decides.
-priv fn cmp_amounts(k: Comms, a: Vec<Amount>, b: Vec<Amount>) -> Ordering {
-    for i in 0..std.num.max(a.len(), b.len()) {
-        let next: Ordering = if i == a.len() { .Greater } else if i == b.len() { .Less } else { k.order(a[i].c, b[i].c) }
-        let found = match next {
-            .Less => return a[i].n.cmp(zero()),
-            .Greater => return zero().cmp(b[i].n),
-            .Equal => a[i].n.cmp(b[i].n),
-        }
-        if !(found is .Equal) { return found }
+/// By amount: one commodity after another, and each by its quantity. Nothing is a zero of `least`,
+/// the first commodity of all that are sorted, so that amounts of one commodity stay together.
+priv fn cmp_amounts(k: Comms, least: Option<Comm>, a: Vec<Amount>, b: Vec<Amount>) -> Ordering {
+    if b.is_empty() { return if a.is_empty() { .Equal } else { cmp_amounts(k, least, b, a).reverse() } }
+    if a.is_empty() { return k.order(least ?? PLAIN, b[0].c).then(zero().cmp(b[0].n)) }
+    for i in 0..std.num.min(a.len(), b.len()) {
+        let by_both = k.order(a[i].c, b[i].c).then(a[i].n.cmp(b[i].n))
+        if !(by_both is .Equal) { return by_both }
     }
-    .Equal
+    a.len().cmp(b.len())
+}
+
+/// The first commodity of these amounts and those before.
+priv fn least_comm(k: Comms, least: Option<Comm>, a: Vec<Amount>) -> Option<Comm> {
+    if a.is_empty() || least is .Some(c) && !(k.order(a[0].c, c) is .Less) { return least }
+    .Some(a[0].c)
 }
 
 /// Which groups --head and --tail leave, for each of these in turn.
@@ -207,11 +210,15 @@ pub fn balance_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) fail
     for a in family { shown.push(amounts.worth.show(j, a, day)) }
     let of_own: Vec<Vec<Amount>> = []
     let of_family: Vec<Vec<Amount>> = []
+    let least: Option<Comm> = .None
+    let least_total: Option<Comm> = .None
     if sorts_by(keys, .Amount) {
         for a in own { of_own.push(amounts.worth.show(j, a, day).sorted(j.comms)) }
+        for a in of_own { least = least_comm(j.comms, least, a) }
     }
     if sorts_by(keys, .Total) {
         for s in shown { of_family.push(s.sorted(j.comms)) }
+        for a in of_family { least_total = least_comm(j.comms, least_total, a) }
     }
     let order = j.chart()
     if !keys.is_empty() {
@@ -219,8 +226,8 @@ pub fn balance_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) fail
             cmp_by_keys(keys, { key =>
                 match key {
                     .Account => j.accounts[a].name.cmp(j.accounts[b].name),
-                    .Amount => cmp_amounts(j.comms, of_own[a], of_own[b]),
-                    _ => cmp_amounts(j.comms, of_family[a], of_family[b]),
+                    .Amount => cmp_amounts(j.comms, least, of_own[a], of_own[b]),
+                    _ => cmp_amounts(j.comms, least_total, of_family[a], of_family[b]),
                 }
             })
         }
@@ -624,6 +631,7 @@ pub fn register_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) nee
     if collapse || depth is .Some(_) { rows = fold_rows(j, move rows, if collapse { .None } else { depth }) }
     if sorts_by(keys, .Total) { fail failed("other", "--sort total does not work in this report") }
     if !keys.is_empty() {
+        let least: Option<Comm> = .None
         if sorts_by(keys, .Amount) {
             // As in ledger, what was bought at different prices is sorted as if it were different things.
             let is_plain = r.amounts.expr is .None && !r.amounts.invert && r.amounts.worth.mode is .Quantity
@@ -634,6 +642,7 @@ pub fn register_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) nee
                     r.amounts.worth.show(j, row.raw, row.on)
                 }
                 row.amount = sum.sorted(j.comms)
+                least = least_comm(j.comms, least, row.amount)
             }
         }
         let grouped = period.step is .Some(_)
@@ -644,7 +653,7 @@ pub fn register_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) nee
                 cmp_by_keys(keys, { key =>
                     match key {
                         .Date => a.date.cmp(b.date),
-                        .Amount => cmp_amounts(j.comms, a.amount, b.amount),
+                        .Amount => cmp_amounts(j.comms, least, a.amount, b.amount),
                         .Account => plain_name(row_account(j, a)).cmp(plain_name(row_account(j, b))),
                         _ => row_payee(j, a).cmp(row_payee(j, b)),
                     }
@@ -846,6 +855,7 @@ priv fn chosen_entries(o: Options, j: Journal, f: Filter) -> Chosen fails { Fail
     let by_amount = sorts_by(keys, .Amount)
     let posts: Vec<u32> = []
     let entries: Vec<ChosenEntry> = []
+    let least: Option<Comm> = .None
     for i in 0..j.xacts.len() {
         let x = j.xacts[i]
         let from = posts.len()
@@ -858,6 +868,7 @@ priv fn chosen_entries(o: Options, j: Journal, f: Filter) -> Chosen fails { Fail
         if by_amount {
             let p = j.posts[posts[from]]
             amount = sum_of(p.amount, j.comms.base(p.comm)).sorted(j.comms)
+            least = least_comm(j.comms, least, amount)
         }
         entries.push(ChosenEntry { x: i.to_u32(), from, to: posts.len(), amount })
     }
@@ -870,7 +881,7 @@ priv fn chosen_entries(o: Options, j: Journal, f: Filter) -> Chosen fails { Fail
             cmp_by_keys(keys, { key =>
                 match key {
                     .Date => j.date(x, p).cmp(j.date(y, q)),
-                    .Amount => cmp_amounts(j.comms, a.amount, b.amount),
+                    .Amount => cmp_amounts(j.comms, least, a.amount, b.amount),
                     .Account => j.account(p).cmp(j.account(q)),
                     _ => j.s(x.payee).cmp(j.s(y.payee)),
                 }
