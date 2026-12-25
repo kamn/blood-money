@@ -88,30 +88,32 @@ pub enum Expr {
     Tag(TagPattern)
 }
 
-/// What Rust's regex says of a pattern that is wrong, by what this package says, or how that starts.
-priv const PATTERN_FAULTS: [(str, str); 34] = [
-    ("the pattern exceeds", "Compiled regex exceeds size limit of 4194304 bytes."),
-    ("a pattern may", "Compiled regex exceeds size limit of 4194304 bytes."),
+priv const LOOK_AROUND: str = "look-around, including look-ahead and look-behind, is not supported"
+
+priv const TOO_LARGE: str = "Compiled regex exceeds size limit of 4194304 bytes."
+
+priv const CUT_SHORT: str = "incomplete escape sequence, reached end of pattern prematurely"
+
+/// How the package begins to say what is wrong with a pattern, and how we say it.
+priv const PATTERN_FAULTS: [(str, str); 32] = [
+    ("the pattern exceeds", TOO_LARGE),
+    ("a pattern may", TOO_LARGE),
     ("a group needs", "unclosed group"),
     ("an unmatched `)`", "unopened group"),
     ("an unclosed character class", "unclosed character class"),
     ("a class range needs", "invalid character class range, the start must be <= the end"),
     ("a repetition has nothing", "repetition operator missing expression"),
     ("a repetition bound has nothing", "repetition operator missing expression"),
-    ("a repetition bound needs a number", "repetition quantifier expects a valid decimal"),
-    ("a repetition bound needs", "unclosed counted repetition"),
     ("a repetition bound ends", "invalid repetition count range, the start must be <= the end"),
     ("number too big", "decimal literal invalid"),
     ("an unknown escape", "unrecognized escape sequence"),
     ("this escape is refused", "invalid escape sequence found in character class"),
-    ("a property is", "invalid Unicode character class"),
-    ("a property needs", "invalid Unicode character class"),
+    ("a property is", "Unicode property not found"),
+    ("a property needs", CUT_SHORT),
     ("no Unicode property", "Unicode property not found"),
     ("Unicode property escape", "Unicode not allowed here"),
     ("Unicode scalar is not", "Unicode not allowed here"),
     ("hex escape names", "hexadecimal literal is not a Unicode scalar value"),
-    ("braced hex escape", "hexadecimal literal empty"),
-    ("hex escape needs", "invalid hexadecimal digit"),
     ("duplicate flag", "duplicate flag"),
     ("flag negation", "flag negation operator repeated"),
     ("dangling flag", "dangling flag negation operator"),
@@ -122,37 +124,87 @@ priv const PATTERN_FAULTS: [(str, str); 34] = [
     ("a capture group name may", "empty capture group name"),
     ("invalid capture group name", "invalid capture group character"),
     ("duplicate capture group", "duplicate capture group name"),
-    ("lookbehind", "look-around, including look-ahead and look-behind, is not supported"),
-    ("`(?=", "look-around, including look-ahead and look-behind, is not supported"),
+    ("groups nest", "exceed the maximum number of nested parentheses/brackets (32)"),
+    ("lookbehind", LOOK_AROUND),
+    ("`(?=", LOOK_AROUND),
+    ("an assertion may", LOOK_AROUND),
 ]
 
-priv fn wrong_pattern(s: str, why: str) -> Fail {
-    failed("bad-expression", "Cannot use the pattern \"${clip(s, 60)}\": $why")
+/// What is wrong with a pattern, of which the package says `why` about the place `at`.
+priv fn pattern_fault(s: str, at: u64, why: str) -> str {
+    if why.starts_with("an unknown escape") {
+        if at + 1 >= s.len() { return CUT_SHORT }
+        if starts_digit(s, at + 1) { return "backreferences are not supported" }
+    }
+    if why.starts_with("a property is") && at + 2 >= s.len() { return CUT_SHORT }
+    if why.starts_with("only `i`") && at >= s.len() && !s.ends_with("(?") { return "expected flag but got end of regex" }
+    if (why.starts_with("an unknown group") || why.starts_with("only `i`")) && s.ends_with("(?") { return "unclosed group" }
+    if std.text.matches_at(s, at, "(?)") { return "repetition operator missing expression" }
+    if why.starts_with("braced hex") || why.starts_with("hex escape needs") {
+        let i = at
+        while i < s.len() && std.text.is_ascii_hexdigit(s.byte(i)) { i += 1 }
+        if i == s.len() { return CUT_SHORT }
+        return if i == at && s.byte(i) == '}' { "hexadecimal literal empty" } else { "invalid hexadecimal digit" }
+    }
+    if why.starts_with("a repetition bound needs") {
+        let i = white_end(s, at + 1)
+        if at > 1 && s[0..at].ends_with("\\b") {
+            if i == s.len() {
+                return "found either the beginning of a special word boundary or a bounded repetition on a \\b with an opening brace, but no closing brace"
+            }
+            let end = i
+            while end < s.len() && (std.text.is_ascii_alpha(s.byte(end)) || s.byte(end) == '-') { end += 1 }
+            if end > i {
+                if end < s.len() && s.byte(end) == '}' {
+                    return "unrecognized special word boundary assertion, valid choices are: start, end, start-half or end-half"
+                }
+                return "special word boundary assertion is either unclosed or contains an invalid character"
+            }
+        }
+        for _ in 0..2 {
+            if i < s.len() && !starts_digit(s, i) { return "repetition quantifier expects a valid decimal" }
+            while starts_digit(s, i) { i += 1 }
+            i = white_end(s, i)
+            if i == s.len() || s.byte(i) != ',' { break }
+            i = white_end(s, i + 1)
+        }
+        return "unclosed counted repetition"
+    }
+    for f in PATTERN_FAULTS {
+        if why.starts_with(f.0) { return f.1.clone() }
+    }
+    why.clone()
+}
+
+/// `\0` is no zero byte but a reference, as `\8` is.
+priv fn no_octal(s: view str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        out.push_byte(c)
+        i += 1
+        if c == '\\' && i < s.len() {
+            out.push_byte(if s.byte(i) == '0' { '8' } else { s.byte(i) })
+            i += 1
+        }
+    }
+    out.to_str() ?? ""
 }
 
 pub fn pattern(s: view str) -> Pattern fails { Fail } {
-    let matcher = try {
-        let parsed = regex.parse_runtime("(?i)$s")?
-        if parsed.info().has_lookaround { fail wrong_pattern(s, PATTERN_FAULTS[33].1) }
-        regex.Matcher.from_parsed(parsed, regex.CompileOptions { budget: .Runtime })?
-    } catch {
-        regex.Refused { from, why, .. } => {
-            // "(?i)" stands before it.
-            let at = from.saturating_sub(4)
-            if why.starts_with("an unknown escape") && at < s.len() {
-                if at + 1 >= s.len() {
-                    fail wrong_pattern(s, "incomplete escape sequence, reached end of pattern prematurely")
-                }
-                if starts_digit(s, at + 1) { fail wrong_pattern(s, "backreferences are not supported") }
-            }
-            for f in PATTERN_FAULTS {
-                if why.starts_with(f.0) { fail wrong_pattern(s, f.1) }
-            }
-            fail wrong_pattern(s, why)
+    let why = try {
+        let parsed = regex.parse_runtime("(?i)${no_octal(s)}")?
+        if !parsed.info().has_lookaround {
+            let matcher = regex.Matcher.from_parsed(parsed, regex.CompileOptions { budget: .Runtime })?
+            return Pattern { source: s.to_owned(), matcher: Box.new(matcher) }
         }
-        _ => ?
+        LOOK_AROUND
+    } catch {
+        // "(?i)" stands before it.
+        regex.Refused { from, why, .. } => pattern_fault(s, from.saturating_sub(4), why),
     }
-    Pattern { source: s.to_owned(), matcher: Box.new(matcher) }
+    fail failed("bad-expression", "Cannot use the pattern \"${clip(s, 60)}\": $why")
 }
 
 /// The pattern for a text itself.

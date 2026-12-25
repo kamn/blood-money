@@ -121,6 +121,12 @@ test "what is wrong with a pattern" {
         ("\\q", "unrecognized escape sequence"), ("\\1", "backreferences are not supported"),
         ("a{2,1}", "invalid repetition count range, the start must be <= the end"),
         ("(?=a)", "look-around, including look-ahead and look-behind, is not supported"),
+        ("\\0", "backreferences are not supported"), ("a{", "unclosed counted repetition"),
+        ("a{2,x", "repetition quantifier expects a valid decimal"), ("a{,2}", "repetition quantifier expects a valid decimal"),
+        ("(?", "unclosed group"), ("(?i", "expected flag but got end of regex"), ("(?y)", "unrecognized flag"),
+        ("\\x{}", "hexadecimal literal empty"), ("\\xg", "invalid hexadecimal digit"),
+        ("\\b{", "found either the beginning of a special word boundary or a bounded repetition on a \\b with an opening brace, but no closing brace"),
+        ("\\p{Nothing}", "Unicode property not found"), ("(?<=a)", "look-around, including look-ahead and look-behind, is not supported"),
         ("(?!a)", "look-around, including look-ahead and look-behind, is not supported"),
     ]
     for c in cases {
