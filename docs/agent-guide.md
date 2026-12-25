@@ -65,7 +65,7 @@ currency $
 Now save them, and see that the books agree with the bank. After that, you can answer:
 
 ```sh
-export LEDGER_FILE=money.ledger
+export BLOOD_MONEY_FILE=money.ledger
 blood-money add --json < opening.txt
 blood-money import november.csv --rules bank.rules --dry-run --json
 blood-money import november.csv --rules bank.rules --json

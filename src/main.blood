@@ -86,7 +86,7 @@ priv fn one_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs {
 /// Read the journal of the options, or this text in place of its file.
 pub fn read_journal(o: Options, move given: Option<Vec<u8>>) -> Journal
 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Fail } {
-    if o.files.is_empty() { fail failed("no-journal", "No journal file: name it with -f FILE, or in LEDGER_FILE") }
+    if o.files.is_empty() { fail failed("no-journal", "No journal file: name it with -f FILE, or in BLOOD_MONEY_FILE") }
     read_files(o.files, move given, o.now()?, o.checks())?
 }
 

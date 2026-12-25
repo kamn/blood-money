@@ -98,6 +98,28 @@ test "settings give way to the command line, and each command takes what fits" {
     }
 }
 
+test "the new names of the journal and the settings go before the old ones" {
+    let names = ["BLOOD_MONEY_FILE", "LEDGER_FILE"]
+    let places = ["/h/.blood-money", "./.blood-money", "./.ledgerrc", "/x/ledger/ledgerrc", "/h/.config/ledger/ledgerrc", "/h/.ledgerrc"]
+    // Without the first ones, the next one is taken.
+    for gone in 0..=names.len() {
+        let env = std.sys.EnvMap.from([(names[0].clone(), if gone > 0 { "" } else { names[0].clone() }), (names[1].clone(), if gone > 1 { "" } else { names[1].clone() })])?
+        provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed } {
+            let files = read_options(["bal"])?.files
+            if gone < names.len() { assert files == [names[gone].clone()] } else { assert files.is_empty() }
+        }
+    }
+    for gone in 0..=places.len() {
+        let env = std.sys.EnvMap.from([("HOME", "/h"), ("XDG_CONFIG_HOME", "/x")])?
+        provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed } {
+            for d in ["/h/.config/ledger", "/x/ledger"] { std.sys.Fs.make_dir_all(d)? }
+            for i in gone..places.len() { std.sys.write_text(places[i], "depth ${i + 1}\n")? }
+            let depth = read_options(["bal"])?.number("depth")? ?? 0
+            assert depth == (if gone < places.len() { gone + 1 } else { 0 })
+        }
+    }
+}
+
 test "options that a command does not have are refused" {
     provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed } {
         for c in 0..COMMANDS.len() {

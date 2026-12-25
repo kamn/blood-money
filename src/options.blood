@@ -45,8 +45,8 @@ priv const REPORTS: str = "btiecrpvlqG"
 
 /// Name, letter, whether a value follows, where it works, and what --help says: "VALUE|what it does".
 priv const OPTIONS: [(str, u8, bool, str, str); 61] = [
-    ("file", 'f', true, ALL, "FILE|The journal. Can be given several times; else LEDGER_FILE names it"),
-    ("init-file", 'i', true, ALL, "FILE|Settings to read in place of .ledgerrc"),
+    ("file", 'f', true, ALL, "FILE|The journal. Can be given several times; else BLOOD_MONEY_FILE names it, or LEDGER_FILE"),
+    ("init-file", 'i', true, ALL, "FILE|Settings to read in place of ~/.blood-money, ./.blood-money or .ledgerrc"),
     ("args-only", ' ', false, ALL, "|Read no settings file"),
     ("version", ' ', false, ALL, "|Show the version"),
     ("help", ' ', false, ALL, "|Show this"),
@@ -312,7 +312,10 @@ priv fn is_a_file(f: str) -> bool needs { std.sys.Fs } {
 /// The settings file: the one that is named, or the first one that is there.
 priv fn settings_file(o: Options) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     if o.get("init-file") is .Some(f) { return .Some(f) }
-    let all: Vec<str> = ["./.ledgerrc"]
+    let all: Vec<str> = []
+    if std.sys.Env.var("HOME") is .Some(h) { all.push("$h/.blood-money") }
+    all.push("./.blood-money")
+    all.push("./.ledgerrc")
     if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(c) { all.push("$c/ledger/ledgerrc") }
     if std.sys.Env.var("HOME") is .Some(h) {
         all.push("$h/.config/ledger/ledgerrc")
@@ -362,8 +365,10 @@ pub fn read_options(words: Vec<str>) -> Options needs { std.sys.Fs, std.sys.Env,
     let settings = Options {}
     if !o.has("args-only") && settings_file(o) is .Some(f) { settings = read_settings(f)? }
     if o.files.is_empty() { o.files = std.mem.take(mut settings.files) }
-    if o.files.is_empty() && std.sys.Env.var_bytes("LEDGER_FILE") is .Some(f) {
-        if !f.is_empty() { o.files.push(text_of(f.view_of().to_vec())) }
+    for name in ["BLOOD_MONEY_FILE", "LEDGER_FILE"] {
+        if o.files.is_empty() && std.sys.Env.var_bytes(name) is .Some(f) {
+            if !f.is_empty() { o.files.push(text_of(f.view_of().to_vec())) }
+        }
     }
     let .Some(c) = command_named(o.command) else {
         if o.command.is_empty() { return o }

@@ -419,7 +419,7 @@ priv fn read_locked(to: std.path.OsPath) -> Option<LockedText> needs { std.os.Li
 }
 
 pub fn Target.open(o: Options) -> Target needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { Fail } {
-    if o.files.is_empty() { fail failed("no-journal", "No journal file: name it with -f FILE, or in LEDGER_FILE") }
+    if o.files.is_empty() { fail failed("no-journal", "No journal file: name it with -f FILE, or in BLOOD_MONEY_FILE") }
     if o.files.len() > 1 || o.files[0] == "-" { fail failed("other", "This needs exactly one journal file (use -f)") }
     let name = full_path(o.files[0])
     try { open_target(name)? } catch {
