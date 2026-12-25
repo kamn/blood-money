@@ -61,6 +61,108 @@ test "to correct an entry keeps the bytes of a journal that is not UTF-8" {
     }
 }
 
+/// What `correct` adds to a journal, or what it says instead. There is a file "more" beside it, for which "DIR/more" stands.
+/// Each time in another folder, as a journal stays locked until the program ends.
+priv fn corrected(text: str, line: str, new: Vec<str>) -> str needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError, std.Malformed } {
+    let root = std.r#test.TempDir.with_prefix("correct")?
+    defer std.r#test.TempDir.close_quiet(move root)
+    let name = std.path.join(root.path(), "j")
+    std.sys.write_text(name, text)?
+    std.sys.write_text(std.path.join(root.path(), "more"), "\n\n2024/01/01 Other\n    A  1\n    B\n")?
+    let out = std.bytes.Bytes.new()
+    let done = try correct(options_for(name, [line.replace("DIR", root.path())]), new, mut out)
+    if done is .Err(f) { return "error: ${f.message()}" }
+    std.sys.Fs.read_text(name)?[text.len()..].clone()
+}
+
+/// Lines with one space between their words.
+priv fn squeezed(s: str) -> str {
+    std.text.join([std.text.join(l.split(" ").filter({ w => !w.is_empty() }), " ") for l in s.trim().lines()], "\n")
+}
+
+test "what takes back an entry" {
+    provide { std.sys.Host, std.os.Libc } {
+        let all = [
+            // Shares of a lot, at a price for each and for all.
+            ("2024/01/05 * Sell\n    Shares  -5 AA {$3} [2024/01/01] @ $6\n    Cash  $30\n    Income:Gain  $-15\n",
+                "2024/01/05 * Sell\n; Reverses: 2024/01/05 Sell\nShares 5 AA {$3} [2024/01/01] @@ $30\nCash $-30\nIncome:Gain $15"),
+            ("2024/01/05 ! Sell\n    Shares  -5 AA @@ $30\n    Cash  $30\n",
+                "2024/01/05 ! Sell\n; Reverses: 2024/01/05 Sell\nShares 5 AA @@ $30\nCash $-30"),
+            // Lots that move without being named, a posting of nothing, and one that is not real.
+            ("2024/01/05 Move\n    Old  -5 AA {$3}\n    Old  -4 AA {$2}\n    Nil  0\n    (Plan)  7\n    New\n",
+                "2024/01/05 Move\n; Reverses: 2024/01/05 Move\nOld 5 AA {$3}\nOld 4 AA {$2}\n(Plan) -7\nNew -4 AA {$2}\nNew -5 AA {$3}"),
+        ]
+        for (entry, is) in all {
+            // Any of its lines will do, and no other.
+            let last = std.text.count(entry, "\n")
+            for line in 1..=last { assert squeezed(corrected(entry, "$line", [])?) == is }
+            assert corrected("$entry\n", "${last + 1}", [])?.starts_with("error: There is no entry on line ${last + 1} of")
+        }
+        // Rules do their part again, if they can.
+        let rule = "= Food\n    (Budget)  -1\n\n2024/01/05 Shop\n    Food  5\n    Cash\n"
+        assert squeezed(corrected(rule, "4", [])?) == "2024/01/05 Shop\n; Reverses: 2024/01/05 Shop\nFood -5\nCash 5"
+        assert corrected(rule.replace("= Food", "= expr 'account =~ /Food/ and amount < 0'"), "4", [])?.starts_with("error: The opposite entry would not leave Budget as it was")
+        assert corrected(rule.replace("= Food", "= expr 'account =~ /Food/ and amount > 0'"), "4", [])?.starts_with("error: The opposite entry would not leave Budget as it was")
+    }
+}
+
+test "which entry is taken back, and on which day" {
+    provide { std.sys.Host, std.os.Libc } {
+        // Not the one on the same line of another file.
+        let text = "include more\n\n2024/01/05 Shop\n    Food  5\n    Cash\n"
+        assert squeezed(corrected(text, "3", [])?).starts_with("2024/01/05 Shop\n; Reverses: 2024/01/05 Shop\n")
+        assert corrected(text, "DIR/more:3", [])?.starts_with("\n2024/01/01 Other\n")
+
+        // On the day of what comes in its place, else on its own, or today if that is locked.
+        let shop = "2024/01/05 Shop\n    Food  5\n    Cash  -5\n"
+        assert corrected(shop, "1", ["2024/02/03=2024/02/01 Shop\n    Food  6\n    Cash"])?.starts_with("\n2024/02/03 Shop\n")
+        assert corrected("$shop\n; Lock: 2024/01/04\n", "1", [])?.starts_with("\n2024/01/05 Shop\n")
+        assert corrected("$shop\n; Lock: 2024/01/05\n", "1", [])?.starts_with("\n2024/06/15 Shop\n")
+
+        // As often as it is there, whatever took it back, but only what did that whole.
+        let back = "2024/01/06 Shop\n    ; Reverses: 2024/01/05 Shop\n    Food  -5\n    Cash  5\n"
+        let part = back.replace("5\n", "4\n")
+        let is_taken = "error: This entry was reversed before, on line "
+        assert !corrected("$shop\n$part", "1", [])?.starts_with("error")
+        assert corrected("$shop\n$back", "1", [])?.starts_with("${is_taken}5")
+        assert !corrected("$shop\n$shop\n$back", "1", [])?.starts_with("error")
+        assert !corrected("$shop\n${shop.replace("5\n", "6\n")}\n$back", "5", [])?.starts_with("error")
+        assert corrected("$shop\n${shop.replace("5\n", "6\n")}\n$back", "1", [])?.starts_with("${is_taken}9")
+        assert corrected("$shop\n$shop\n$back\n$back", "5", [])?.starts_with("${is_taken}9")
+    }
+}
+
+/// What `add` does with a text on standard input, and the journal after it.
+priv fn added(text: str, new: str) -> (str, str) needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError, std.Malformed, Fail } {
+    let root = std.r#test.TempDir.with_prefix("add")?
+    defer std.r#test.TempDir.close_quiet(move root)
+    let name = std.path.join(root.path(), "j")
+    std.sys.write_text(name, text)?
+    let out = std.bytes.Bytes.new()
+    let done = try add(options_for(name, []), new_entries(std.bytes.of_str(new))?, mut out)
+    (if done is .Err(f) { "error: ${f.message()}" } else { out.to_str() ?? "" }, std.sys.Fs.read_text(name)?)
+}
+
+test "only entries are added, and each once" {
+    provide { std.sys.Host, std.os.Libc } {
+        let a = "2024/01/05 A\n    Food  5\n    Cash\n"
+        let b = a.replace("01/05 A", "02/05 B")
+        assert added(a, b)? == ("Added 2024/02/05 B (line 5)\n", "$a\n$b")
+        let (said, now) = added(a, a)?
+        assert said.starts_with("Already in the journal, nothing to add.") && now == a
+        // The same twice in what is given is a slip, even if one of them is new.
+        for new in ["$a\n$b", "$b\n$a", "$b\n$b"] {
+            let (said, now) = added(a, new)?
+            assert said.starts_with("error: This entry is a repeat") && now == a
+        }
+        for bad in ["; Lock: 2024/01/01\n$b", "comment\n$b", "account X\n", "é\n$b", "; only a note\n"] {
+            let done = try new_entries(std.bytes.of_str(bad))
+            assert done is .Err(f) && f.problems[0].code == "not-an-entry"
+        }
+        assert new_entries(std.bytes.of_str("; a note\n\n$b"))?.all.len() == 1
+    }
+}
+
 // --- saving -------------------------------------------------------------------
 
 /// A journal in a folder of its own, as it is on the disk.

@@ -51,8 +51,7 @@ priv struct NewEntries {
     all: Vec<str>
 }
 
-priv fn given_entries() -> NewEntries needs { std.os.Libc } fails { Fail } {
-    let new = standard_input()?
+priv fn new_entries(move new: Vec<u8>) -> NewEntries fails { Fail } {
     let given = text_of(new.clone())
     let lines = std.text.lines_views(given)
     for l in lines {
@@ -73,7 +72,11 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fai
     if !o.args.is_empty() || std.sys.Stdio.is_tty(0) {
         fail failed("other", "add takes no arguments: give it entries, as they are to stand in the journal, on standard input")
     }
-    let given = given_entries()?
+    add(o, new_entries(standard_input()?)?, mut out)?
+}
+
+priv fn add(o: Options, move given: NewEntries, mut out: std.bytes.Bytes)
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fails { Fail } {
     if given.all.is_empty() { fail failed("not-an-entry", "No entries on standard input") }
 
     let target = Target.open(o)?
@@ -240,7 +243,7 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fai
     if o.args.len() != 1 {
         fail failed("other", "correct takes the line of the entry, as add and register --json show it, and what replaces it on standard input")
     }
-    correct(o, if std.sys.Stdio.is_tty(0) { [] } else { given_entries()?.all }, mut out)?
+    correct(o, if std.sys.Stdio.is_tty(0) { [] } else { new_entries(standard_input()?)?.all }, mut out)?
 }
 
 priv fn correct(o: Options, wanted: Vec<str>, mut out: std.bytes.Bytes)

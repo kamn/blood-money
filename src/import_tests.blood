@@ -1,16 +1,17 @@
 namespace money
 
-priv fn csv_shown(s: str) -> str fails { Fail } {
+priv fn csv_shown(s: str, sep: str) -> str fails { Fail } {
     let out: Vec<str> = []
-    for r in csv_records(s, ";")? { out.push("${r.line}:${std.text.join(r.fields, "|")}") }
+    for r in csv_records(s, sep)? { out.push("${r.line}:${std.text.join(r.fields, "|")}") }
     std.text.join(out, "/")
 }
 
 test "records of a CSV text" {
-    assert csv_shown("a;b\nc; d \n")? == "1:a|b/2:c|d"
-    assert csv_shown("a;\"x;\n\"\"y\"\"\"\r\n\r\n;;\nb")? == "1:a|x;\n\"y\"/5:b"
-    assert csv_shown("5\"; \"q\"z")? == "1:5\"|qz"
-    assert (try csv_shown("a\n\"b\n")).is_err()
+    assert csv_shown("a;b\nc; d \n", ";")? == "1:a|b/2:c|d"
+    assert csv_shown("a;\"x;\n\"\"y\"\"\"\r\n\r\n;;\nb", ";")? == "1:a|x;\n\"y\"/5:b"
+    assert csv_shown("5\"; \"q\"z", ";")? == "1:5\"|qz"
+    assert csv_shown("a§b§§ c", "§")? == "1:a|b||c"
+    assert (try csv_shown("a\n\"b\n", ";")).is_err()
 }
 
 test "what is quoted comes back" {
@@ -50,7 +51,7 @@ test "amounts of a bank" {
     let all = [
         ("1,020.50", "1020.5 "), ("-$4.00", "-4 $"), ("$ -4", "-4 $"), ("(5.25)", "-5.25 "), ("5 EUR", "5 EUR"), ("", "none"),
         ("()", "none"), ("(", "error"), ("1,00", "error"), ("1.000,5", "error"), ("1,0000", "error"), ("1234,567", "error"),
-        ("1'000.5", "1000.5 "), ("--5", "error"), ("5-", "error"), ("$5 EUR", "error"), ("1 2", "error"), (".50", "0.5 "),
+        ("1'000.5", "1000.5 "), ("--5", "error"), ("5-", "error"), ("5+", "error"), ("$5 EUR", "error"), ("1 2", "error"), (".50", "0.5 "),
         ("+7", "7 "), ("-(7)", "error"), ("(-7)", "7 "), ("EUR", "error"), ("−3", "-3 "),
     ]
     for (s, is) in all { assert bank_text(s, false) == is }
@@ -141,6 +142,8 @@ test "rows of a bank" {
     let r = BankRules { account: "B" }
     assert rows_shown("Date,Payee,Amount\n2024-03-02,b,1\n2024-03-02,a,2\n2024-03-01 10:00,c,3\n", r) == "2024-03-01 c 3|2024-03-02 a 2|2024-03-02 b 1"
     assert rows_shown("Date,Payee,Credit,Debit\n2024/03/02,b,1,\n2024/03/03,b,0,2\n", r) == "2024-03-02 b 1|2024-03-03 b -2"
+    assert rows_shown("Date,Payee,Credit,Debit\n2024-03-02T09:00,b,1,0\n", r) == "2024-03-02 b 1"
+    assert rows_shown("Date,Payee,Credit,Debit\n2024-03-02,b,,-1\n", r).starts_with("f, line 2: The debit is below zero")
     assert rows_shown("Date,Payee,Amount\n2024-03-02,b,1,004.50\n", r) == "f, line 2: It has 4 columns, but the heading has 3: a field with a \",\" in it has to be in quotes"
     assert rows_shown("Date,Payee,Amount\n\n2024-03-02,b\n", r) == "f, line 3: It has only 2 columns, with \",\" between them. If it is another sign, put \"separator\" and the sign in the rules"
     assert rows_shown("Date,Payee,Credit,Debit\n2024/03/02,b,1,2\n", r) == "f, line 2: It has both a credit and a debit"
@@ -157,6 +160,9 @@ test "an amount without a currency gets that of the account" {
     assert in_currency(Amount { n: whole_num(1), c: PLAIN }, "x", [a], mut k)?.c == a
     assert in_currency(Amount { n: whole_num(1), c: b }, "x", [a], mut k)?.c == b
     assert (try in_currency(Amount { n: whole_num(1), c: PLAIN }, "x", [a, b], mut k)).is_err()
+    // As many decimals are shown as came.
+    let _ = in_currency(Amount { n: num_of_digits("125", 2, false), c: PLAIN }, "x", [a], mut k)?
+    assert k.text(whole_num(1), a) == "1.00 A" || k.text(whole_num(1), a) == "A1.00"
     k.default_comm = .Some(b)
     assert in_currency(Amount { n: whole_num(1), c: PLAIN }, "x", [a], mut k)?.c == b
 }
@@ -164,12 +170,12 @@ test "an amount without a currency gets that of the account" {
 test "the other account is that of the most alike payee, the latest of them" {
     let j = review_journal()
     let k = j.comms.of("EUR")
-    for (payee, other) in [("Rewe Berlin", "Food"), ("Rewe Berlin Mitte", "Home"), ("Lidl", "Sweets"), ("rewe berlin", "Party")] {
+    for (payee, other) in [("Rewe Berlin", "Food"), ("Rewe Berlin Mitte", "Home"), ("Lidl", "Sweets"), ("rewe berlin", "Party"), ("Bio Markt", "Shop")] {
         let _ = put_entry(mut j, 0, payee, [("Virtual", 1, true), ("Bank", -1, false), (other.clone(), 1, false)], k)?
     }
     let _ = put_entry(mut j, 0, "Nobody Berlin", [("Food", 1, false), ("Home", -1, false)], k)?
     let g = new_guesses(j, j.names.get_str("Bank")?)
-    for (payee, other) in [("REWE BERLIN", "Party"), ("Berlin", "Party"), ("Mitte 7", "Home"), ("Rewe-Berlin/Mitte", "Home"), ("Aldi", ""), ("Nobody", "")] {
+    for (payee, other) in [("REWE BERLIN", "Party"), ("Berlin", "Party"), ("Mitte 7", "Home"), ("Rewe-Berlin/Mitte", "Home"), ("Aldi", ""), ("Bio", "Shop"), ("Nobody", "")] {
         let found = if probable_account(g, payee) is .Some(a) { j.accounts[a].name.clone() } else { "" }
         assert found == other
     }
@@ -277,4 +283,84 @@ test "random bytes of a bank reach the journal and are known again" {
         for row in rows { assert take_row(mut there, row) }
         assert raw_bytes(text_of(saved.clone())) == saved
     }
+}
+
+test "a bank's file from any system" {
+    let text = "Date,Payee,Amount\n2024-03-02,b,1\n2024-03-03,c,2\n"
+    provide { std.sys.MemFs } {
+        let all = [text, "\u{FEFF}$text", "\u{FEFF}\u{FEFF}$text", text.replace("\n", "\r\n"), text.replace("\n", "\r")]
+        for i in 0..all.len() {
+            std.sys.write_text("/$i", all[i])?
+            let k = Comms.new()
+            let rows = bank_rows("/$i", BankRules { account: "B" }, mut k)?
+            assert [r.id.clone() for r in rows] == ["2024-03-02 1 b", "2024-03-03 2 c"]
+        }
+    }
+}
+
+test "what a row is known by never changes, as journals have it" {
+    let k = Comms.new()
+    let rows = read_bank_rows("f", "Date,Payee,Code,Amount\n2024-03-02,b,c,$12.50\n2024-03-02,(x) [2024/01/01],,3\n", BankRules { account: "B" }, mut k)?
+    assert rows[0].id == "2024-03-02 12.50 b c"
+    assert rows[1].id == "2024-03-02 3 (x) (2024/01/01)"
+}
+
+/// What `import` of a file says, and the journal after it. In another folder each time, as a journal stays locked.
+priv fn imported(text: str, csv: str, rules: str) -> (str, str) needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError, std.Malformed } {
+    let root = std.r#test.TempDir.with_prefix("import")?
+    defer std.r#test.TempDir.close_quiet(move root)
+    let dir = root.path().clone()
+    std.sys.write_text(std.path.join(dir, "j"), text)?
+    std.sys.write_text(std.path.join(dir, "rules"), rules)?
+    std.sys.write_text(std.path.join(dir, "csv"), csv)?
+    let given: Vec<Given> = [Given { name: "rules", value: std.path.join(dir, "rules") }]
+    let o = Options { files: [std.path.join(dir, "j")], given, command: "import", args: [std.path.join(dir, "csv")], real_today: test_day().today }
+    let out = std.bytes.Bytes.new()
+    let done = try import_command(o, mut out)
+    (if done is .Err(f) { "error: ${f.message()}" } else { out.to_str() ?? "" }, std.sys.Fs.read_text(std.path.join(dir, "j"))?)
+}
+
+/// The first line of what `import` says about how many rows are new.
+priv fn counted(s: str) -> str {
+    for l in s.lines() { if l.contains(" already imported, ") { return l.clone() } }
+    s.clone()
+}
+
+test "what is imported is known again, whatever becomes of it" {
+    provide { std.sys.Host, std.os.Libc } {
+        let old = "; Lock: 2024/01/31\naccount Expenses:Food\n    payee Bio\naccount Expenses:Fun\n    payee Bio Kino\naccount Bank\ncommodity EUR\n\n2024/03/01 By hand\n    Expenses:Food  7 EUR\n    Bank\n"
+        let csv = "Date,Payee,Code,Note,Amount\n2024-01-31,Late,,,-1\n2024-02-01T09:00,Bio Kino,(7),a: b,-2.5\n2024-02-02,Work,,,3.25\n2024-02-02,Work,,,3.25\n2024-03-03,Shop,,,-7\n"
+        let rules = "# a comment\n; another\n\naccount Bank\ncurrency EUR\n"
+        let (said, now) = imported(old, csv, rules)?
+        assert counted(said) == "3 new, 0 already imported, 2 held back."
+        assert said.contains("  2024-03-03 Shop -7.00 EUR, like line 11 of the journal  ; Import: 2024-03-03 -7 Shop\n")
+        assert said.contains("2 went to an Unknown account.") && said.contains("through 2024-01-31:\n  2024-01-31 Late -1 EUR\n")
+        let first = "\n2024/02/01 * (7) Bio Kino\n    ; a  b\n    Bank                                      -2.5 EUR  ; Import: 2024-02-01 -2.50 Bio Kino (7)\n    Expenses:Food\n"
+        let work = "\n2024/02/02 * Work\n    Bank                                      3.25 EUR  ; Import: 2024-02-02 3.25 Work\n    Income:Unknown\n"
+        assert now == "$old$first$work$work"
+        assert counted(imported(now, csv, rules)?.0) == "0 new, 3 already imported, 2 held back."
+
+        // Put another in its place, twice, without the note of the bank. It is still the same row.
+        for payee in ["Cinema", "Film"] {
+            let lines = now.lines()
+            let at: u64 = 0
+            for i in 0..lines.len() {
+                if lines[i] == "2024/02/01 * (7) Bio Kino" || lines[i] == "2024/02/01 Cinema" { at = i + 1 }
+            }
+            now.push(corrected(now, "$at", ["2024/02/01 $payee\n    Bank  -2.50 EUR\n    Expenses:Fun"])?)
+            assert counted(imported(now, csv, rules)?.0) == "0 new, 3 already imported, 2 held back."
+        }
+        // One more of the same is another one, of which nothing is known.
+        assert counted(imported(now, "${csv}2024-02-01,Bio Kino,(7),,-2.5\n", rules)?.0) == "1 new, 3 already imported, 2 held back."
+    }
+}
+
+test "the bank's side of a journal" {
+    let j = read_text_of("2024/02/01 a\n    Bank  5 X  ; import:  k1\n    Other\n\n2024/02/03 c\n    ; Corrects: 2024/02/02 b\n    Bank  6 Y\n    Other\n\n2024/02/02 b\n    ; Corrects: 2024/02/01 a\n    Bank  6 Z\n    Other\n\n2024/02/04 d\n    Bank  9 X\n    Bank  0 V\n    Other  ; Import: k2\n\n2024/02/05 e\n    ; Corrects: 2024/02/04 d\n    Bank  8 X\n    Other\n\n2024/02/06 f\n    Bank  1 X\n    Other\n\n2024/02/07 f\n    ; Reverses: 2024/02/06 f\n    Bank  -1 X\n    Other\n")?
+    let s = bank_side(j, j.names.get_str("Bank")?)
+    let row = BankRow { date: Date { days: 0 }, payee: "", code: "", note: "", amount: Amount { n: zero(), c: PLAIN }, id: "k1" }
+    assert s.imported.len() == 1 && take_row(mut s, row) && !take_row(mut s, row)
+    // What stands for a row of the bank, or was taken back, is not by hand.
+    assert std.text.join([iso(h.date) for h in s.by_hand], " ") == "2024-02-04 2024-02-04 2024-02-05"
+    assert [j.comms.info(c).symbol.clone() for c in s.used] == ["X", "Y", "Z"]
 }

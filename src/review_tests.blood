@@ -38,6 +38,7 @@ test "laws of slips" {
 test "words in common" {
     assert are_alike("REWE Markt 12", "rewe sagt danke")
     assert are_alike("a", "a")
+    assert are_alike("Bio Markt", "the bio")
     assert !are_alike("ab", "ab c")
     assert !are_alike("Shop one", "Store two")
     assert are_alike("Müller", "MÜLLER GmbH")
@@ -169,4 +170,184 @@ test "the last lock counts, wherever it stands" {
     }
     assert (try locked_until("a\n; Lock: 2024/03")).is_err()
     assert locked_until("")? is .None
+}
+
+/// A purchase, or whatever these amounts make of it. Cash has the rest.
+priv fn bought(day: str, payee: str, acct: str, amount: str) -> str { "$day $payee\n    $acct  $amount\n    Assets:Cash\n\n" }
+
+/// Each warning as "CODE LINE".
+priv fn codes_of(all: Vec<Warning>) -> str {
+    std.text.join([("${w.code} ${w.line}") for w in all], ", ")
+}
+
+/// What is odd in a whole journal.
+priv fn odd_in(s: str) -> str fails { Fail } {
+    let j = read_text_of(s)?
+    provide { std.sys.MemFs } { codes_of(odd_things(j)) }
+}
+
+/// What is odd about new entries, after a journal in the order of its lines.
+priv fn odd_after(old: str, new: str) -> Vec<Warning> fails { Fail } {
+    let j = read_text_of("$old$new")?
+    let first = read_text_of(old)?
+    let before: Vec<u32> = []
+    let added: Vec<u32> = []
+    for i in 0..j.xacts.len() { if i < first.xacts.len() { before.push(i.to_u32()) } else { added.push(i.to_u32()) } }
+    let fresh: Vec<u32> = []
+    for a in 0..j.accounts.len() {
+        if first.names.lookup_str(j.accounts[a].name) is .None { fresh.push(a.to_u32()) }
+    }
+    provide { std.sys.MemFs } { warnings_of(j, before, added, fresh) }
+}
+
+test "days that are odd" {
+    let today = test_day().today.days
+    for (ahead, is) in [(31i32, ""), (32, "odd-date 1"), (0, ""), (-3000, "")] {
+        assert odd_in(bought(written(Date { days: today + ahead }), "Shop", "Food", "5"))? == is
+    }
+    // The newest counts wherever it stands, if it is not too far ahead itself.
+    for newest in [0i32, 20, 31, 40] {
+        let old = "${bought(written(Date { days: today + newest }), "Shop", "Food", "5")}${bought("2020/01/01", "Shop", "Food", "6")}"
+        for (back, is) in [(366i32, ""), (367, "odd-date 9")] {
+            let new = bought(written(Date { days: today + newest - back }), "Shop", "Food", "7")
+            assert codes_of(odd_after(old, new)?) == (if newest > 31 { "" } else { is })
+        }
+    }
+}
+
+test "amounts that are much more than those before" {
+    for (acct, sign) in [("Expenses:Food", ""), ("Income:Work", "-")] {
+        for n in 1..13 {
+            let old: str = ""
+            for i in 0..n { old.push(bought("2020/01/${i + 1}", "Shop", acct, "$sign${i % 3 + 8}")) }
+            let most: u64 = if n == 1 { 8 } else if n == 2 { 9 } else { 10 }
+            let last = 4 * n + 1
+            for (payee, least) in [("SHOP", 3u64), ("Other", 10)] {
+                assert odd_in("$old${bought("2021/01/01", payee, acct, "$sign${10 * most}")}")? == ""
+                let is = if n >= least { "large-amount $last" } else { "" }
+                assert odd_in("$old${bought("2021/01/01", payee, acct, "$sign${10 * most + 1}")}")? == is
+            }
+        }
+    }
+}
+
+test "a repeat is seen some days away, before and after" {
+    for apart in 0..8i32 {
+        let a = bought("2024/03/10", "Bio Markt", "Food", "5")
+        let b = bought("2024/03/${10 + apart}", "The bio shop", "Food", "5")
+        assert odd_in("$a$b")? == (if apart <= DAYS_APART { "possible-repeat 5" } else { "" })
+        for (old, new) in [(a.clone(), b.clone()), (b, a)] {
+            assert codes_of(odd_after(old, new)?) == (if apart <= DAYS_APART { "possible-repeat 5" } else { "" })
+        }
+    }
+}
+
+test "what is a repeat, and what is none" {
+    let o = "2024/03/10 One\n    Food  5\n    Cash  -5\n\n"
+    // On one day, the same accounts are enough, but it has to be all of them, on both sides.
+    assert odd_in("$o${o.replace("One", "Two")}")? == "possible-repeat 5"
+    assert odd_in("${o}2024/03/10 Two\n    Food  5\n    Cash  -10\n    Home  5\n")? == ""
+    assert odd_in("${o}2024/03/10 Two\n    Food  5\n    Food  -5\n    Cash  0\n")? == ""
+    // The bank knows its own rows apart.
+    let row = "2024/03/10 One\n    Food  5\n    Cash  -5  ; Import: a\n\n"
+    assert odd_in("$row${row.replace("One", "Two")}")? == ""
+    assert odd_in("$row${o.replace("One", "Two")}")? == "possible-repeat 5"
+    assert odd_in("$o${row.replace("One", "Two")}")? == "possible-repeat 5"
+    // Numbers of any size.
+    let big = bought("2024/03/10", "One", "Food", "100000000000000000000000")
+    assert odd_in("$big${big.replace("One", "Two")}")? == "possible-repeat 5"
+    assert odd_in("$big${big.replace("One", "Two").replace("1", "3")}".replace("3000/", "1000/"))? == ""
+    // What is taken back is no purchase, and nothing is like it.
+    let back = "2024/03/11 A shop\n    ; Reverses: 2024/03/01 Something else\n    Food  5\n    Cash  -5\n\n"
+    assert odd_in("$o${back}")? == ""
+    assert odd_in("$back${bought("2024/03/12", "My shop", "Food", "5")}")? == ""
+}
+
+test "shares that are sold without saying which" {
+    let buy = "2024/01/01 Buy\n    Shares  10 AA @ $5\n    Bank\n\n"
+    let sell = "2024/03/01 Sell\n    Shares  -5 AA @ $6\n    Bank\n\n"
+    assert codes_of(odd_after(buy, sell)?) == "which-shares 5"
+    // Nothing is held, or it is not real.
+    assert codes_of(odd_after("", sell)?) == ""
+    assert codes_of(odd_after("$buy${sell.replace("-5", "-10")}", sell)?) == ""
+    assert codes_of(odd_after("2024/01/01 Plan\n    (Shares)  10 AA\n\n", sell)?) == ""
+}
+
+test "a new account that is nearly an old one" {
+    for (a, b) in [("Food", "Fool"), ("Fool", "Food")] {
+        let old = "${bought("2024/03/01", "x", "Expenses:$a", "5")}${bought("2024/03/02", "y", "Expenses:$b", "7")}"
+        let all = odd_after(old, bought("2024/03/20", "z", "Expenses:Foox", "9"))?
+        assert codes_of(all) == "similar-account 9"
+        // The first by name.
+        assert all[0].message == "Expenses:Foox is new, and nearly Expenses:Food"
+    }
+}
+
+test "an account that is seldom used, and nearly another" {
+    for few in 1..6 {
+        for many in few..7 {
+            let s: str = ""
+            for i in 0..few { s.push(bought("2020/01/01", "x", "Expenses:Fodo", "${i + 1}")) }
+            for i in 0..many { s.push(bought("2020/03/01", "x", "Expenses:Food", "${i + 1}")) }
+            assert odd_in(s)? == (if few <= 3 && many > few { "similar-account 1" } else { "" })
+        }
+    }
+}
+
+test "files that are not there" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Stdio.Null } {
+        std.sys.Fs.make_dir_all("/a/sub")?
+        std.sys.write_text("/a/here.pdf", "x")?
+        std.sys.write_text("/a/sub/deep.pdf", "x")?
+        let text = "2024/03/01 x\n    ; file: here.pdf\n    A  1  ; FILE: sub/deep.pdf\n    B\n\n2024/03/20 y\n    ; File: /a/here.pdf\n    C  2  ; File: sub\n    D  ; File: here.pd\n"
+        std.sys.write_text("/a/j", text)?
+        let j = read_files(["/a/j"], .None, test_day(), Checks {})?
+        let all = odd_things(j)
+        assert std.text.join([w.message.clone() for w in all], "|") == "There is no file \"here.pd\"|There is no file \"sub\""
+        assert codes_of(all) == "missing-file 6, missing-file 6"
+    }
+}
+
+test "what changes into another kind needs a rate" {
+    let swap = "2024/03/01 Swap\n    Bank  100 EUR\n    Cash  -110 USD\n\n"
+    assert odd_in(swap)? == "no-rate 1"
+    assert odd_in(swap.replace("EUR", "EUR @ 1.1 USD"))? == ""
+    assert odd_in(swap.replace("Swap", "Swap\n    ; Reverses: 2024/02/01 Swap"))? == ""
+    // Shares can move from one account to another as they are, if they were there.
+    let buy = "2024/02/01 Buy\n    Assets:Shares  10 AA {$3} @ $3\n    Assets:Bank\n\n"
+    for (day, move_, is) in [
+        ("02/02", "Assets:New  10 AA {$3}\n    Assets:Shares", ""), ("02/01", "Assets:New  10 AA {$3}\n    Assets:Shares", ""),
+        ("02/02", "Assets:New  11 AA {$3}\n    Assets:Shares", "no-rate 5"), ("01/31", "Assets:New  1 AA {$3}\n    Assets:Shares", "no-rate 5"),
+        ("02/02", "Assets:Shares  -1 AA {$3}\n    Assets:New", ""), ("02/02", "Assets:Shares  -1 AA {$3}\n    Expenses:Gift", "no-rate 5"),
+        ("02/02", "Assets:Shares  1 AA {$3}\n    Income:Gift", "no-rate 5"), ("01/31", "Assets:New  1 AA {$3}\n    Equity:Open", ""),
+    ] { assert odd_in("${buy}2024/$day Move\n    $move_\n")? == is }
+}
+
+/// What `lock` says, and the journal after it. Without a day it only tells.
+priv fn locked(text: str, day: str, dry: bool) -> (str, str) needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError, std.Malformed } {
+    let root = std.r#test.TempDir.with_prefix("lock")?
+    defer std.r#test.TempDir.close_quiet(move root)
+    let name = std.path.join(root.path(), "j")
+    std.sys.write_text(name, text)?
+    let given: Vec<Given> = if dry { [Given { name: "dry-run", value: "" }] } else { [] }
+    let args: Vec<str> = if day.is_empty() { [] } else { [day.clone()] }
+    let out = std.bytes.Bytes.new()
+    let done = try lock_command(Options { files: [name.clone()], given, command: "lock", args, real_today: test_day().today }, mut out)
+    (if done is .Err(f) { "error: ${f.message()}" } else { out.to_str() ?? "" }, std.sys.Fs.read_text(name)?)
+}
+
+test "the day of a lock" {
+    provide { std.sys.Host, std.os.Libc } {
+        for (old, gap) in [("", ""), ("; a\n", "\n"), ("; a", "\n\n")] {
+            let is = "$old$gap; Lock: 2024/06/01\n"
+            assert locked(old, "", false)? == ("The books are not locked.\n", old.clone())
+            assert locked(old, "2024/06/16", false)?.0.starts_with("error: 2024-06-16 is not over yet")
+            assert locked(old, "2024-06-01", true)? == ("This would lock the books through 2024-06-01 (--dry-run).\n", old.clone())
+            assert locked(old, "2024/06/01", false)? == ("The books are locked through 2024-06-01.\n", is.clone())
+            assert locked(is, "2024/06/01", true)? == ("The books are locked through 2024-06-01.\n", is.clone())
+            assert locked(is, "2024/06/01", false)? == ("The books are locked through 2024-06-01.\n", is.clone())
+            assert locked(is, "2024/05/31", false)?.0.starts_with("error: The books are locked through 2024-06-01.")
+            assert locked(is, "2024/06/15", false)? == ("The books are locked through 2024-06-15.\n", is.replace("/01\n", "/15\n"))
+        }
+    }
 }
