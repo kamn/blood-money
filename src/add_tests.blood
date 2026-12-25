@@ -38,6 +38,29 @@ test "the line of an entry" {
 
 test "brackets in a note" { assert in_note("[2024/01/01] a]b[") == "(2024/01/01) a)b(" }
 
+priv fn options_for(name: str, move args: Vec<str>) -> Options {
+    Options { files: [name.clone()], given: [], command: "correct", kind: 'c', args, real_today: day_of(2024, 6, 15) }
+}
+
+test "to correct an entry keeps the bytes of a journal that is not UTF-8" {
+    provide { std.sys.Host, std.os.Libc } {
+        let root = std.r#test.TempDir.with_prefix("correct")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let name = std.path.join(root.path(), "j")
+        let old = b"2024/01/02 Caf\xE9\n    ; na\xEFf\n    Bo\xEEte  $5\n    Bank\n".to_vec()
+        std.sys.Fs.write(name, old)?
+        let new = entries_in(text_of(b"2024/01/02 Caf\xE9\n    Bo\xEEte  $6\n    Bank\n".to_vec()))
+        let out = std.bytes.Bytes.new()
+        correct(options_for(name, ["1"]), new, mut out) catch { f => { std.r#test.fail_msg(f.message()) } }
+        let back = b"\n2024/01/02 Caf\xE9\n    ; Reverses: 2024/01/02 Caf\xE9\n    Bo\xEEte                                          $-5\n    Bank                                            $5\n".to_vec()
+        let more = b"\n2024/01/02 Caf\xE9\n    ; Corrects: 2024/01/02 Caf\xE9\n    Bo\xEEte  $6\n    Bank\n".to_vec()
+        let want = old.clone()
+        want.append_copy(back)
+        want.append_copy(more)
+        assert std.sys.Fs.read(name)? == want
+    }
+}
+
 // --- saving -------------------------------------------------------------------
 
 /// A journal in a folder of its own, as it is on the disk.
