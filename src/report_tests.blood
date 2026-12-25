@@ -104,3 +104,113 @@ test "notes and text for a spreadsheet" {
     push_escaped(mut out, "a \"b\" \\ c\nd")
     assert out.to_str()? == "a \\\"b\\\" \\\\ c\\nd"
 }
+
+/// What a command says about a journal.
+priv fn report_of(text: str, words: str) -> str
+needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Fail } {
+    let o = read_options(words.split(" "))?
+    let j = read_files(["j"], .Some(std.bytes.of_str(text)), Now { today: day_of(2024, 6, 15), week_start: 0 }, o.checks())?
+    let out = std.bytes.Bytes.new()
+    match o.command {
+        "balance" => balance_report(o, mut j, mut out)?,
+        "register" => register_report(o, mut j, mut out)?,
+        "print" => print_entries_report(o, mut j, mut out)?,
+        "csv" => csv_report(o, mut j, mut out)?,
+        "prices" => prices_report(o, mut j, mut out)?,
+        _ => names_report(o, mut j, mut out)?,
+    }
+    out.to_str() ?? ""
+}
+
+/// Entries of all kinds, with at least one posting of its own for the total to be something.
+priv fn odd_entries(mut r: std.rand.Rng) -> str {
+    let accounts = ["Expenses:Food", "Expenses:Food:Out", "Income:Pay", "Assets:Bank", "費用:食", "A"]
+    let payees = ["Shop", "Café Zoë, \"the\" best", "東京", "A payee whose name is too long for its column"]
+    let s: str = "2024/01/01 Open\n    (Plan)  $$7.05\n\n"
+    for _ in 0..1 + r.below(12) {
+        s.push("2024/${1 + r.below(12)}/${1 + r.below(28)}${["", " *", " !"][r.below(3)]}${["", " (77)"][r.below(2)]} ${payees[r.below(4)]}")
+        s.push(["\n", "  ; one line\n", "\n    ; a: b\n    ; :c:d:\n"][r.below(3)])
+        s.push("    ${accounts[r.below(6)]}  $$${1 + r.below(90_000)}.25${["", "  ; [note]", " @ 2 EUR"][r.below(3)]}\n")
+        if r.below(3) == 0 { s.push("    ! [${accounts[r.below(6)]}]  $$33\n    [Budget]  $$-33\n") }
+        if r.below(3) == 0 { s.push("    (${accounts[r.below(6)]})  $$-${1 + r.below(900)}.5\n") }
+        s.push("    ${accounts[r.below(6)]}\n\n")
+    }
+    s
+}
+
+priv fn sorted_lines(s: str) -> Vec<str> {
+    let all = s.lines()
+    all.sort()
+    all
+}
+
+test "print gives the journal back" {
+    let r = std.rand.seeded(21)
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        for _ in 0..60 {
+            let s = odd_entries(mut r)
+            let printed = report_of(s, "print")?
+            assert report_of(printed, "print")? == printed
+            for c in ["balance", "register", "csv", "tags"] { assert report_of(printed, "$c")? == report_of(s, "$c")? }
+        }
+    }
+}
+
+test "no way to put postings together changes the total" {
+    let r = std.rand.seeded(22)
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        for _ in 0..40 {
+            // With one commodity there is one total, at the end of the last line.
+            let s = odd_entries(mut r).replace(" @ 2 EUR", "")
+            let total = last_words(report_of(s, "register")?)
+            for how in ["--monthly", "--weekly", "--subtotal", "--collapse", "--empty", "--wide"] {
+                assert last_words(report_of(s, "register $how")?) == total
+            }
+            for how in ["1", "2", "9"] { assert last_words(report_of(s, "register --depth $how")?) == total }
+            for how in ["date", "-amount", "account,-payee"] { assert last_words(report_of(s, "register --sort $how")?) == total }
+            for how in ["--empty", "--flat --empty"] { assert last_words(report_of(s, "balance $how")?) == total }
+        }
+    }
+}
+
+test "the ends and the rest are all" {
+    let r = std.rand.seeded(23)
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        for _ in 0..40 {
+            let s = odd_entries(mut r)
+            let entries = std.text.count(report_of(s, "print")?, "2024/")
+            let n = r.below(entries + 1)
+            for c in ["register", "csv"] {
+                let head = report_of(s, "$c --head $n")?
+                assert "$head${report_of(s, "$c --tail ${entries - n}")?}" == report_of(s, "$c")?
+            }
+        }
+    }
+}
+
+test "a sorted report has the same lines, and what is asked for and the rest are all" {
+    let r = std.rand.seeded(24)
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        for _ in 0..40 {
+            let s = odd_entries(mut r)
+            let all = report_of(s, "csv")?
+            for by in ["date", "-amount", "payee,account"] { assert sorted_lines(report_of(s, "csv --sort $by")?) == sorted_lines(all) }
+            let with = report_of(s, "csv Food")?
+            let without = report_of(s, "csv --related Food")?
+            for l in with.lines() { assert l.contains("Food") && all.contains(l) }
+            for l in without.lines() { assert !l.contains("Food") && all.contains(l) }
+            let postings: u64 = 0
+            for l in report_of(s, "accounts --count")?.lines() { postings += std.num.parse_u64(l.split(" ")[0])? }
+            assert postings == all.lines().len()
+        }
+    }
+}
+
+test "prices, the last of each day" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        let s = "P 2024/02/01 EUR $$1.10\nP 2024/01/05 10:00 EUR $$1.20\nP 2024/01/05 09:00 EUR $$1.30\nP 2024/01/01 XYZ $$9\n2024/01/01 x\n  A  1 EUR\n  B\n"
+        assert report_of(s, "prices")? == "2024/01/05 EUR              $$1.2\n2024/02/01 EUR              $$1.1\n"
+        assert report_of(s, "prices --end 2024/02/01")? == "2024/01/05 EUR              $$1.2\n"
+        assert report_of(s, "prices usd")? == ""
+    }
+}
