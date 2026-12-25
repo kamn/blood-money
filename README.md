@@ -90,17 +90,17 @@ Saving is all or nothing: if the computer crashes in the middle, you have the ol
 
 ## Speed
 
-1,000,000 transactions, 126 MB of text, one core of an Apple M3 Pro:
+1,000,000 transactions, 125 MB of text, one core of an Apple M3 Pro:
 
 | | Balance | Register |
 |---|---|---|
-| **blood-money** | **0.44 s** | **0.86 s** |
+| **blood-money** | **0.43 s** | **0.73 s** |
 | rustledger | 1.0 s | 1.3 s |
 | ledger | 5.0 s | 99 s |
 | hledger | 15.6 s | 34 s |
 | beancount | 67 s | |
 
-Best runs, December 2026, caches off: ledger 3.4.1, hledger 2.0.1, beancount 3.2.3, rustledger 0.25.0. blood-money used 570 MB of memory.
+Best runs, December 2026, caches off: ledger 3.4.1, hledger 2.0.1, beancount 3.2.3, rustledger 0.25.0. blood-money used 370 MB of memory.
 
 ## Format
 
