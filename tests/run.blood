@@ -1,0 +1,166 @@
+// Running a program on some files, and making what fails as small as it can be.
+namespace trial
+
+pub struct File {
+    name: str
+    text: Vec<u8>
+}
+
+/// What a program is asked: "in" of the files is its standard input, if there is one.
+pub struct Case {
+    files: Vec<File>
+    args: Vec<str>
+}
+
+@derive(Eq)
+pub struct Answer {
+    /// The exit status, or how it ended without one.
+    status: str
+    out: Vec<u8>
+    err: Vec<u8>
+}
+
+pub fn Case.put(mut c: Case, name: str, text: [u8]) {
+    for f in mut c.files {
+        if f.name == name {
+            f.text = text.to_vec()
+            return
+        }
+    }
+    c.files.push(File { name: name.clone(), text: text.to_vec() })
+}
+
+pub fn Case.input(c: Case) -> Option<Vec<u8>> {
+    for f in c.files { if f.name == "in" { return .Some(f.text.clone()) } }
+    .None
+}
+
+/// Write the files of a case into a folder.
+pub fn Case.write(c: Case, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for f in c.files { std.sys.Fs.write("$dir/${f.name}", f.text.clone())? }
+}
+
+/// Nothing of the machine that it runs on may show, such as its time zone or settings.
+pub fn ask(program: str, dir: str, args: [str], input: Option<Vec<u8>>) -> Answer needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command(program)
+    for a in args { c.args.push(a.clone()) }
+    c.cwd = dir.clone()
+    c.env = .Some(["TZ=UTC", "COLUMNS=80", "HOME=$dir", "PATH=/usr/bin:/bin"])
+    c.timeout_ns = 20_000_000_000
+    if input is .Some(text) {
+        let child = std.sys.spawn_stdin(c)?
+        // It may stop before it has read all.
+        let _ = try std.sys.PipeChild.write_all(mut child, text)
+        let o = std.sys.PipeChild.close(move child)?
+        return Answer { status: shown(o.status), out: std.bytes.of_str(o.stdout), err: std.bytes.of_str(o.stderr) }
+    }
+    let all: Vec<std.sys.Command> = []
+    all.push(c)
+    let done = std.sys.run_capture_batch(all, 1)?
+    if done[0].spawn is .Some(e) { fail e.clone() }
+    let o = done[0]
+    Answer { status: if o.timed_out { "too slow" } else { shown(o.status) }, out: o.stdout.clone(), err: o.stderr.clone() }
+}
+
+fn shown(e: std.sys.Exit) -> str {
+    match e {
+        .Code(n) => "$n"
+        .Signal(n) => "signal $n"
+        .Unknown => "unknown"
+    }
+}
+
+/// Leave out files, lines, parts of lines and arguments as long as it still fails.
+pub fn shrink(move c: Case, fails_still: Case -> bool) -> Case {
+    let tries: u64 = 600
+    let better = true
+    while better && tries > 0 {
+        better = false
+        for i in 0..c.files.len() {
+            let lines = split_after(c.files[i].text, '\n')
+            let n = lines.len()
+            while n > 0 {
+                let at: u64 = 0
+                while at < lines.len() && tries > 0 {
+                    let less = joined(lines, at, at + n)
+                    let was = std.mem.replace(mut c.files[i].text, less)
+                    tries -= 1
+                    if fails_still(c) {
+                        lines = split_after(c.files[i].text, '\n')
+                        better = true
+                    } else {
+                        c.files[i].text = was
+                        at += n
+                    }
+                }
+                n /= 2
+            }
+        }
+        // An option goes alone or with its value.
+        for n in [2u64, 1] {
+            let at: u64 = 1
+            while at + n <= c.args.len() && tries > 0 {
+                let less: Vec<str> = []
+                for k in 0..c.args.len() { if k < at || k >= at + n { less.push(c.args[k].clone()) } }
+                let was = std.mem.replace(mut c.args, less)
+                tries -= 1
+                if fails_still(c) { better = true } else {
+                    c.args = was
+                    at += 1
+                }
+            }
+        }
+    }
+    // Then words.
+    for i in 0..c.files.len() {
+        let words = split_after(c.files[i].text, ' ')
+        let at: u64 = 0
+        while at < words.len() && tries > 0 {
+            let less = joined(words, at, at + 1)
+            let was = std.mem.replace(mut c.files[i].text, less)
+            tries -= 1
+            if fails_still(c) { words = split_after(c.files[i].text, ' ') } else {
+                c.files[i].text = was
+                at += 1
+            }
+        }
+    }
+    c
+}
+
+/// The parts of a text, each with the byte that ends it.
+pub fn split_after(s: [u8], end: u8) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let from: u64 = 0
+    for i in 0..s.len() {
+        if s[i] == end {
+            out.push(s[from..i + 1].to_vec())
+            from = i + 1
+        }
+    }
+    if from < s.len() { out.push(s[from..].to_vec()) }
+    out
+}
+
+/// All parts but some.
+fn joined(parts: [Vec<u8>], from: u64, to: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for i in 0..parts.len() { if i < from || i >= to { out.push_bytes(parts[i]) } }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// As it would be typed.
+pub fn quoted(args: [str]) -> str {
+    let out: Vec<str> = []
+    for a in args {
+        let plain = !a.is_empty()
+        for c in a.chars() {
+            let n: u32 = c
+            if !(n >= 'a' && n <= 'z' || n >= 'A' && n <= 'Z' || n >= '0' && n <= '9' || n >= 128 || n == '-' || n == '/' || n == '.' || n == ':' || n == ',' || n == '=' || n == '_' || n == '%' || n == '@' || n == '+') {
+                plain = false
+            }
+        }
+        out.push(if plain { a.clone() } else { "'${a.replace("'", "'\\''")}'" })
+    }
+    std.text.join(out, " ")
+}

@@ -1,0 +1,133 @@
+// Random queries in SQL.
+namespace trial
+
+const NUMBERS: [str; 4] = ["year", "amount", "quantity", "line"]
+const TEXTS: [str; 7] = ["date", "month", "payee", "code", "state", "account", "note"]
+
+fn constant(mut r: std.rand.Rng) -> str { pick(mut r, ["0", "1", "2", "5", "12", "100", "2023", "${r.below(5000)}"]) }
+
+fn word(mut r: std.rand.Rng) -> str {
+    pick(mut r, [
+        "'Café Zoë'", "'Shop'", "'shop'", "'Boss O''Neil'", "'50% off'", "'A_b'", "'12 Monkeys'", "'Assets:Bank'", "'Expenses:Food'",
+        "'Expenses:Food:Out'", "'2023-05'", "'2023-06-15'", "'cleared'", "'12'", "'5'", "''", "'Lunch'",
+    ])
+}
+
+fn sql_number(mut r: std.rand.Rng, deep: u64) -> str {
+    let d = if deep > 0 { deep - 1 } else { 0 }
+    match r.below(if deep > 0 { 10 } else { 3 }) {
+        0 | 1 => pick(mut r, NUMBERS)
+        2 => constant(mut r)
+        3 | 4 => "(${sql_number(mut r, d)} ${pick(mut r, ["+", "-"])} ${sql_number(mut r, d)})"
+        5 => "${pick(mut r, ["quantity", "line"])} * ${constant(mut r)}"
+        6 => "- ${sql_number(mut r, d)}"
+        7 => "abs(${sql_number(mut r, d)})"
+        8 => "round(${sql_number(mut r, d)}${pick(mut r, ["", ", 1"])})"
+        _ => "${sql_number(mut r, d)} + ${sql_number(mut r, d)}"
+    }
+}
+
+fn sql_text(mut r: std.rand.Rng, deep: u64) -> str {
+    let d = if deep > 0 { deep - 1 } else { 0 }
+    match r.below(if deep > 0 { 6 } else { 3 }) {
+        0 | 1 => pick(mut r, TEXTS)
+        2 => word(mut r)
+        3 => "${pick(mut r, ["lower", "upper"])}(${sql_text(mut r, d)})"
+        _ => {
+            let end = if once(mut r, 2) { "" } else { ", ${r.range_i64(-9, 9)}" }
+            "substr(${sql_text(mut r, d)}, ${r.range_i64(-9, 9)}$end)"
+        }
+    }
+}
+
+fn sql_condition(mut r: std.rand.Rng, deep: u64) -> str {
+    let d = if deep > 0 { deep - 1 } else { 0 }
+    let no = pick(mut r, ["", "", "not "])
+    let sign = pick(mut r, ["=", "==", "!=", "<>", "<", "<=", ">", ">="])
+    match r.below(if deep > 0 { 15 } else { 10 }) {
+        0 | 1 => "${sql_number(mut r, 1)} $sign ${sql_number(mut r, 1)}"
+        2 | 3 => "${sql_text(mut r, 1)} $sign ${sql_text(mut r, 1)}"
+        4 => "${if once(mut r, 2) { pick(mut r, TEXTS) } else { pick(mut r, NUMBERS) }} $sign ${if once(mut r, 2) { constant(mut r) } else { word(mut r) }}"
+        5 => "${sql_text(mut r, 1)} ${no}like ${pick(mut r, ["'%o%'", "'a%'", "'%:F%'", "'_hop'", "'%'", "'50%'", "'%ë'", "'2023-0_%'", "'%a%s%'", "''"])}"
+        6 => {
+            let all: Vec<str> = []
+            for _ in 0..r.below(5) { all.push(pick(mut r, [constant(mut r), word(mut r), "null", "payee"])) }
+            "${if once(mut r, 2) { pick(mut r, TEXTS) } else { sql_number(mut r, 1) }} ${no}in (${std.text.join(all, ", ")})"
+        }
+        7 => "${sql_text(mut r, 1)} ${no}between ${word(mut r)} and ${word(mut r)}"
+        8 => "${sql_number(mut r, 1)} ${no}between ${constant(mut r)} and ${sql_number(mut r, 1)}"
+        9 => "${pick(mut r, ["code", "note", "payee", "line"])} is ${no}null"
+        10 => "not ${sql_condition(mut r, d)}"
+        11 => "(${sql_condition(mut r, d)})"
+        12 => sql_number(mut r, 1)
+        _ => "${sql_condition(mut r, d)} ${pick(mut r, ["and", "or", "AND"])} ${sql_condition(mut r, d)}"
+    }
+}
+
+fn sql_total(mut r: std.rand.Rng) -> str {
+    let n = if once(mut r, 2) { sql_number(mut r, 1) } else { pick(mut r, TEXTS) }
+    match r.below(8) {
+        0 => "count(*)"
+        1 => "count($n)"
+        2 => "count(distinct $n)"
+        3 => "min($n)"
+        4 => "max($n)"
+        5 => "avg(${sql_number(mut r, 1)})"
+        6 => "Sum(${sql_number(mut r, 1)})"
+        _ => "sum(${sql_number(mut r, 1)})"
+    }
+}
+
+/// An order that leaves nothing open, so that the rows of two programs can be compared one by one.
+fn sql_order(mut r: std.rand.Rng, columns: u64, keys: [str]) -> str {
+    let by: Vec<str> = []
+    for _ in 0..r.below(3) { by.push("${pick(mut r, keys)}${pick(mut r, ["", " asc", " desc", " DESC"])}") }
+    for i in 0..columns { by.push("${i + 1}") }
+    let most = if once(mut r, 2) { " limit ${r.below(10)}" } else { "" }
+    " order by ${std.text.join(by, ", ")}$most"
+}
+
+pub fn select(mut r: std.rand.Rng) -> str {
+    let limits = if r.below(5) < 3 { " where ${sql_condition(mut r, 2)}" } else { "" }
+    let from = "from ${pick(mut r, ["postings", "posts", "Postings"])}$limits"
+    let columns: Vec<str> = []
+    let kind = r.below(10)
+    if kind == 0 { return "select * $from order by 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13" }
+    if kind < 5 {
+        for i in 0..1 + r.below(4) {
+            let what = match r.below(3) {
+                0 => sql_number(mut r, 2)
+                1 => sql_text(mut r, 2)
+                _ => sql_condition(mut r, 1)
+            }
+            columns.push(if once(mut r, 3) { "$what as c$i" } else { what })
+        }
+        let distinct = once(mut r, 3)
+        let keys: Vec<str> = if distinct { ["1"] } else { ["${sql_number(mut r, 1)} + 0", sql_text(mut r, 1)] }
+        let end = sql_order(mut r, columns.len(), keys)
+        return "${pick(mut r, ["select", "SELECT"])} ${if distinct { "distinct " } else { "" }}${std.text.join(columns, ", ")} $from$end"
+    }
+    if kind == 5 { return "select ${sql_total(mut r)}, ${sql_total(mut r)}, ${sql_total(mut r)} $from" }
+    let keys: Vec<str> = []
+    for _ in 0..1 + r.below(2) {
+        keys.push(pick(mut r, ["year", "month", "payee", "account", "state", "code", "substr(account, 1, 6)", "lower(payee)", "quantity > 0", "year + 1"]))
+    }
+    for _ in 0..r.below(3) { columns.push(pick(mut r, keys)) }
+    let plain = columns.len()
+    for _ in 0..1 + r.below(2) {
+        let t = sql_total(mut r)
+        columns.push(if once(mut r, 2) { t } else { "$t ${pick(mut r, ["+", "-"])} ${constant(mut r)}" })
+    }
+    let by: Vec<str> = []
+    for k in keys {
+        let at: str = k.clone()
+        for i in 0..plain { if columns[i] == k && once(mut r, 3) { at = "${i + 1}" } }
+        by.push(at)
+    }
+    let having = if !once(mut r, 3) { "" } else {
+        let also = if once(mut r, 2) { "" } else { " or ${pick(mut r, keys)} is null" }
+        " having ${sql_total(mut r)} ${pick(mut r, [">", "<", "!="])} ${constant(mut r)}$also"
+    }
+    keys.push(sql_total(mut r))
+    "select ${std.text.join(columns, ", ")} $from group by ${std.text.join(by, ", ")}$having${sql_order(mut r, columns.len(), keys)}"
+}

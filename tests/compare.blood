@@ -1,0 +1,181 @@
+// compare NEW REFERENCE [JOURNALS] [SEED] [COMMAND...]: ask two programs the same about random journals, and show where they differ.
+// It takes about a minute for 400 journals. Build it with `blood build compare.main -o compare`.
+namespace compare
+
+/// How many journals are read at a time.
+const LANES: [u64; 4] = [0, 1, 2, 3]
+const QUESTIONS: u64 = 10
+const SHOWN: u64 = 8
+
+struct Task {
+    new: str
+    old: str
+    dir: str
+    seed: u64
+    journals: u64
+    commands: Vec<trial.Command>
+}
+
+struct Found {
+    command: str
+    dir: str
+    case: trial.Case
+}
+
+struct Part {
+    found: Vec<Found>
+    /// What was asked of each command.
+    asked: Map<str, u64>
+    /// Commands that say that they are not written yet, and how often.
+    missing: Map<str, u64>
+    /// How often the reference had an answer, and not a complaint.
+    answered: u64 = 0
+    broken: str = ""
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() < 2 {
+            std.sys.Stdio.eprintln("compare NEW REFERENCE [JOURNALS] [SEED] [COMMAND...]")
+            return 2
+        }
+        let place = std.r#test.TempDir.with_prefix("compare")?
+        defer std.r#test.TempDir.close_quiet(move place)
+        let dir = std.path.resolve(place.path())?
+        let task = Task { new: std.path.resolve(args[0])?, old: std.path.resolve(args[1])?, dir, seed: number(args, 3, 1), journals: number(args, 2, 400), commands: [] }
+        for c in trial.COMMANDS {
+            let wanted = args.len() <= 4
+            for i in 4..args.len() { if c.starts_with(args[i]) { wanted = true } }
+            if !wanted { continue }
+            let help = trial.ask(task.old, task.dir, ["help", c.clone()], .None)?
+            task.commands.push(trial.options_in(c, std.text.from_utf8_lossy(help.out)))
+        }
+        let parts = std.tasks.par_map(LANES) { lane => compare_some(task, lane) }
+        report(task, parts)?
+    }
+}
+
+fn number(args: [str], i: u64, or: u64) -> u64 { if i < args.len() { std.num.parse_u64(args[i]) ?? or } else { or } }
+
+/// Every fourth journal, from this one on.
+fn compare_some(task: Task, lane: u64) -> Part needs { std.sys.Process, std.sys.Fs } {
+    let part = Part { found: [], asked: Map.new(), missing: Map.new() }
+    let run = lane
+    while run < task.journals {
+        compare_one(task, run, mut part) catch {
+            std.sys.IoError { path, .. } => {
+                part.broken = "Cannot run or write $path"
+                return part
+            }
+        }
+        run += LANES.len()
+    }
+    part
+}
+
+fn compare_one(task: Task, run: u64, mut part: Part) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let r = std.rand.seeded(task.seed * 1_000_003 + run)
+    let dir = "${task.dir}/$run"
+    std.sys.Fs.make_dir_all(dir)?
+    // Most journals are right, as from a wrong one nothing but its mistakes can be seen.
+    let mistakes = if trial.once(mut r, 5) { 1 + r.below(3) } else { 0 }
+    let start = trial.Case { files: [], args: [] }
+    start.put("j", trial.journal(mut r, mistakes))
+    start.put("more", trial.journal(mut r, 0))
+    for _ in 0..QUESTIONS {
+        let c = start.clone()
+        trial.question(mut r, task.commands, mut c)
+        let name: str = c.args[0].clone()
+        count(mut part.asked, name)
+        c.write(dir)?
+        let new = answer(task.new, dir, c)?
+        if std.text.from_utf8_lossy(new.err).contains("not written yet") {
+            count(mut part.missing, name)
+            continue
+        }
+        let old = answer(task.old, dir, c)?
+        if old.status == "0" { part.answered += 1 }
+        if new != old { part.found.push(Found { command: name, dir: dir.clone(), case: c }) }
+    }
+}
+
+fn answer(program: str, dir: str, c: trial.Case) -> trial.Answer needs { std.sys.Process } fails { std.sys.IoError } {
+    let args: Vec<str> = ["--args-only", "--now", "2024/06/15", "-f", "j"]
+    for a in c.args { args.push(a.clone()) }
+    trial.ask(program, dir, args, c.input())?
+}
+
+fn count(mut all: Map<str, u64>, name: str) { all.insert(name.clone(), (all.lookup(name) ?? 0) + 1) }
+
+fn differ(task: Task, dir: str, c: trial.Case) -> bool needs { std.sys.Process, std.sys.Fs } {
+    try {
+        c.write(dir)?
+        answer(task.new, dir, c)? != answer(task.old, dir, c)?
+    } catch { std.sys.IoError { .. } => false }
+}
+
+fn report(task: Task, parts: [Part]) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let asked: u64 = 0
+    let bad: u64 = 0
+    let lines = std.bytes.Bytes.new()
+    let show: Vec<Found> = []
+    let answered: u64 = 0
+    for p in parts {
+        answered += p.answered
+        if !p.broken.is_empty() { std.sys.Stdio.eprintln(p.broken) }
+    }
+    for c in task.commands {
+        let n: u64 = 0
+        let missing: u64 = 0
+        let found: Vec<Found> = []
+        for p in parts {
+            n += p.asked.lookup(c.name) ?? 0
+            missing += p.missing.lookup(c.name) ?? 0
+            for f in p.found { if f.command == c.name { found.push(f.clone()) } }
+        }
+        asked += n
+        bad += found.len()
+        if found.is_empty() && missing == 0 { continue }
+        lines.push_str("${c.name}: ${found.len()} of $n differ${if missing > 0 { ", and $missing are not written yet" } else { "" }}\n")
+        // First one of each command, or more if there are few commands.
+        let most: u64 = if task.commands.len() < 4 { 3 } else { 1 }
+        for i in 0..most { if i < found.len() { show.push(found[i].clone()) } }
+    }
+    show.truncate(SHOWN)
+    let small = std.tasks.par_map(show) { f => trial.shrink(f.case.clone()) { c => differ(task, f.dir, c) } }
+    for i in 0..small.len() {
+        let c = small[i]
+        c.write(show[i].dir)?
+        let new = answer(task.new, show[i].dir, c)?
+        let old = answer(task.old, show[i].dir, c)?
+        lines.push_str("\n=== ${show[i].command}\n$$ blood-money -f j ${trial.quoted(c.args)}\n")
+        for f in c.files { if !f.text.is_empty() { lines.push_str("--- ${f.name}\n${visible(f.text)}") } }
+        lines.push_str("--- reference (${old.status})\n${visible(old.out)}${visible(old.err)}--- new (${new.status})\n${visible(new.out)}${visible(new.err)}")
+    }
+    lines.push_str("\n${task.journals} journals, $asked questions ($answered with an answer), seed ${task.seed}: $bad differ\n")
+    std.sys.Stdio.write_out(lines)?
+    if bad > 0 { 1 } else { 0 }
+}
+
+/// What cannot be seen, or is no text, as \xNN; and not more than 30 lines.
+fn visible(s: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    let lines: u64 = 0
+    let text = std.bytes.is_valid_utf8(s)
+    for c in s {
+        if c == '\n' { lines += 1 }
+        if lines == 30 {
+            out.push_str("\n...\n")
+            return out.to_str() ?? ""
+        }
+        if c == '\t' { out.push_str("\\t") } else if c < 32 && c != '\n' || c == 127 || c > 127 && !text {
+            let digits = "0123456789abcdef"
+            out.push_str("\\x")
+            out.push_byte(digits.byte((c >> 4).to_u64()))
+            out.push_byte(digits.byte((c & 15).to_u64()))
+        } else { out.push_byte(c) }
+    }
+    if out.len() > 0 && s[s.len() - 1] != '\n' { out.push_str("\n") }
+    out.to_str() ?? ""
+}

@@ -1,0 +1,300 @@
+// What the programs in this folder share: random journals and questions, running a program on them, and making
+// what fails as small as it can be.
+namespace trial
+
+pub fn pick(mut r: std.rand.Rng, all: [str]) -> str { all[r.below(all.len())].clone() }
+
+pub fn among(s: str, all: [str]) -> bool {
+    for a in all { if a == s { return true } }
+    false
+}
+
+/// One time in so many.
+pub fn once(mut r: std.rand.Rng, n: u64) -> bool { r.below(n) == 0 }
+
+pub fn upto(mut r: std.rand.Rng, n: u64) -> u64 { r.below(n + 1) }
+
+pub fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+// --- what journals are made of ------------------------------------------------
+
+pub const ACCOUNTS: [str; 18] = [
+    "Assets:Bank", "Assets:Bank", "Assets:Bank:Savings account", "Assets:Cash", "Assets:Broker", "Expenses:Food",
+    "Expenses:Food", "Expenses:Food:Out", "Expenses:Rent", "Expenses:Café:Zoë", "Income:Job", "Income:Gains",
+    "Liabilities:Visa", "Equity:Opening", "費用:食", "A", "Unknown", "food",
+]
+const PAYEES: [str; 12] = [
+    "Shop", "Shop two", "Café Zoë", "Boss", "東京", "Landlord | May", "O'Neil", "50% off", "A \"quoted\" one", "(odd",
+    "", "A very long name of a payee that will not fit into its column",
+]
+const NOTES: [str; 22] = [
+    "a note", ":trip:", ":trip:food:", "Project: garden", "Project: house", "Sum:: 1 + 2", "Half:: amount / 2", "[2024/02/03]",
+    "[=2024/02/03]", "[2024/02/03=2024/03/01]", "trip: x", "Datum: [2024/01/05]", "ü ö", ":: x", "[x]", "\"q\", c", "Import: abc",
+    "Reverses: 1", "Lock: 2024/01/31", "File: a.pdf", "(x)", "",
+]
+/// What journals and options are damaged with, too.
+const WORDS: [str; 62] = [
+    "select", "from", "postings", "amount", "account", "payee", "tag", "and", "or", "not", "@", "@@", "{", "}", "{=", "{{", "[", "]",
+    "(", ")", "=", "==", "~", "*", "!", ";", ":", "::", "  ", "\t", "\n", "alias", "apply", "end", "comment", "bucket", "note", "P ", "D ",
+    "Y 2023", "monthly", "every", "2 weeks", "expr", "=~", "!~", "$$", "EUR", "2024/01/05", "2024Q1", "-", "+", "/", ",", ".", "0",
+    "99999999999999999999.99", "\"", "'", "%", "\r", "é",
+]
+
+pub fn date(mut r: std.rand.Rng) -> str {
+    let y = 2023 + r.below(3)
+    let m = 1 + r.below(12)
+    let d = 1 + r.below(28)
+    let at = if once(mut r, 6) { pick(mut r, ["-", "."]) } else { "/" }
+    if once(mut r, 8) { "$y$at$m$at$d" } else { "$y$at${two(m)}$at${two(d)}" }
+}
+
+/// A number without a sign, in one of the ways to write it.
+fn number(mut r: std.rand.Rng, comma: bool) -> str {
+    let size: u64 = match r.below(6) {
+        0 => 10
+        1 | 2 => 1000
+        3 | 4 => 100_000
+        _ => 100_000_000
+    }
+    let digits = "${r.below(size)}"
+    let out: str = ""
+    let grouped = once(mut r, 3)
+    let i: u64 = 0
+    for c in digits.chars() {
+        if grouped && i > 0 && (digits.len() - i) % 3 == 0 { out.push(if comma { "." } else { "," }) }
+        out.push_scalar(c)
+        i += 1
+    }
+    let places: u64 = match r.below(10) {
+        0 | 1 => 0
+        2 => 1
+        3 => 3
+        4 => 5
+        _ => 2
+    }
+    if places > 0 {
+        out.push(if comma { "," } else { "." })
+        for _ in 0..places { out.push("${r.below(10)}") }
+    }
+    out
+}
+
+pub fn amount(mut r: std.rand.Rng, comma: bool) -> str {
+    let sign = if once(mut r, 3) { "-" } else { "" }
+    let n = number(mut r, comma)
+    match r.below(16) {
+        0 | 1 | 2 | 3 | 4 | 5 => if once(mut r, 2) { "$$$sign$n" } else { "$sign$$$n" }
+        6 | 7 | 8 => "$sign$n EUR"
+        9 => "$sign$n €"
+        10 => "${sign}£$n"
+        11 => "EUR $sign$n"
+        12 => "$sign$n"
+        13 => "$sign$n \"A 1\""
+        _ => "$sign${1 + r.below(60)} ACME"
+    }
+}
+
+fn price(mut r: std.rand.Rng, comma: bool) -> str {
+    let sign = pick(mut r, ["$$", "$$", "€"])
+    "$sign${number(mut r, comma)}"
+}
+
+/// What follows an amount: a price, a cost, or both.
+fn costs(mut r: std.rand.Rng, comma: bool) -> str {
+    let o: str = ""
+    if once(mut r, 2) {
+        let p = price(mut r, comma)
+        o.push(match r.below(5) {
+            0 => " {=$p}"
+            1 => " {{$p}}"
+            _ => " {$p}"
+        })
+        if once(mut r, 3) { o.push(" [${date(mut r)}]") }
+        if once(mut r, 4) { o.push(" (${pick(mut r, ["one", "lot two"])})") }
+    }
+    if o.is_empty() || once(mut r, 2) {
+        let p = price(mut r, comma)
+        o.push(if once(mut r, 4) { " @@ $p" } else { " @ $p" })
+    }
+    o
+}
+
+/// A name, and what sets it apart from the amount.
+fn account(mut r: std.rand.Rng, name: str) -> str { "$name${pick(mut r, ["  ", "    ", "\t", "              "])}" }
+
+fn note(mut r: std.rand.Rng) -> str { ";${pick(mut r, [" ", " ", "", "  "])}${pick(mut r, NOTES)}" }
+
+/// An entry, or with `~ Monthly` or `= /Food/` as its first line a plan or a rule.
+fn entry(mut r: std.rand.Rng, comma: bool, mut out: std.bytes.Bytes) {
+    out.push_str(date(mut r))
+    if once(mut r, 12) { out.push_str("=${date(mut r)}") }
+    out.push_str(pick(mut r, [" ", " ", " * ", " ! ", "  "]))
+    if once(mut r, 6) { out.push_str("(${pick(mut r, ["77", "a b", "", "1/2"])}) ") }
+    out.push_str(pick(mut r, PAYEES))
+    if once(mut r, 8) { out.push_str("  ${note(mut r)}") }
+    out.push_str("\n")
+    if once(mut r, 5) { out.push_str("    ${note(mut r)}\n") }
+    postings(mut r, comma, mut out)
+}
+
+fn posting(mut r: std.rand.Rng, mut out: std.bytes.Bytes, s: str) {
+    out.push_str(pick(mut r, ["    ", "    ", "  ", "\t"]))
+    if once(mut r, 10) { out.push_str(pick(mut r, ["* ", "! ", "*"])) }
+    out.push_str(s)
+    if once(mut r, 7) { out.push_str("  ${note(mut r)}") }
+    out.push_str(pick(mut r, ["\n", "\n", "\n", " \n"]))
+    if once(mut r, 12) { out.push_str("    ${note(mut r)}\n") }
+}
+
+fn postings(mut r: std.rand.Rng, comma: bool, mut out: std.bytes.Bytes) {
+    let one = pick(mut r, ACCOUNTS)
+    let other = pick(mut r, ACCOUNTS)
+    match r.below(14) {
+        0 => {
+            let n = number(mut r, comma)
+            posting(mut r, mut out, "${account(mut r, one)}$$$n")
+            posting(mut r, mut out, "${account(mut r, other)}$$-$n")
+        }
+        // One currency for another.
+        1 => {
+            posting(mut r, mut out, "${account(mut r, one)}${number(mut r, comma)} EUR")
+            posting(mut r, mut out, "${account(mut r, other)}$$-${number(mut r, comma)}")
+        }
+        2 | 3 | 4 => {
+            let n = 1 + r.below(40)
+            let sign = if once(mut r, 3) { "-" } else { "" }
+            posting(mut r, mut out, "${account(mut r, one)}$sign$n ACME${costs(mut r, comma)}")
+            posting(mut r, mut out, other)
+        }
+        // What an account is to hold, which says what the amount is.
+        5 => {
+            posting(mut r, mut out, "${account(mut r, one)}= ${amount(mut r, comma)}")
+            posting(mut r, mut out, other)
+        }
+        6 => {
+            let n = number(mut r, comma)
+            posting(mut r, mut out, "${account(mut r, "[$one]")}$$$n")
+            posting(mut r, mut out, "${account(mut r, "[$other]")}$$-$n")
+            posting(mut r, mut out, "${account(mut r, "(Budget)")}${amount(mut r, comma)}")
+        }
+        7 => {
+            posting(mut r, mut out, "${account(mut r, one)}($$${number(mut r, false)} * ${1 + r.below(9)} / 4)")
+            posting(mut r, mut out, other)
+        }
+        _ => {
+            for _ in 0..1 + r.below(4) { posting(mut r, mut out, "${account(mut r, pick(mut r, ACCOUNTS))}${amount(mut r, comma)}") }
+            posting(mut r, mut out, other)
+        }
+    }
+}
+
+/// Lines that say how to read others.
+fn directive(mut r: std.rand.Rng, comma: bool, mut out: std.bytes.Bytes) {
+    let name = pick(mut r, ACCOUNTS)
+    match r.below(22) {
+        0 | 1 | 2 => out.push_str("P ${date(mut r)}${pick(mut r, ["", "", " 12:30:00"])} ${pick(mut r, ["ACME", "EUR", "€", "\"A 1\"", "£"])} ${price(mut r, comma)}\n")
+        3 | 4 => {
+            out.push_str("account $name\n")
+            for _ in 0..r.below(4) {
+                out.push_str("    ")
+                out.push_str(match r.below(9) {
+                    0 => "note Something"
+                    1 => "alias ${pick(mut r, ["food", "bank", "x"])}"
+                    2 => "payee ${pick(mut r, ["^Shop", "boss", "東"])}"
+                    3 => "open 2023/01/01"
+                    4 => "close 2025/12/31"
+                    5 => "default"
+                    6 => "commodity $$, EUR, €, £, ACME, \"A 1\""
+                    7 => "type: cash"
+                    _ => pick(mut r, ["; a note", "nonsense 1", "note"])
+                })
+                out.push_str("\n")
+            }
+        }
+        5 | 6 => out.push_str(pick(mut r, [
+            "commodity $$\n    format $$1,000.00\n", "commodity EUR\n    format 1000.0 EUR\n", "commodity €\n    format 1.000,00 €\n",
+            "commodity ACME\n    note Shares\n    nomarket\n", "commodity £\n    alias GBP\n    default\n", "commodity \"A 1\"\n",
+            "commodity EUR\n    alias €\n",
+        ]))
+        7 => out.push_str("alias ${pick(mut r, ["food", "A", "bank"])}=$name\n")
+        8 => out.push_str("payee ${pick(mut r, PAYEES)}\n    alias ${pick(mut r, ["^shop", "Zo", "x"])}\n")
+        9 => out.push_str("tag ${pick(mut r, ["Project", "trip", "Sum"])}\n")
+        10 => out.push_str("D ${amount(mut r, comma)}\n")
+        11 => out.push_str(pick(mut r, ["Y 2024\n", "year 2023\n", "Y2025\n"]))
+        12 => out.push_str("bucket $name\n")
+        13 | 14 => {
+            let kind = pick(mut r, ["account Joint", "tag :shared:", "tag Project: garden", "year 2023", "fixed EUR $$1.10", "rate ACME $$5"])
+            out.push_str("apply $kind\n")
+            for _ in 0..1 + r.below(3) { entry(mut r, comma, mut out) }
+            out.push_str(pick(mut r, ["end apply\n", "end\n", "end apply\n"]))
+        }
+        15 => out.push_str("comment\n2024/01/01 no\n    A  1\nend comment\n")
+        16 => {
+            out.push_str("= ${pick(mut r, ["/Food/", "Food", "@Shop", "%trip", "expr 'amount > 100'", "/Bank/ and @Boss", "/^Exp/"])}\n")
+            if once(mut r, 5) { out.push_str("    ${note(mut r)}\n") }
+            match r.below(3) {
+                0 => out.push_str("    (Budget:$$account)  ${pick(mut r, ["-1", "0.5", "$$10"])}\n")
+                1 => out.push_str("    [Budget:Food]  -1\n    [Assets:Bank]  1\n")
+                _ => out.push_str("    Expenses:Tax  0.19\n    Liabilities:Tax  -0.19\n")
+            }
+        }
+        17 | 18 => {
+            out.push_str("~ ${pick(mut r, ["Monthly", "Weekly", "every 2 weeks", "Yearly", "monthly from 2024/02/01 until 2024/09/01", "Quarterly"])}\n")
+            for _ in 0..1 + r.below(2) { out.push_str("    ${account(mut r, pick(mut r, ACCOUNTS))}${amount(mut r, comma)}\n") }
+            out.push_str("    Assets:Bank\n")
+        }
+        19 => {
+            let day = date(mut r)
+            let work = pick(mut r, ["Work:Garden", "Work:House", "A"])
+            let from = r.below(12)
+            out.push_str("i $day ${two(from)}:${two(r.below(60))}:${two(r.below(60))} $work  ${pick(mut r, PAYEES)}\n")
+            if !once(mut r, 8) { out.push_str("o $day ${two(from + 1 + r.below(11))}:${two(r.below(60))} ${pick(mut r, ["", work])}\n") }
+        }
+        20 => out.push_str("include ${pick(mut r, ["more", "more", "mor*", "\"more\"", "none"])}\n")
+        _ => out.push_str(pick(mut r, ["; a note\n", "# one\n", "* two\n", "% x\n", "| x\n", "N $$\n", "   \n"]))
+    }
+}
+
+/// `mistakes` is how many times it is damaged.
+pub fn journal(mut r: std.rand.Rng, mistakes: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    if once(mut r, 20) { out.push_str("\u{feff}") }
+    let comma = once(mut r, 5)
+    let plain = once(mut r, 3)
+    for _ in 0..r.below(16) {
+        if !plain && once(mut r, 3) { directive(mut r, comma, mut out) } else { entry(mut r, comma, mut out) }
+        if !once(mut r, 6) { out.push_str("\n") }
+    }
+    let all = std.bytes.Bytes.into_vec(move out)
+    if once(mut r, 20) { all = replaced(all, '\n', "\r\n") }
+    for _ in 0..mistakes { damage(mut r, mut all) }
+    all
+}
+
+fn replaced(s: [u8], c: u8, by: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for x in s { if x == c { out.push_str(by) } else { out.push_byte(x) } }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Change some bytes at one place: a word put in, something left out, or any byte at all.
+pub fn damage(mut r: std.rand.Rng, mut all: Vec<u8>) {
+    let at = upto(mut r, all.len())
+    let rest = at + (if once(mut r, 2) { 0 } else { r.below(12) })
+    if rest > all.len() { rest = all.len() }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(all[..at])
+    match r.below(6) {
+        0 => out.push_byte(r.below(256).to_u8())
+        1 => {
+            // Something from elsewhere in it.
+            let from = upto(mut r, all.len())
+            let to = from + r.below(60)
+            out.push_bytes(all[from..if to < all.len() { to } else { all.len() }])
+        }
+        2 => {}
+        _ => out.push_str(pick(mut r, WORDS))
+    }
+    out.push_bytes(all[rest..])
+    all = std.bytes.Bytes.into_vec(move out)
+}

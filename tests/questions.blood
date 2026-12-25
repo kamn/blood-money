@@ -1,0 +1,185 @@
+// Random questions about a journal: every command that reads, with options that fit it.
+namespace trial
+
+/// A command and its options, each with the word for its value, as "head N".
+pub struct Command {
+    name: str
+    options: Vec<str>
+}
+
+/// Those that write are asked with --dry-run.
+pub const COMMANDS: [str; 23] = [
+    "balance", "register", "print", "csv", "incomestatement", "balancesheet", "envelopes", "budget", "cashflow", "gains", "sql",
+    "accounts", "payees", "commodities", "tags", "prices", "close", "check", "add", "correct", "import", "reconcile", "lock",
+]
+
+/// What the help of a program says that a command takes.
+pub fn options_in(name: str, help: str) -> Command {
+    let options: Vec<str> = []
+    for l in help.lines() {
+        let at = l.find("--") catch { _ => continue }
+        if at > 6 || !l.starts_with("  ") { continue }
+        let o: view str = l[at + 2..l.find_from("  ", at) ?? l.len()]
+        if !among(o, ["file FILE", "init-file FILE", "args-only", "version", "help", "dry-run"]) { options.push(o.to_owned()) }
+    }
+    Command { name: name.clone(), options }
+}
+
+/// Now and then something that is refused.
+fn mostly(mut r: std.rand.Rng, good: [str], bad: [str]) -> str { if once(mut r, 25) { pick(mut r, bad) } else { pick(mut r, good) } }
+
+pub fn period(mut r: std.rand.Rng) -> str {
+    let words = mostly(mut r, [
+        "2024", "2024/03", "2024-03", "march", "may 2023", "2024Q2", "q3", "last month", "this year", "next quarter", "last week", "today",
+        "yesterday", "3 days ago", "2 months ago", "monday", "in 2024", "from 2023/11 to 2024/02", "since 2024/02/10", "until 2024/05/05",
+        "monthly", "weekly from 2024/01/10 to 2024/03/01", "every 2 weeks", "every 3 months from 2023/05/01", "biweekly in 2024",
+        "quarterly", "yearly", "every 40 days", "monthly until 2024/06", "bimonthly from 2024/01/31", "2024 - 2025", "from 2024 - 2024/03",
+        "daily from 2024/01/01 to 2024/01/20",
+    ], ["never", "every", "", "2024/02/30"])
+    if once(mut r, 6) { date(mut r) } else { words }
+}
+
+pub fn expression(mut r: std.rand.Rng, deep: u64) -> str {
+    let sign = pick(mut r, ["==", "!=", "<", "<=", ">", ">="])
+    let inner = if deep > 0 { deep - 1 } else { 0 }
+    match r.below(if deep > 0 { 16 } else { 11 }) {
+        0 | 1 => "amount $sign ${if once(mut r, 3) { amount(mut r, false) } else { "${r.below(500)}" }}"
+        2 => "${pick(mut r, ["account", "payee", "note", "commodity", "code"])} ${pick(mut r, ["=~", "!~"])} /${mostly(mut r, ["food", "^Assets", "Zo", "shop$$", "o.*n", "東"], ["", "[", "(a|b)+?"])}/"
+        3 => "date $sign [${period(mut r)}]"
+        4 => pick(mut r, ["cleared", "pending", "uncleared", "real", "virtual", "true", "not cleared"])
+        5 => "has_tag(/${pick(mut r, ["trip", "Pro", "."])}/)"
+        6 => "tag('${pick(mut r, ["Project", "trip"])}') ${pick(mut r, ["==", "=~"])} ${pick(mut r, ["'garden'", "/ho/"])}"
+        7 => "depth $sign ${r.below(4)}"
+        8 => "commodity == '${pick(mut r, ["$$", "EUR", "ACME"])}'"
+        9 => "quantity $sign ${number(mut r, false)}"
+        10 => mostly(mut r, ["abs(amount) > 10", "amount * 2 > 3 / 4", "payee", "code == \"77\"", "date", "-amount > 5 & amount"], ["1 / 0", "total > 1", "(1", "amount - 1", "nothing"])
+        11 => "not (${expression(mut r, inner)})"
+        12 => "!(${expression(mut r, inner)})"
+        _ => "${expression(mut r, inner)} ${pick(mut r, ["and", "or", "&", "|", "&&", "||"])} ${expression(mut r, inner)}"
+    }
+}
+
+/// Words that say which postings.
+pub fn query(mut r: std.rand.Rng, mut out: Vec<str>, deep: u64) {
+    if once(mut r, 8) { out.push(pick(mut r, ["not", "!"])) }
+    match r.below(if deep > 0 { 14 } else { 11 }) {
+        0 | 1 | 2 => out.push(mostly(mut r, ["Food", "assets", "Bank", "^Exp", "Savings$$", "費用", "/Fo+d/", "Assets:Bank", ":", "Nothing", "Zoë"], ["[", "", "(", ")"]))
+        3 => out.push(pick(mut r, ["@Shop", "@zo", "@/^Boss$$/", "@東"]))
+        4 => {
+            out.push(pick(mut r, ["payee", "desc", "account", "note", "code", "tag", "meta"]))
+            out.push(pick(mut r, ["shop", "77", "trip", "Project=garden", "Food"]))
+        }
+        5 => out.push(pick(mut r, ["%trip", "%Project", "%Project=garden", "%/pro/"]))
+        6 => out.push(mostly(mut r, ["=note", "#77", "=/a/"], ["#", "=", "@", "%"]))
+        7 | 8 => {
+            out.push("expr")
+            out.push(expression(mut r, 1))
+        }
+        9 | 10 => out.push(pick(mut r, ["Expenses", "Assets", "Income"]))
+        11 => {
+            out.push("(")
+            query(mut r, mut out, deep - 1)
+            out.push(")")
+        }
+        _ => {
+            query(mut r, mut out, deep - 1)
+            if !once(mut r, 4) { out.push(pick(mut r, ["and", "or", "&", "|", "and"])) }
+            query(mut r, mut out, deep - 1)
+        }
+    }
+}
+
+fn value(mut r: std.rand.Rng, of: str) -> str {
+    match of {
+        "DATE" => if once(mut r, 3) { period(mut r) } else { date(mut r) }
+        "PERIOD" => period(mut r)
+        "EXPR" => if once(mut r, 2) { expression(mut r, 1) } else { pick(mut r, ["date", "amount", "-amount", "payee", "account, -date", "total", "-payee, amount", "amount * 2", "abs(amount)", "quantity", "note"]) }
+        "N" => mostly(mut r, ["1", "2", "3", "5", "10", "100", "40"], ["0", "x", "-1", ""])
+        "CURRENCY" => pick(mut r, ["$$", "EUR", "€", "ACME", "$$", "£", "A 1", "nothing"])
+        "ACCOUNT" => pick(mut r, ACCOUNTS)
+        "AMOUNT" => amount(mut r, false)
+        "WHICH" => pick(mut r, ["oldest", "newest", "cheapest", "dearest"])
+        "TAG" => pick(mut r, ["Project", "trip", "Sum", "Half", "nothing"])
+        "DAY" => pick(mut r, ["monday", "Sunday", "3", "9"])
+        "FORMAT" => pick(mut r, ["%Y-%m-%d", "%d.%m.%y", "%b %e", "%A %B %j %V", "%F%%%q%", "%D"])
+        "FILE" => "rules"
+        _ => ""
+    }
+}
+
+/// What a bank gives out, and mostly the rules that fit it.
+pub fn bank(mut r: std.rand.Rng, mut c: Case) {
+    let out = std.bytes.Bytes.new()
+    let rules = std.bytes.Bytes.new()
+    let between = pick(mut r, [",", ",", ";", "\t"])
+    let comma = once(mut r, 4)
+    let heading = !once(mut r, 6)
+    let form = pick(mut r, ["%Y-%m-%d", "%Y-%m-%d", "%d.%m.%Y", "%m/%d/%y"])
+    rules.push_str("account Assets:Bank\n")
+    for l in [
+        "columns date, payee, amount", if heading { "skip 1" } else { "" }, "date-format $form", if comma { "decimal-comma" } else { "" },
+        "separator ${if between == "\t" { "tab" } else { between }}",
+    ] {
+        if !once(mut r, 8) { rules.push_str("$l\n") }
+    }
+    for l in ["currency $$", "currency EUR", "invert", "# a note", "nonsense"] { if once(mut r, if l == "nonsense" { 40 } else { 4 }) { rules.push_str("$l\n") } }
+    if heading { out.push_str("Date${between}Payee${between}Amount\n") }
+    for _ in 0..r.below(8) {
+        let y = 2023 + r.below(3)
+        // Often the same day and the same sum, as in the journal or in another row.
+        let m = two(1 + r.below(3))
+        let d = two(1 + r.below(4))
+        let day = if form == "%Y-%m-%d" { "$y-$m-$d" } else if form == "%d.%m.%Y" { "$d.$m.$y" } else { "$m/$d/${y - 2000}" }
+        let payee = pick(mut r, PAYEES)
+        let who = if once(mut r, 3) || payee.contains("\"") { "\"${payee.replace("\"", "\"\"")}\"" } else { payee }
+        let n = if once(mut r, 3) { "5" } else { number(mut r, comma) }
+        out.push_str("$day$between$who$between${pick(mut r, ["", "-", "-", "$$"])}${if between == "," && n.contains(",") { "\"$n\"" } else { n }}\n")
+    }
+    let all = std.bytes.Bytes.into_vec(move out)
+    if once(mut r, 12) { damage(mut r, mut all) }
+    c.put("bank.csv", all)
+    c.put("rules", rules)
+}
+
+/// Add to the words of the case one of these commands, and to its files what the command reads.
+pub fn question(mut r: std.rand.Rng, commands: [Command], mut c: Case) {
+    let of = r.below(commands.len())
+    let name: str = commands[of].name.clone()
+    c.args.push(name.clone())
+    if !commands[of].options.is_empty() {
+        for _ in 0..r.below(4) {
+            let option = commands[of].options[r.below(commands[of].options.len())].clone()
+            let parts = option.split(" ")
+            c.args.push("--${parts[0]}")
+            if parts.len() > 1 { c.args.push(value(mut r, parts[1])) }
+        }
+    }
+    match name {
+        "sql" => c.args.push(select(mut r))
+        "add" | "correct" => {
+            let new = std.bytes.Bytes.new()
+            for _ in 0..if once(mut r, 10) { 0 } else { 1 + r.below(2) } {
+                entry(mut r, false, mut new)
+                new.push_str("\n")
+            }
+            c.put("in", new)
+            if name == "correct" { c.args.push("${1 + r.below(30)}") }
+        }
+        "import" | "reconcile" => {
+            bank(mut r, mut c)
+            if name == "import" || !once(mut r, 5) { c.args.push("bank.csv") }
+            if !once(mut r, 12) {
+                c.args.push("--rules")
+                c.args.push("rules")
+            }
+            if name == "reconcile" && !once(mut r, 4) {
+                c.args.push("--balance")
+                c.args.push(amount(mut r, false))
+            }
+        }
+        "lock" => if !once(mut r, 3) { c.args.push(date(mut r)) }
+        "prices" => if once(mut r, 3) { c.args.push(value(mut r, "CURRENCY")) }
+        _ => if once(mut r, 2) { query(mut r, mut c.args, 2) }
+    }
+    if among(name, ["add", "correct", "import", "reconcile", "lock"]) { c.args.push("--dry-run") }
+}
