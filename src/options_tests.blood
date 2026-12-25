@@ -1,0 +1,157 @@
+namespace money
+
+priv fn taken(words: Vec<str>) -> str {
+    let o = Options {}
+    let done = try o.take_words(words)
+    if done is .Err(f) { return f.message() }
+    let out: Vec<str> = [o.command.clone()]
+    for g in o.given { out.push("${g.name}=${g.value}") }
+    for f in o.files { out.push("file=$f") }
+    for a in o.args { out.push(a.clone()) }
+    std.text.join(out, " ")
+}
+
+test "words of the command line" {
+    assert taken(["-f", "a", "bal", "Food", "-X", "$$"]) == "bal exchange=$$ file=a Food"
+    assert taken(["bal", "-MEp2024", "--no_total"]) == "bal monthly= empty= period=2024 no-total="
+    assert taken(["bal", "--cost", "--", "-x", "--y"]) == "bal basis= -x --y"
+    assert taken(["bal", "expr", "-1 < 2", "-B"]) == "bal basis= expr -1 < 2"
+    assert taken(["bal", "-"]) == "bal -"
+    assert taken(["bal", "--limit=a=b"]) == "bal limit=a=b"
+    assert taken(["bal", "--nope"]) == "Unknown option --nope"
+    assert taken(["bal", "-Mé"]) == "Unknown option -Mé"
+    assert taken(["bal", "--flat=1"]) == "--flat takes no value"
+    assert taken(["bal", "-p"]) == "-p needs a value"
+    assert taken(["bal", "--depth"]) == "--depth needs a value"
+}
+
+test "an option is the same by its letter, its name, and among others" {
+    let r = std.rand.seeded(5)
+    for _ in 0..500 {
+        let long: Vec<str> = ["bal"]
+        let short: Vec<str> = ["bal"]
+        let letters = "-"
+        for _ in 0..1 + r.below(5) {
+            let i = r.below(OPTIONS.len())
+            if OPTIONS[i].1 == ' ' { continue }
+            letters.push_byte(OPTIONS[i].1)
+            if OPTIONS[i].2 {
+                let value = "v${r.below(9)}"
+                if r.below(2) == 0 {
+                    long.push("--${OPTIONS[i].0}=$value")
+                } else {
+                    long.push("--${OPTIONS[i].0}")
+                    long.push(value.clone())
+                }
+                if r.below(2) == 0 {
+                    letters.push(value)
+                    short.push(letters)
+                } else {
+                    short.push(letters)
+                    short.push(value)
+                }
+                letters = "-"
+            } else {
+                long.push("--${OPTIONS[i].0}")
+            }
+        }
+        if letters != "-" { short.push(letters) }
+        assert taken(long) == taken(short)
+    }
+}
+
+test "no words can break the reading of options" {
+    let r = std.rand.seeded(6)
+    let parts: Vec<str> = ["-", "--", "=", "f", "M", "json", "é", "寿", "expr", "", "p", " ", "limit"]
+    for _ in 0..3000 {
+        let words: Vec<str> = []
+        for _ in 0..r.below(5) {
+            let w: str = ""
+            for _ in 0..r.below(4) { w.push(parts[r.below(parts.len())]) }
+            words.push(w)
+        }
+        let _ = taken(words)
+    }
+    assert taken(["", "bal"]) == "bal"
+}
+
+test "settings give way to the command line, and each command takes what fits" {
+    let env = std.sys.EnvMap.from([("HOME", "/h"), ("LEDGER_FILE", "env.ledger")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/h")?
+        std.sys.write_text("/h/.ledgerrc", "; mine\n# too\n\n--flat\n  depth=\"2\"  \nX '$$'\n--wide\ncount\n")?
+        let o = read_options(["bal", "--depth", "3"])?
+        assert o.files == ["env.ledger"]
+        assert o.has("flat") && o.has("depth") && !o.has("wide") && !o.has("count")
+        assert (o.number("depth")? ?? 0) == 3
+        assert (read_options(["bal"])?.number("depth")? ?? 0) == 2
+        assert !read_options(["bal", "--args-only"])?.has("flat")
+        assert read_options(["reg", "-f", "x"])?.files == ["x"]
+        assert o.real_today == day_of(1970, 1, 1)
+        std.sys.write_text("/h/bad", "flat\nnope 3\n")?
+        let bad = try read_options(["bal", "-i", "/h/bad"])
+        let .Err(f) = bad else { fail failed("other", "it was read") }
+        assert f.problems[0].file == "/h/bad" && f.problems[0].line == 2 && f.problems[0].context == "--nope 3"
+        let none = try read_options(["bal", "-i", "/h/none"])
+        let .Err(f) = none else { fail failed("other", "it was read") }
+        assert f.message() == "Cannot read \"/h/none\": No such file or directory (os error 2)"
+    }
+}
+
+test "options that a command does not have are refused" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed } {
+        for c in 0..COMMANDS.len() {
+            for i in 0..OPTIONS.len() {
+                if OPTIONS[i].2 { continue }
+                let done = try read_options([COMMANDS[c].0, "--${OPTIONS[i].0}"])
+                let on = OPTIONS[i].3
+                let fits = on == ALL || has_kind(on, COMMANDS[c].2) || COMMANDS[c].2 == 'b' && has_kind(on, 't')
+                // A balance by month or as JSON is a table, which has options of its own.
+                if fits { assert done is .Ok(_) } else { assert done is .Err(_) }
+            }
+        }
+    }
+}
+
+test "white space of any script is cut off" {
+    assert trim_white("\u{3000} a b\u{a0}\t") == "a b"
+    assert trim_white(" \u{2003}") == ""
+    assert trim_white("") == ""
+    assert trim_white("é") == "é"
+}
+
+test "the options and commands that the program asks for exist" {
+    let n: u64 = 0
+    provide { std.sys.Host } {
+        for f in std.sys.Fs.list("src")? {
+            if f.name.ends_with("_tests.blood") { continue }
+            let source = std.sys.Fs.read_text("src/${f.name}")?
+            for start in ["o.has(", "o.get(", "o.number("] {
+                for name in quoted_after(source, start) {
+                    n += 1
+                    assert option_named(name) is .Some(_)
+                }
+            }
+        }
+    }
+    assert n > 40
+}
+
+test "help knows each command and each of its options" {
+    for i in 0..HELP.len() {
+        if HELP[i].0.is_empty() { continue }
+        assert command_named(HELP[i].0) is .Some(_)
+        let out = std.bytes.Bytes.new()
+        write_help(mut out, HELP[i].0)
+        let s = out.to_str()?
+        for o in options_of(HELP[i].0, false) { assert s.contains("--${o.name} ") }
+    }
+    for c in 0..COMMANDS.len() {
+        let known = for i in 0..HELP.len() {
+            if HELP[i].0 == COMMANDS[c].1 { break true }
+        } else {
+            false
+        }
+        assert known
+    }
+}

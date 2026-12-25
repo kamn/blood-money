@@ -81,7 +81,7 @@ priv struct Reached {
 }
 
 /// How much of `is_in` one of `of` is worth, through as few others as possible.
-priv fn Prices.rate(mut p: Prices, of: Comm, is_in: Comm, on: Date) -> Option<Num> {
+pub fn Prices.rate(mut p: Prices, of: Comm, is_in: Comm, on: Date) -> Option<Num> {
     let asked = RateAsked { of, is_in, on }
     if p.known.lookup(asked) is .Some(r) { return r }
     let found = p.find_rate(of, is_in, on)

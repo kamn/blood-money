@@ -1,0 +1,70 @@
+namespace money
+
+test "any text can be quoted and read again" {
+    let r = std.rand.seeded(11)
+    for _ in 0..3000 {
+        let b: Vec<u8> = []
+        for _ in 0..r.below(14) {
+            b.push(match r.below(4) {
+                0 => r.below(256).to_u8(),
+                1 => r.below(32).to_u8(),
+                2 => if r.below(2) == 0 { '"' } else { '\\' },
+                _ => 'a',
+            })
+        }
+        assert std.json.decode<str>(quoted(text_of(b.clone())))? == std.text.from_utf8_lossy(b)
+    }
+}
+
+test "how text is quoted" {
+    assert quoted("a\"b\\c\nd\te\u{1f}寿") == "\"a\\\"b\\\\c\\nd\\u0009e\\u001f寿\""
+    assert quoted_or_null(.None) == "null"
+    assert json_list([]) == "[]"
+}
+
+test "errors are JSON, with null for what is not known" {
+    let f = failed("no-json", "a \"b\"")
+    assert json_error(f.problems[0])
+        == "{\"error\":{\"code\":\"no-json\",\"message\":\"a \\\"b\\\"\",\"hint\":\"Leave out --json\",\"file\":null,\"line\":null,\"context\":null}}"
+    let g = f.at("j", 3, " x ")
+    assert json_error(g.problems[0]).ends_with("\"file\":\"j\",\"line\":3,\"context\":\"x\"}}")
+    assert json_warning(g.problems[0]) == "{\"warning\":{\"message\":\"a \\\"b\\\"\",\"file\":\"j\",\"line\":3}}"
+}
+
+priv fn is_known_code(code: str) -> bool {
+    for i in 0..CODES.len() {
+        if CODES[i].0 == code { return true }
+    }
+    false
+}
+
+/// What stands in quotes right after each `start`, but for spaces.
+priv fn quoted_after(source: str, start: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = source.split(start)
+    for i in 1..parts.len() {
+        let t = parts[i].trim()
+        if !t.starts_with("\"") { continue }
+        let words = t.split("\"")
+        out.push(words[1].clone())
+    }
+    out
+}
+
+test "every code in the program has a hint, and every code is in the guide" {
+    for i in 0..CODES.len() { assert GUIDE.contains("`${CODES[i].0}`") }
+    let n: u64 = 0
+    provide { std.sys.Host } {
+        for f in std.sys.Fs.list("src")? {
+            if f.name.ends_with("_tests.blood") { continue }
+            let source = std.sys.Fs.read_text("src/${f.name}")?
+            for start in ["failed(", "Problem { code:"] {
+                for code in quoted_after(source, start) {
+                    n += 1
+                    assert is_known_code(code)
+                }
+            }
+        }
+    }
+    assert n > 50
+}

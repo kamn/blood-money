@@ -1,0 +1,57 @@
+namespace money
+
+priv fn market_of_tree(mut r: std.rand.Rng, n: u64) -> Journal {
+    // Each new commodity has prices in one that was there before, so there is one way between any two.
+    let j = Journal.new(Now { today: day_of(2024, 6, 15), week_start: 0 }, false)
+    let all: Vec<Price> = []
+    for i in 1..n {
+        let of = j.comms.of("C$i")
+        let is_in = if i == 1 { j.comms.of("C0") } else { j.comms.of("C${r.below(i)}") }
+        for day in 0..1 + r.below(4) {
+            let rate = whole_num(1 + r.below(50).to_i64())
+            // In either direction.
+            let (a, b) = if r.below(2) == 0 { (of, is_in) } else { (is_in, of) }
+            all.push(Price { of: a, date: Date { days: day.to_i32() * 10 }, seconds: 0, rate, is_in: b, places: 2 })
+        }
+    }
+    r.shuffle(mut all.view_of_mut())
+    j.prices = all
+    j
+}
+
+test "rates go both ways and through others, in whatever order they came" {
+    let r = std.rand.seeded(8)
+    for _ in 0..60 {
+        let n = 2 + r.below(7)
+        let j = market_of_tree(mut r, n)
+        let p = new_prices(j)
+        let day = Date { days: 40 }
+        let one = whole_num(1)
+        for _ in 0..30 {
+            let a = j.comms.find("C${r.below(n)}") ?? PLAIN
+            let b = j.comms.find("C${r.below(n)}") ?? PLAIN
+            let c = j.comms.find("C${r.below(n)}") ?? PLAIN
+            if a == b || b == c || a == c { continue }
+            let ab = p.rate(a, b, day) ?? zero()
+            let bc = p.rate(b, c, day) ?? zero()
+            assert ab.mul(p.rate(b, a, day) ?? zero()).cmp(one) is .Equal
+            assert (p.rate(a, c, day) ?? zero()).cmp(ab.mul(bc)) is .Equal
+            assert p.rate(a, b, Date { days: -1 }) is .None
+        }
+    }
+}
+
+test "the last price up to a day counts" {
+    let j = Journal.new(Now { today: day_of(2024, 6, 15), week_start: 0 }, false)
+    let a = j.comms.of("A")
+    let b = j.comms.of("B")
+    for (day, seconds, rate) in [(20i32, 0u32, 7i64), (10, 60, 5), (10, 0, 4), (10, 60, 6)] {
+        j.prices.push(Price { of: a, date: Date { days: day }, seconds, rate: whole_num(rate), is_in: b, places: 0 })
+    }
+    let p = new_prices(j)
+    assert p.days.len() == 2
+    // Of two at the same moment, the later one.
+    assert (p.rate(a, b, Date { days: 19 }) ?? zero()).cmp(whole_num(6)) is .Equal
+    assert (p.rate(a, b, Date { days: 20 }) ?? zero()).cmp(whole_num(7)) is .Equal
+    assert p.rate(a, b, Date { days: 9 }) is .None
+}
