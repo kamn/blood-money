@@ -64,3 +64,26 @@ test "a wrong amount is told without the white space around it, of any script" {
     let .Err(f) = done else { fail failed("other", "it was read") }
     assert f.message() == "No quantity specified in amount \"$$x\""
 }
+
+test "long and short sums add up the same" {
+    let r = std.rand.seeded(5)
+    for _ in 0..300 {
+        let a = Sum.new()
+        let b = Sum.new()
+        let one_by_one = Sum.new()
+        for _ in 0..r.below(20) { a.add(whole_num(r.below(5).to_i64() - 2), Comm { id: r.below(15).to_u32() }) }
+        for _ in 0..r.below(40) { b.add(whole_num(r.below(5).to_i64() - 2), Comm { id: r.below(30).to_u32() }) }
+        for x in a.all { one_by_one.add(x.n, x.c) }
+        for x in b.all { one_by_one.add(x.n, x.c) }
+        let sum = a.clone()
+        sum.plus(b)
+        assert sum.all.len() == one_by_one.all.len()
+        for i in 0..sum.all.len() {
+            assert sum.all[i].c == one_by_one.all[i].c
+            assert sum.all[i].n == one_by_one.all[i].n
+        }
+        sum.minus(b)
+        sum.minus(a)
+        assert sum.is_zero()
+    }
+}

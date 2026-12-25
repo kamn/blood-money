@@ -534,10 +534,20 @@ pub fn sum_of(n: Num, c: Comm) -> Sum {
     s
 }
 
+/// Where a commodity is, or would be.
+priv fn Sum.place(s: Sum, c: Comm) -> u64 {
+    let from: u64 = 0
+    let to = s.all.len()
+    while from < to {
+        let mid = from + (to - from) / 2
+        if s.all[mid].c < c { from = mid + 1 } else { to = mid }
+    }
+    from
+}
+
 pub fn Sum.add(mut s: Sum, n: Num, c: Comm) {
     if n.is_zero() { return }
-    let i: u64 = 0
-    while i < s.all.len() && s.all[i].c < c { i += 1 }
+    let i = s.place(c)
     if i < s.all.len() && s.all[i].c == c {
         let sum = s.all[i].n.add(n)
         if sum.is_zero() {
@@ -551,25 +561,46 @@ pub fn Sum.add(mut s: Sum, n: Num, c: Comm) {
 }
 
 pub fn Sum.plus(mut s: Sum, o: Sum) {
-    for a in o.all { s.add(a.n, a.c) }
+    if o.all.len() < 8 {
+        for a in o.all { s.add(a.n, a.c) }
+        return
+    }
+    // Both are in the same order, so long ones are gone through once.
+    let mine = std.mem.replace(mut s.all, [])
+    let i: u64 = 0
+    for a in o.all {
+        while i < mine.len() && mine[i].c < a.c {
+            s.all.push(mine[i].clone())
+            i += 1
+        }
+        if i < mine.len() && mine[i].c == a.c {
+            let sum = mine[i].n.add(a.n)
+            if !sum.is_zero() { s.all.push(Amount { n: sum, c: a.c }) }
+            i += 1
+        } else {
+            s.all.push(a.clone())
+        }
+    }
+    while i < mine.len() {
+        s.all.push(mine[i].clone())
+        i += 1
+    }
 }
 
 pub fn Sum.minus(mut s: Sum, o: Sum) {
-    for a in o.all { s.add(a.n.neg(), a.c) }
+    s.plus(o.neg())
 }
 
 pub fn Sum.neg(s: Sum) -> Sum {
-    let out = Sum.new()
-    out.minus(s)
-    out
+    let all: Vec<Amount> = []
+    for a in s.all { all.push(Amount { n: a.n.neg(), c: a.c }) }
+    Sum { all }
 }
 
 /// How much there is of one commodity.
 pub fn Sum.get(s: Sum, c: Comm) -> Num {
-    for a in s.all {
-        if a.c == c { return a.n.clone() }
-    }
-    zero()
+    let i = s.place(c)
+    if i < s.all.len() && s.all[i].c == c { s.all[i].n.clone() } else { zero() }
 }
 
 /// Exactly nothing.
