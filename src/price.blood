@@ -9,13 +9,106 @@ pub struct DayRate {
     back: bool
 }
 
-@derive(Default)
-pub struct Prices {
-    /// All days with a new price, in their order.
-    days: Vec<Date>
+/// Two commodities, the one with the lower number first.
+@derive(Copy, Eq, Hash)
+priv struct CommPair {
+    a: Comm
+    b: Comm
 }
 
-pub fn new_prices(j: Journal) -> Prices { Prices { days: [] } }
+@derive(Copy, Eq, Hash)
+priv struct RateAsked {
+    of: Comm
+    is_in: Comm
+    on: Date
+}
+
+/// What a commodity is priced in since some moment.
+@derive(Copy)
+priv struct PricedIn {
+    date: Date
+    seconds: u32
+    is_in: Comm
+}
+
+@derive(Default)
+pub struct Prices {
+    /// In the order of time.
+    priv pairs: Map<CommPair, Vec<DayRate>> = Map.new()
+    /// Those that each has a rate with.
+    priv near: Map<Comm, Vec<Comm>> = Map.new()
+    priv own: Map<Comm, Vec<PricedIn>> = Map.new()
+    /// All days with a new price, in their order.
+    days: Vec<Date> = []
+    priv known: Map<RateAsked, Option<Num>> = Map.new()
+}
+
+priv fn pair_of(a: Comm, b: Comm) -> CommPair { if a < b { CommPair { a, b } } else { CommPair { a: b, b: a } } }
+
+priv fn by_time(a: Date, s: u32, b: Date, t: u32) -> Ordering { if a == b { s.cmp(t) } else { a.cmp(b) } }
+
+pub fn new_prices(j: Journal) -> Prices {
+    let p = Prices {}
+    for q in j.prices {
+        let pair = pair_of(q.of, q.is_in)
+        if !p.pairs.contains(pair) {
+            p.near.push_entry(q.of, q.is_in)
+            p.near.push_entry(q.is_in, q.of)
+        }
+        p.pairs.push_entry(pair, DayRate { date: q.date, seconds: q.seconds, rate: q.rate.clone(), back: q.of > q.is_in })
+        p.own.push_entry(q.of, PricedIn { date: q.date, seconds: q.seconds, is_in: q.is_in })
+        p.days.push(q.date)
+    }
+    p.pairs.for_each_mut { _, mut all => all.sort_by { a, b => by_time(a.date, a.seconds, b.date, b.seconds) } }
+    p.own.for_each_mut { _, mut all => all.sort_by { a, b => by_time(a.date, a.seconds, b.date, b.seconds) } }
+    p.near.for_each_mut { _, mut all => all.sort_by { a, b => j.comms.info(a).symbol.cmp(j.comms.info(b).symbol) } }
+    p.days.sort()
+    p.days.dedup()
+    p
+}
+
+priv fn Prices.direct(p: Prices, of: Comm, is_in: Comm, on: Date) -> Option<Num> {
+    let .Some(all) = p.pairs.get_view(pair_of(of, is_in)) else { return .None }
+    let n = std.slice.partition_point(all.view_of(), { r => r.date <= on })
+    if n == 0 { return .None }
+    let r = all[n - 1]
+    if r.back == (of > is_in) { .Some(r.rate.clone()) } else { whole_num(1).div(r.rate) }
+}
+
+priv struct Reached {
+    c: Comm
+    rate: Num
+}
+
+/// How much of `is_in` one of `of` is worth, through as few others as possible.
+priv fn Prices.rate(mut p: Prices, of: Comm, is_in: Comm, on: Date) -> Option<Num> {
+    let asked = RateAsked { of, is_in, on }
+    if p.known.lookup(asked) is .Some(r) { return r }
+    let found = p.find_rate(of, is_in, on)
+    p.known.insert(asked, found.clone())
+    found
+}
+
+priv fn Prices.find_rate(p: Prices, of: Comm, is_in: Comm, on: Date) -> Option<Num> {
+    let reached: Vec<Reached> = []
+    reached.push(Reached { c: of, rate: whole_num(1) })
+    let i: u64 = 0
+    while i < reached.len() {
+        let c = reached[i].c
+        let so_far = reached[i].rate.clone()
+        i += 1
+        let .Some(near) = p.near.get_view(c) else { continue }
+        for next in near.view_of() {
+            if reached.find_index({ r => r.c == next }) is .Some(_) { continue }
+            if p.direct(c, next, on) is .Some(r) {
+                let rate = so_far.mul(r)
+                if next == is_in { return .Some(rate) }
+                reached.push(Reached { c: next, rate })
+            }
+        }
+    }
+    .None
+}
 
 /// What a report shows of an amount.
 @derive(Copy)
@@ -52,14 +145,79 @@ pub fn Raw.plus(mut r: Raw, o: Raw) {
 }
 
 pub fn new_worth(o: Options, mut j: Journal) -> Worth {
-    Worth { mode: .Quantity, then: false, cost: false, lots: false, prices: new_prices(j) }
+    let target: Option<Comm> = .None
+    if o.get("exchange") is .Some(c) { target = .Some(j.comms.of(c.trim_matches("\""))) }
+    let gain = (o.last(["basis", "gain"]) ?? "") == "gain"
+    let cost = o.has("basis") && !gain
+    let market = o.has("market") || o.has("exchange") || o.has("historical")
+    Worth {
+        mode: if gain { .Gain(target) } else if market { .Market(target) } else if cost { .Basis } else { .Quantity },
+        then: o.has("historical"), cost, lots: o.has("lots"), prices: if gain || market { new_prices(j) } else { Prices {} }
+    }
+}
+
+priv fn cost_of(k: Comms, p: Post) -> Sum {
+    let c = p.cost()
+    sum_of(c.n, k.base(c.c))
 }
 
 /// What a posting adds. The worth remembers the rates it has found, so it is `mut`.
-pub fn Worth.of(mut w: Worth, j: Journal, p: Post, on: Date) -> Raw { new_raw() }
+pub fn Worth.of(mut w: Worth, j: Journal, p: Post, on: Date) -> Raw {
+    let k = j.comms
+    let sum = if w.cost { cost_of(k, p) } else { sum_of(p.amount, if w.lots { p.comm } else { k.shown(p.comm) }) }
+    match w.mode {
+        .Gain(_) => Raw { sum, cost: cost_of(k, p) },
+        // What had no price yet gets the latest one.
+        .Market(target) if w.then => {
+            // Twice, as a fixed price can be in a commodity that has one, too.
+            let once = w.market(j, sum, on)
+            let twice = w.market(j, once, on)
+            Raw { sum: if target is .Some(_) { w.market(j, twice, Date { days: std.i32.MAX }) } else { twice }, cost: Sum.new() }
+        },
+        _ => Raw { sum, cost: Sum.new() },
+    }
+}
 
 /// What is shown for some amounts on a day.
-pub fn Worth.show(mut w: Worth, j: Journal, raw: Raw, on: Date) -> Sum { Sum.new() }
+pub fn Worth.show(mut w: Worth, j: Journal, raw: Raw, on: Date) -> Sum {
+    match w.mode {
+        .Market(_) if !w.then => w.market(j, raw.sum, on),
+        .Gain(_) => {
+            let s = w.market(j, raw.sum, on)
+            s.minus(w.market(j, raw.cost, on))
+            s
+        },
+        _ => raw.sum.clone(),
+    }
+}
 
 /// Whether it can be another one on another day.
-pub fn Worth.changes(w: Worth) -> bool { false }
+pub fn Worth.changes(w: Worth) -> bool { !w.then && w.mode is .Market(_) | .Gain(_) }
+
+priv fn Worth.market(mut w: Worth, j: Journal, s: Sum, on: Date) -> Sum {
+    let target: Option<Comm> = match w.mode {
+        .Market(t) => t,
+        .Gain(t) => t,
+        _ => return s.clone(),
+    }
+    let out = Sum.new()
+    for a in s.all {
+        let v = w.value(j, a, target, on)
+        out.add(v.n, v.c)
+    }
+    out
+}
+
+/// What an amount is worth, or the amount itself if nobody knows.
+priv fn Worth.value(mut w: Worth, j: Journal, a: Amount, target: Option<Comm>, on: Date) -> Amount {
+    if j.comms.lot(a.c) is .Some(l) && l.fixed && l.price is .Some(p) { return Amount { n: a.n.mul(p.n), c: p.c } }
+    let i = j.comms.info(a.c)
+    if i.nomarket || target is .Some(t) && t == i.base { return Amount { n: a.n.clone(), c: i.base } }
+    let is_in = target
+    if target is .None && !i.money && w.prices.own.get_view(i.base) is .Some(all) {
+        let n = std.slice.partition_point(all.view_of(), { r => r.date <= on })
+        if n > 0 { is_in = .Some(all[n - 1].is_in) }
+    }
+    if is_in is .Some(c) && w.prices.rate(i.base, c, on) is .Some(rate) { return Amount { n: a.n.mul(rate), c } }
+    a.clone()
+}

@@ -1,17 +1,54 @@
 // JSON, which --json asks for: text, lists, postings, and errors on standard error.
 namespace money
 
-pub fn quoted(s: str) -> str { "" }
+pub fn quoted(s: str) -> str {
+    let b: [u8] = s
+    for c in b {
+        if c < ' ' || c == '"' || c == '\\' || c == 0xF4 { return quoted_slowly(s) }
+    }
+    "\"$s\""
+}
 
-pub fn quoted_or_null(s: Option<str>) -> str { "" }
+priv fn quoted_slowly(s: str) -> str {
+    // Bytes that are no text cannot stand in JSON.
+    let s = std.text.from_utf8_lossy(raw_bytes(s))
+    let out = "\""
+    for c in s.chars() {
+        match c {
+            '"' => out.push("\\\""),
+            '\\' => out.push("\\\\"),
+            '\n' => out.push("\\n"),
+            _ => if c < ' ' {
+                out.push("\\u")
+                out.push_hex_u64(c.to_u64(), 4)
+            } else {
+                out.push_scalar(c)
+            },
+        }
+    }
+    out.push("\"")
+    out
+}
+
+pub fn quoted_or_null(s: Option<str>) -> str { if s is .Some(s) { quoted(s) } else { "null" } }
+
+/// None if it is empty.
+priv fn quoted_if_any(s: str) -> str { if s.is_empty() { "null" } else { quoted(s) } }
 
 /// Items that are JSON already, as a list.
-pub fn json_list(items: Vec<str>) -> str { "" }
+pub fn json_list(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
 
-pub fn json_amount(k: Comms, n: Num, c: Comm) -> str { "" }
+pub fn json_amount(k: Comms, n: Num, c: Comm) -> str {
+    let lot = if k.lot(c) is .Some(_) { ",\"with_lot\":${quoted(k.text(n, c))}" } else { "" }
+    "{\"commodity\":${quoted(k.info(c).symbol)},\"quantity\":\"${k.quantity(n, c)}\"$lot}"
+}
 
 /// The amounts of a sum, none for zero. The quantity is text, as a number may not keep all digits.
-pub fn json_sum(k: Comms, s: Sum) -> str { "" }
+pub fn json_sum(k: Comms, s: Sum) -> str {
+    let items: Vec<str> = []
+    for a in s.sorted(k) { items.push(json_amount(k, a.n, a.c)) }
+    json_list(items)
+}
 
 /// The notes, or none, and the tags as JSON.
 pub struct NoteAndTags {
@@ -19,20 +56,126 @@ pub struct NoteAndTags {
     tags: str
 }
 
-/// The notes and tags of a posting and its entry, whose tags it may replace.
-pub fn note_and_tags(j: Journal, x: Xact, p: Post) -> NoteAndTags fails { Fail } {
-    fail failed("other", "not written yet")
+priv struct TagLine {
+    key: str
+    json: str
 }
 
-pub fn state_name(s: State) -> str { "" }
+/// Whether a line of a note begins with tags, and is not to be repeated.
+priv fn is_tag_line(l: view str) -> bool {
+    let b: [u8] = l
+    let end: u64 = 0
+    for c in l.chars() {
+        if std.text.is_whitespace(c) { break }
+        end += std.text.from_scalar(c).len()
+    }
+    end > 1 && b[end - 1] == ':' && (b[0] != ':' || end == b.len())
+}
+
+/// The notes and tags of a posting and its entry, whose tags it may replace.
+pub fn note_and_tags(j: Journal, x: Xact, p: Post) -> NoteAndTags fails { Fail } {
+    let notes: Vec<str> = []
+    let tags: Vec<TagLine> = []
+    let found: Vec<Tag> = []
+    for line in j.notes(x, .Some(p)) {
+        let l = trim_white(j.s(line))
+        if !l.is_empty() && !is_tag_line(l) { notes.push(l.to_owned()) }
+        found.clear()
+        j.tags_in(line, mut found)
+        for t in found {
+            let name = j.s(t.name).to_owned()
+            let key = std.text.lower(name)
+            let json = "${quoted(name)}:${quoted_or_null(j.tag_text(t, x, .Some(p))?)}"
+            if tags.find_index({ o => o.key == key }) is .Some(i) {
+                tags[i].json = json
+            } else {
+                tags.push(TagLine { key, json })
+            }
+        }
+    }
+    tags.sort_by { a, b => a.key.cmp(b.key) }
+    let all: Vec<str> = []
+    for t in tags { all.push(t.json.clone()) }
+    NoteAndTags { note: if notes.is_empty() { .None } else { .Some(std.text.join(notes, "\n")) }, tags: "{${std.text.join(all, ",")}}" }
+}
+
+pub fn state_name(s: State) -> str {
+    match s {
+        .Cleared => "cleared",
+        .Pending => "pending",
+        .None => "uncleared",
+    }
+}
 
 /// A line of the register. Sums stand in no file.
 pub fn register_line(
     j: Journal, date: Date, payee: str, account: str, x: Option<view Xact>, p: Option<view Post>, amount: Sum, total: Sum
 ) -> str fails { Fail } {
-    fail failed("other", "not written yet")
+    let state: State = .None
+    let code = "null"
+    let own = "\"note\":null,\"tags\":{},\"file\":null,\"line\":null"
+    let shown = quoted(account)
+    // Brackets are for people.
+    if p is .Some(p) { shown = quoted(j.account(p)) }
+    if x is .Some(x) {
+        state = x.state
+        code = quoted_if_any(j.s(x.code))
+        if p is .Some(p) {
+            state = state_of(x, p)
+            let n = note_and_tags(j, x, p)?
+            own = "\"note\":${quoted_or_null(n.note)},\"tags\":${n.tags},\"file\":${quoted_if_any(j.files[x.file].path)},\"line\":${p.line}"
+        }
+    }
+    "{\"date\":\"${iso(date)}\",\"payee\":${quoted(payee)},\"code\":$code,\"state\":\"${state_name(state)}\",\"account\":$shown,\"amount\":${json_sum(j.comms, amount)},\"total\":${json_sum(j.comms, total)},$own}"
 }
 
-pub fn json_error(p: Problem) -> str { "" }
+/// Each code of an error, and what to do. The codes are promised to stay, the words are not.
+priv const CODES: [(str, str); 33] = [
+    ("unbalanced", "Make the amounts of the entry add up to zero, or leave one of them out"),
+    ("two-empty-amounts", "Write all amounts of the entry but one"),
+    ("balance-assertion", "The account does not hold what \"= AMOUNT\" says: look for a missing, repeated or wrong entry before it"),
+    ("unknown-account", "Correct the name, or declare it with a line \"account NAME\""),
+    ("unknown-commodity", "Correct the name, or declare it with a line \"commodity NAME\""),
+    ("unknown-payee", "Correct the name, or declare it with a line \"payee NAME\""),
+    ("unknown-tag", "Correct the name, or declare it with a line \"tag NAME\""),
+    ("unknown-directive", "Correct the first word of the line, or start the line with \";\" if it is a comment"),
+    ("not-supported", "Take the line out, if the user agrees, or use ledger for this journal"),
+    ("unknown-command", "\"blood-money guide\" lists the commands"),
+    ("unknown-option", "\"blood-money guide\" shows the usual options"),
+    ("no-journal", "Name the journal with -f FILE"),
+    ("repeated-entry", "If it happened twice, give one of them a (code) or a note"),
+    ("does-not-reconcile", "Add what is only at the bank, and check what is only in the journal"),
+    ("no-postings", "Write what it does to accounts below it. Settings of an account go below \"account NAME\""),
+    ("account-closed", "Use the right account or date. Ask the user before you change \"open\" or \"close\" below \"account\""),
+    ("wrong-commodity", "Use the right account or commodity. Ask the user before you change \"commodity\" below \"account\""),
+    ("not-enough-shares", "Look for a purchase that is missing. To sell what is not held yet, leave out --sell"),
+    ("unknown-shares", "Correct the earlier sale so that it names its shares, as in -5 ACME {$10} [2024/01/31] @ $12"),
+    ("no-input", "Give the entries on standard input, or end the command with \"< /dev/null\" for none"),
+    ("already-corrected", "Correct the entry that replaced it instead"),
+    ("locked", "Give what is new a date after the lock. A mistake from before it can be corrected on such a date, too"),
+    ("no-rate", "Add \"@ RATE\" or \"@@ TOTAL\" from the receipt or the statement, and do not work it out from the other amount"),
+    ("not-an-entry", "An entry starts with a date at the start of a line. Edit the journal itself to add account, commodity and other lines"),
+    ("no-json", "Leave out --json"),
+    ("bad-date", "Write dates as 2024/03/31"),
+    ("bad-amount", "Write amounts as $1,234.50 or 1234.50 EUR"),
+    ("bad-price", "A price is in another commodity and not below zero, as in 100 EUR @ $1.09"),
+    ("bad-expression", "Write it as in --limit 'amount > 100 and account =~ /Food/'"),
+    ("bad-query", "Write one \"select ... from postings\", with where, group by, having, order by and limit if needed. The guide has an example"),
+    ("mixed-commodities", "Put commodity in \"group by\" or \"where\", or use -X COMMODITY"),
+    ("file", ""),
+    ("other", ""),
+];
 
-pub fn json_warning(p: Problem) -> str { "" }
+pub fn json_error(p: Problem) -> str {
+    let hint = "null"
+    for i in 0..CODES.len() {
+        if CODES[i].0 == p.code { hint = quoted_if_any(CODES[i].1) }
+    }
+    let line = if p.line > 0 { "${p.line}" } else { "null" }
+    "{\"error\":{\"code\":\"${p.code}\",\"message\":${quoted(p.message)},\"hint\":$hint,\"file\":${quoted_if_any(p.file)},\"line\":$line,\"context\":${quoted_if_any(trim_white(p.context))}}}"
+}
+
+pub fn json_warning(p: Problem) -> str {
+    let line = if p.file.is_empty() { "null" } else { "${p.line}" }
+    "{\"warning\":{\"message\":${quoted(p.message)},\"file\":${quoted_if_any(p.file)},\"line\":$line}}"
+}
