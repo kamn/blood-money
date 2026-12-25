@@ -64,26 +64,1050 @@ pub fn write_written_lot(mut out: std.bytes.Bytes, k: Comms, l: Lot, total: Opti
     if l.note is .Some(n) { out.push_str(" ($n)") }
 }
 
-pub fn balance_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
-    fail failed("other", "not written yet")
+// --- sorting ------------------------------------------------------------------
+
+@derive(Copy, Eq)
+priv enum SortKey {
+    Date
+    Amount
+    Total
+    Account
+    Payee
 }
 
-pub fn register_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
-    fail failed("other", "not written yet")
+@derive(Copy)
+priv struct SortBy {
+    key: SortKey
+    back: bool
 }
 
-pub fn print_entries_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
-    fail failed("other", "not written yet")
+/// The keys of --sort.
+priv fn sort_keys(o: Options, allowed: [SortKey]) -> Vec<SortBy> fails { Fail } {
+    let all: Vec<SortBy> = []
+    let .Some(words) = o.get("sort") else { return all }
+    for word in words.split(",") {
+        let name = word.trim()
+        let back = name.starts_with("-")
+        if back { name = name[1..].trim() }
+        let key: SortKey = match name {
+            "date" | "d" => .Date,
+            "amount" | "a" => .Amount,
+            "total" | "T" => .Total,
+            "account" => .Account,
+            "payee" => .Payee,
+            _ => {
+                let what = clip(name, 60)
+                fail failed("bad-expression", "Cannot sort by \"$what\": use date, amount, total, account or payee")
+            },
+        }
+        let known = false
+        for a in allowed {
+            if a == key { known = true }
+        }
+        if !known { fail failed("other", "--sort $name does not work in this report") }
+        all.push(SortBy { key, back })
+    }
+    all
 }
 
-pub fn csv_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
-    fail failed("other", "not written yet")
+priv fn sorts_by(keys: Vec<SortBy>, key: SortKey) -> bool {
+    for k in keys {
+        if k.key == key { return true }
+    }
+    false
 }
 
-pub fn names_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
-    fail failed("other", "not written yet")
+/// The first of the keys that tells two things apart does so.
+priv fn cmp_by_keys(keys: Vec<SortBy>, one: SortKey -> Ordering) -> Ordering {
+    for k in keys {
+        let found = one(k.key)
+        if !(found is .Equal) { return if k.back { found.reverse() } else { found } }
+    }
+    .Equal
 }
 
-pub fn prices_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
-    fail failed("other", "not written yet")
+/// By amount: one commodity after another, and each by its quantity. Nothing is a zero of whatever
+/// stands on the other side.
+priv fn cmp_amounts(k: Comms, a: Vec<Amount>, b: Vec<Amount>) -> Ordering {
+    if a.is_empty() { return if b.is_empty() { .Equal } else { zero().cmp(b[0].n) } }
+    if b.is_empty() { return a[0].n.cmp(zero()) }
+    for i in 0..std.num.min(a.len(), b.len()) {
+        let by_both = k.order(a[i].c, b[i].c).then(a[i].n.cmp(b[i].n))
+        if !(by_both is .Equal) { return by_both }
+    }
+    a.len().cmp(b.len())
+}
+
+/// Which groups --head and --tail leave, for each of these in turn.
+priv fn kept_ends(o: Options, groups: Vec<u64>) -> Vec<bool> fails { Fail } {
+    let all = groups.clone()
+    all.dedup()
+    let head = o.number("head")?
+    let tail = o.number("tail")?
+    let every = head is .None && tail is .None
+    let first = head ?? 0
+    let last = all.len().saturating_sub(tail ?? 0)
+    let kept: Set<u64> = Set.new()
+    for i in 0..all.len() {
+        if every || i < first || i >= last { kept.insert(all[i]) }
+    }
+    [kept.contains(g) for g in groups]
+}
+
+// --- balance ------------------------------------------------------------------
+
+@derive(Copy)
+priv struct OpenAccount {
+    acct: u32
+    indent: u64
+    /// Where the part of the name starts that is shown.
+    from: u64
+}
+
+pub fn balance_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) fails { Fail } {
+    let f = new_filter(o, mut j, o.args)?
+    let amounts = new_amounts(o, mut j)?
+    let keys = sort_keys(o, [.Amount, .Total, .Account])?
+    let depth = o.depth()?
+    let empty = o.has("empty")
+    let day = last_day(j, f)
+    let n = j.accounts.len()
+    let to = folded(j, depth)
+    let own: Vec<Raw> = []
+    for _ in 0..n { own.push(new_raw()) }
+    let posted: Vec<bool> = Vec.filled(n, false)
+    // Those with postings of their own, whether asked for or not, have a line of their own.
+    let used: Vec<bool> = Vec.filled(n, false)
+    let raw = new_raw()
+    for x in j.xacts {
+        for i in x.first..x.end {
+            let p = j.posts[i]
+            let a = to[p.acct]
+            used[a] = true
+            if f.keeps(j, x, p)? {
+                posted[a] = true
+                amounts.put(j, x, p, j.date(x, p), mut raw)?
+                own[a].plus(raw)
+            }
+        }
+    }
+    let family = own.clone()
+    let total = new_raw()
+    // Accounts come after those above them.
+    for i in 0..n {
+        let a = n - 1 - i
+        let sum = std.mem.replace(mut family[a], new_raw())
+        if j.accounts[a].parent is .Some(up) { family[up].plus(sum) } else { total.plus(sum) }
+        family[a] = sum
+    }
+    let shown: Vec<Sum> = []
+    for a in family { shown.push(amounts.worth.show(j, a, day)) }
+    let of_own: Vec<Vec<Amount>> = []
+    let of_family: Vec<Vec<Amount>> = []
+    if sorts_by(keys, .Amount) {
+        for a in own { of_own.push(amounts.worth.show(j, a, day).sorted(j.comms)) }
+    }
+    if sorts_by(keys, .Total) {
+        for s in shown { of_family.push(s.sorted(j.comms)) }
+    }
+    let order = j.chart()
+    if !keys.is_empty() {
+        order.sort_by { a, b =>
+            cmp_by_keys(keys, { key =>
+                match key {
+                    .Account => j.accounts[a].name.cmp(j.accounts[b].name),
+                    .Amount => cmp_amounts(j.comms, of_own[a], of_own[b]),
+                    _ => cmp_amounts(j.comms, of_family[a], of_family[b]),
+                }
+            })
+        }
+    }
+    let lines: u64 = 0
+    if o.has("flat") {
+        for a in order {
+            if !posted[a] || !empty && shown[a].shows_zero(j.comms) { continue }
+            write_account_line(mut out, j.comms, shown[a], 0, j.accounts[a].name)
+            lines += 1
+        }
+    } else {
+        // Of how many below it something is shown, and whether it is itself.
+        let any: Vec<u64> = Vec.filled(n, 0)
+        let itself: Vec<bool> = Vec.filled(n, false)
+        for i in 0..n {
+            let a = n - 1 - i
+            itself[a] = any[a] > 1 || posted[a] && empty || used[a] && (any[a] > 0 || !shown[a].shows_zero(j.comms))
+            if j.accounts[a].parent is .Some(up) && (itself[a] || any[a] > 0) { any[up] += 1 }
+        }
+        // The last one is shown next.
+        let below: Vec<Vec<u32>> = []
+        for _ in 0..n { below.push([]) }
+        let open: Vec<OpenAccount> = []
+        order.reverse()
+        for a in order {
+            if j.accounts[a].parent is .Some(up) { below[up].push(a) } else { open.push(OpenAccount { acct: a, indent: 0, from: 0 }) }
+        }
+        while open.try_pop() is .Some(a) {
+            let indent = a.indent
+            let from = a.from
+            if itself[a.acct] {
+                let name: view str = j.accounts[a.acct].name
+                write_account_line(mut out, j.comms, shown[a.acct], indent, name[from..])
+                lines += 1
+                indent += 2
+                from = name.len() + 1
+            }
+            for b in below[a.acct] { open.push(OpenAccount { acct: b, indent, from }) }
+        }
+    }
+    if lines > 1 && !o.has("no-total") {
+        out.push_str("--------------------\n")
+        write_amounts(mut out, j.comms, amounts.worth.show(j, total, day), 20)
+        out.push_byte('\n')
+    }
+}
+
+priv fn write_account_line(mut out: std.bytes.Bytes, k: Comms, sum: Sum, indent: u64, name: str) {
+    write_amounts(mut out, k, sum, 20)
+    spaces(mut out, indent + 2)
+    out.push_str(name)
+    out.push_byte('\n')
+}
+
+/// Amounts below one another, each at the right of a column, without the end of the last line.
+priv fn write_amounts(mut out: std.bytes.Bytes, k: Comms, sum: Sum, to: u64) {
+    let all = sum.sorted(k)
+    if all.is_empty() { justify(mut out, "0", to, true) }
+    for i in 0..all.len() {
+        if i > 0 { out.push_byte('\n') }
+        justify(mut out, k.text(all[i].n, all[i].c), to, true)
+    }
+}
+
+// --- register -----------------------------------------------------------------
+
+/// A line of the register: a posting, or a sum of some.
+priv struct RegisterRow {
+    date: Date
+    /// When it is valued, which is later than its date for a sum.
+    on: Date
+    x: Option<u32> = .None
+    p: Option<u32> = .None
+    /// If it is not that of the entry.
+    payee: Option<str> = .None
+    /// If it is not that of the posting.
+    account: Option<str> = .None
+    raw: Raw
+    /// Those of one entry or one period have the same.
+    group: u64
+    /// Kept although it is zero.
+    keep: bool = false
+    /// What it is sorted by.
+    amount: Vec<Amount> = []
+}
+
+priv fn row_payee(j: Journal, r: RegisterRow) -> view str {
+    if r.payee is .Some(s) { return s }
+    if r.x is .Some(x) { j.s(j.xacts[x].payee) } else { "" }
+}
+
+/// With the parentheses or brackets.
+priv fn row_account(j: Journal, r: RegisterRow) -> str {
+    if r.account is .Some(s) { return s.clone() }
+    if r.p is .Some(p) { j.shown_account(j.posts[p]) } else { "" }
+}
+
+/// How the lines look, and what was shown last.
+priv struct RegisterPage {
+    json: bool
+    date_format: str
+    /// Of the date, the payee, the account and an amount.
+    widths: [u64; 4]
+    any: bool = false
+    last_group: u64 = 0
+    last_date: Date = Date { days: 0 }
+    date_text: str = ""
+    /// The accounts as they stand in their column, four for each: by its flags.
+    names: Vec<str>
+    /// Room to write an amount in, and for the order of some.
+    text: std.bytes.Bytes
+    order: Vec<u32>
+    total_order: Vec<u32>
+    /// Left out by --head and --tail.
+    hidden: bool = false
+}
+
+priv struct Register {
+    page: RegisterPage
+    amounts: Amounts
+    empty: bool
+    total: Raw
+    shown_total: Sum
+    /// When the total was valued last.
+    valued: Option<Date> = .None
+    any: bool = false
+}
+
+priv const REVALUED: u64 = std.u64.MAX
+
+/// --wide, --columns, or as wide as the terminal says it is.
+pub fn terminal_width(o: Options) -> u64 needs { std.sys.Env } fails { Fail } {
+    if o.last(["wide", "columns"]) is .Some(s) && s == "wide" { return 132 }
+    let w: u64 = 80
+    if o.number("columns")? is .Some(n) {
+        w = n
+    } else if std.sys.Env.var("COLUMNS") is .Some(s) {
+        w = std.num.parse_u64(s) ?? 80
+    }
+    std.num.clamp(w, 30, 10_000)
+}
+
+priv fn register_widths(w: u64) -> [u64; 4] {
+    let all = w.to_f64()
+    let payee = (all * 0.263157).to_u64()
+    let account = (all * 0.302631).to_u64()
+    let amount = (all * 0.157894).to_u64()
+    let over = (13 + payee + account + 2 * amount).saturating_sub(w)
+    while over > 0 && account > 5 && payee > 5 {
+        let n = std.num.min(over, 2)
+        account -= n
+        over -= n
+        if over > 0 {
+            payee -= 1
+            over -= 1
+        }
+    }
+    [9, payee, account, amount]
+}
+
+priv fn Register.row(mut r: Register, j: Journal, row: RegisterRow, mut out: std.bytes.Bytes)
+needs { std.sys.Stdio } fails { Fail } {
+    let changes = r.amounts.worth.changes()
+    if changes && r.any { r.revalue(j, row.on, mut out)? }
+    r.total.plus(row.raw)
+    if !changes && !(r.amounts.worth.mode is .Gain(_)) {
+        if row.keep || r.empty || !row.raw.sum.shows_zero(j.comms) {
+            r.page.put(j, row, row.raw.sum, r.total.sum, mut out)?
+        }
+        return
+    }
+    let amount = r.amounts.worth.show(j, row.raw, row.on)
+    if changes {
+        r.shown_total = r.amounts.worth.show(j, r.total, row.on)
+        r.valued = .Some(row.on)
+    }
+    if !r.page.json { r.any = true }
+    if row.keep || r.empty || !amount.shows_zero(j.comms) {
+        r.any = true
+        if changes { r.page.put(j, row, amount, r.shown_total, mut out)? } else { r.page.put(j, row, amount, r.total.sum, mut out)? }
+    }
+}
+
+/// A line for each day on which other prices changed what the total is worth.
+priv fn Register.revalue(mut r: Register, j: Journal, until: Date, mut out: std.bytes.Bytes)
+needs { std.sys.Stdio } fails { Fail } {
+    let .Some(from) = r.valued else { return }
+    let days: Vec<Date> = []
+    if until < from {
+        // Entries can go back in time, too.
+        days.push(until)
+    } else {
+        let all = r.amounts.worth.prices.days
+        let i = all.view_of().partition_point { d => d <= from }
+        while i < all.len() && all[i] <= until {
+            days.push(all[i])
+            i += 1
+        }
+    }
+    for d in days {
+        let now = r.amounts.worth.show(j, r.total, d)
+        let change = now.clone()
+        change.minus(r.shown_total)
+        // What had no price until today counts for what it is worth now.
+        if r.amounts.worth.mode is .Market(_) { change = r.amounts.worth.show(j, Raw { sum: change, cost: Sum.new() }, d) }
+        if !change.is_zero() {
+            let row = RegisterRow {
+                date: d, on: d, payee: .Some("Commodities revalued"), account: .Some("<Revalued>"), raw: new_raw(),
+                group: REVALUED, keep: true
+            }
+            r.page.put(j, row, change, now, mut out)?
+            r.shown_total = now
+        }
+        r.valued = .Some(d)
+    }
+}
+
+/// Which amounts of a sum are to be shown, in their order.
+priv fn order_shown(k: Comms, s: Sum, mut order: Vec<u32>) {
+    order.clear()
+    for i in 0..s.all.len() {
+        if !k.is_nothing(s.all[i].n, s.all[i].c) { order.push(i.to_u32()) }
+    }
+    if order.len() > 1 { order.sort_by { a, b => k.order(s.all[a].c, s.all[b].c) } }
+}
+
+priv fn bytes_width(b: std.bytes.Bytes) -> u64 {
+    for c in b.view_of() {
+        if c < ' ' || c > '~' { return width(b.to_str() ?? "") }
+    }
+    b.len()
+}
+
+priv fn RegisterPage.put(
+    mut g: RegisterPage, j: Journal, row: RegisterRow, amount: Sum, total: Sum, mut out: std.bytes.Bytes
+) needs { std.sys.Stdio } fails { Fail } {
+    if g.hidden { return }
+    let first = !g.any
+    let again = g.any && g.last_group == row.group && g.last_date == row.date && row.group != REVALUED
+    if g.json {
+        let x: Option<view Xact> = if row.x is .Some(x) { .Some(j.xacts[x]) } else { .None }
+        let p: Option<view Post> = if row.p is .Some(p) { .Some(j.posts[p]) } else { .None }
+        let line = register_line(j, row.date, row_payee(j, row), row_account(j, row), x, p, amount, total)?
+        out.push_str(if first { "[\n" } else { ",\n" })
+        out.push_str(line)
+        g.any = true
+        spill(mut out)?
+        return
+    }
+    if first || g.last_date != row.date { g.date_text = format_date(row.date, g.date_format) }
+    g.any = true
+    g.last_group = row.group
+    g.last_date = row.date
+    let date_w = g.widths[0]
+    let payee_w = g.widths[1]
+    let account_w = g.widths[2]
+    let amount_w = g.widths[3]
+    if again {
+        spaces(mut out, date_w + 1 + payee_w)
+    } else {
+        justify(mut out, g.date_text, date_w, false)
+        out.push_byte(' ')
+        let payee = row_payee(j, row)
+        let w = width(payee)
+        if w > payee_w {
+            // It keeps some distance from the account.
+            justify(mut out, cut_end(payee, payee_w), payee_w, false)
+        } else {
+            out.push_str(payee)
+            spaces(mut out, payee_w - w)
+        }
+    }
+    out.push_byte(' ')
+    if row.p is .Some(i) {
+        let p = j.posts[i]
+        let at = p.acct * 4 + (p.flags & (VIRTUAL | BRACKET)).to_u32()
+        if g.names[at].is_empty() {
+            let name = std.bytes.Bytes.new()
+            justify(mut name, cut_account(row_account(j, row), account_w), account_w, false)
+            g.names[at] = name.to_str() ?? ""
+        }
+        out.push_str(g.names[at])
+    } else {
+        justify(mut out, cut_account(row_account(j, row), account_w), account_w, false)
+    }
+    order_shown(j.comms, amount, mut g.order)
+    order_shown(j.comms, total, mut g.total_order)
+    let above = std.num.max(g.order.len(), 1) - 1
+    // The total starts on the last line of the amount.
+    let start = date_w + payee_w + account_w + 2
+    for i in 0..above + std.num.max(g.total_order.len(), 1) {
+        // Each ends at the edge of its column. What is too wide takes the room before it.
+        let at: u64 = 0
+        if i > 0 {
+            out.push_byte('\n')
+        } else {
+            out.push_byte(' ')
+            at = start + 1
+        }
+        g.text.clear()
+        if i < g.order.len() {
+            let a = amount.all[g.order[i]]
+            j.comms.write(mut g.text, a.n, a.c)
+        } else if i == 0 {
+            g.text.push_byte('0')
+        }
+        if !g.text.is_empty() {
+            let w = bytes_width(g.text)
+            let space = (start + amount_w + 1).saturating_sub(at + w)
+            spaces(mut out, space)
+            out.push_bytes(g.text)
+            at += space + w
+        }
+        if i < above { continue }
+        g.text.clear()
+        if i - above < g.total_order.len() {
+            let a = total.all[g.total_order[i - above]]
+            j.comms.write(mut g.text, a.n, a.c)
+        } else {
+            g.text.push_byte('0')
+        }
+        let edge = start + 2 * (amount_w + 1)
+        if at > start {
+            out.push_byte(' ')
+            at += 1
+            if i == 0 { edge = std.num.max(edge, at + amount_w) }
+        }
+        spaces(mut out, edge.saturating_sub(at + bytes_width(g.text)))
+        out.push_bytes(g.text)
+    }
+    out.push_byte('\n')
+    spill(mut out)?
+}
+
+pub fn register_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Stdio, std.sys.Env } fails { Fail } {
+    let f = new_filter(o, mut j, o.args)?
+    let amounts = new_amounts(o, mut j)?
+    let keys = sort_keys(o, [.Date, .Amount, .Total, .Account, .Payee])?
+    let period = o.period(j.now)?
+    let depth = o.number("depth")?
+    let related = o.has("related")
+    let collapse = o.has("collapse")
+    let subtotal = o.has("subtotal")
+    let ends = o.has("head") || o.has("tail")
+    let date_format = o.get("date-format") ?? "%y-%b-%d"
+    let widths = register_widths(terminal_width(o)?)
+    let date_width = std.num.max(width(format_date(j.now.today, date_format)), 1)
+    widths[1] = std.num.max(widths[1].saturating_sub(date_width.saturating_sub(widths[0])), 4)
+    widths[0] = date_width
+    let r = Register {
+        page: RegisterPage {
+            json: o.has("json"), date_format, widths, names: Vec.filled(j.accounts.len() * 4, ""),
+            text: std.bytes.Bytes.new(), order: [], total_order: []
+        },
+        amounts, empty: o.has("empty"), total: new_raw(), shown_total: Sum.new()
+    }
+    // Most reports need no more than one posting at a time.
+    let stream = keys.is_empty() && period.step is .None && !(subtotal || collapse || ends) && depth is .None
+    let rows: Vec<RegisterRow> = []
+    let one = RegisterRow { date: j.now.today, on: j.now.today, raw: new_raw(), group: 0 }
+    for i in 0..j.xacts.len() {
+        let x = j.xacts[i]
+        if related {
+            let any = false
+            for at in x.first..x.end {
+                if f.keeps(j, x, j.posts[at])? { any = true }
+            }
+            if !any { continue }
+        }
+        for at in x.first..x.end {
+            let p = j.posts[at]
+            if f.keeps(j, x, p)? == related || related && !p.balances() { continue }
+            let date = j.date(x, p)
+            one.date = date
+            one.on = date
+            one.x = .Some(i.to_u32())
+            one.p = .Some(at)
+            one.group = i
+            r.amounts.put(j, x, p, date, mut one.raw)?
+            if stream {
+                r.row(j, one, mut out)?
+            } else {
+                rows.push(std.mem.replace(mut one, RegisterRow { date, on: date, raw: new_raw(), group: 0 }))
+            }
+        }
+    }
+    if period.step is .Some(_) || subtotal { rows = rows_by_period(j, f, move rows, period, subtotal, r.page.date_format, r.empty)? }
+    if collapse || depth is .Some(_) { rows = fold_rows(j, move rows, if collapse { .None } else { depth }) }
+    if sorts_by(keys, .Total) { fail failed("other", "--sort total does not work in this report") }
+    if !keys.is_empty() {
+        if sorts_by(keys, .Amount) {
+            // As in ledger, what was bought at different prices is sorted as if it were different things.
+            let is_plain = r.amounts.expr is .None && !r.amounts.invert && r.amounts.worth.mode is .Quantity
+            for row in mut rows {
+                let sum = if is_plain && row.p is .Some(p) {
+                    sum_of(j.posts[p].amount, j.posts[p].comm)
+                } else {
+                    r.amounts.worth.show(j, row.raw, row.on)
+                }
+                row.amount = sum.sorted(j.comms)
+            }
+        }
+        let grouped = period.step is .Some(_)
+        rows.sort_by { a, b =>
+            if grouped && a.group != b.group {
+                a.group.cmp(b.group)
+            } else {
+                cmp_by_keys(keys, { key =>
+                    match key {
+                        .Date => a.date.cmp(b.date),
+                        .Amount => cmp_amounts(j.comms, a.amount, b.amount),
+                        .Account => plain_name(row_account(j, a)).cmp(plain_name(row_account(j, b))),
+                        _ => row_payee(j, a).cmp(row_payee(j, b)),
+                    }
+                })
+            }
+        }
+    }
+    let kept: Vec<bool> = []
+    if ends {
+        if !r.empty { rows.retain { row => row.keep || !r.amounts.worth.show(j, row.raw, row.on).shows_zero(j.comms) } }
+        kept = kept_ends(o, [row.group for row in rows])?
+    }
+    for i in 0..rows.len() {
+        // The others still count for the total.
+        r.page.hidden = ends && !kept[i]
+        r.row(j, rows[i], mut out)?
+    }
+    if r.any && r.amounts.worth.changes() { r.revalue(j, last_day(j, f), mut out)? }
+    if r.page.json { out.push_str(if r.page.any { "\n]\n" } else { "[]\n" }) }
+}
+
+/// Without the parentheses or brackets before it.
+priv fn plain_name(s: view str) -> view str {
+    let b: [u8] = s
+    let i: u64 = 0
+    while i < b.len() && (b[i] == '(' || b[i] == '[') { i += 1 }
+    s[i..]
+}
+
+/// What an account had in a period, by its place among the names and its flags.
+priv struct PeriodSum {
+    key: u32
+    raw: Raw
+}
+
+/// One row for each account in a period, or in all of them with --subtotal.
+priv fn rows_by_period(
+    j: Journal, f: Filter, move rows: Vec<RegisterRow>, period: Period, subtotal: bool, date_format: str, empty: bool
+) -> Vec<RegisterRow> fails { Fail } {
+    if rows.is_empty() { return rows }
+    rows.sort_by { a, b => a.date.cmp(b.date) }
+    let first = rows[0].date
+    let last = rows[rows.len() - 1].date
+    let all: Vec<RegisterRow> = []
+    let names = period_names(j)
+    if period.step is .None {
+        add_period(j, names, rows, first, last, 0, date_format, mut all)
+        return all
+    }
+    let start = first
+    if empty && f.begin is .Some(b) && b < first { start = b }
+    let parts = period.parts(start, last, j.now)
+    if subtotal {
+        let of_last = period.parts(last, last, j.now)
+        let from = if parts.is_empty() { first } else { parts[0].from }
+        let to = if of_last.is_empty() { last } else { of_last[0].to.add_days(-1) }
+        add_period(j, names, rows, from, to, 0, date_format, mut all)
+        return all
+    }
+    let at: u64 = 0
+    let n: u64 = 0
+    for part in parts {
+        if at == rows.len() { break }
+        let end = at
+        while end < rows.len() && rows[end].date < part.to { end += 1 }
+        if end == at && !empty { continue }
+        n += 1
+        if n > 100_000 { fail failed("other", "More than 100,000 periods: use longer ones, or --begin and --end") }
+        add_period(j, names, rows.view_of()[at..end], part.from, part.to.add_days(-1), n, date_format, mut all)
+        at = end
+    }
+    all
+}
+
+/// The names of accounts in their order, and which of them each account has.
+priv struct PeriodNames {
+    names: Vec<str>
+    of: Vec<u32>
+}
+
+priv fn period_names(j: Journal) -> PeriodNames {
+    let order: Vec<u32> = [i.to_u32() for i in 0..j.accounts.len()]
+    let plain: Vec<str> = []
+    for a in j.accounts {
+        let name = plain_name(a.name)
+        let b: [u8] = name
+        let end = b.len()
+        while end > 0 && (b[end - 1] == ')' || b[end - 1] == ']') { end -= 1 }
+        plain.push(name[..end].clone())
+    }
+    order.sort_by { a, b => plain[a].cmp(plain[b]) }
+    let names: Vec<str> = []
+    let of: Vec<u32> = Vec.filled(plain.len(), 0)
+    for a in order {
+        if names.is_empty() || names[names.len() - 1] != plain[a] { names.push(plain[a].clone()) }
+        of[a] = (names.len() - 1).to_u32()
+    }
+    PeriodNames { names, of }
+}
+
+priv fn add_period(
+    j: Journal, names: PeriodNames, rows: [RegisterRow], from: Date, to: Date, group: u64, date_format: str,
+    mut all: Vec<RegisterRow>
+) {
+    let sums: Vec<PeriodSum> = []
+    let at: Map<u32, u32> = Map.new()
+    for r in rows {
+        let p = j.posts[r.p ?? 0]
+        let key = names.of[p.acct] * 4 + (p.flags & (VIRTUAL | BRACKET)).to_u32()
+        if at.lookup(key) is .Some(i) {
+            sums[i].raw.plus(r.raw)
+        } else {
+            at.insert(key, sums.len().to_u32())
+            sums.push(PeriodSum { key, raw: r.raw.clone() })
+        }
+    }
+    sums.sort_by { a, b => a.key.cmp(b.key) }
+    let payee = "- ${format_date(to, date_format)}"
+    if sums.is_empty() {
+        all.push(RegisterRow { date: from, on: to, payee: .Some(payee), account: .Some("<None>"), raw: new_raw(), group, keep: true })
+        return
+    }
+    for s in move sums {
+        let account = bracketed(names.names[s.key / 4], (s.key % 4).to_u16())
+        all.push(RegisterRow { date: from, on: to, payee: .Some(payee.clone()), account: .Some(account), raw: s.raw, group })
+    }
+}
+
+/// One row for each entry or period, or one for each account cut to a depth.
+priv fn fold_rows(j: Journal, move rows: Vec<RegisterRow>, depth: Option<u64>) -> Vec<RegisterRow> {
+    let all: Vec<RegisterRow> = []
+    let some: Vec<RegisterRow> = []
+    let count = rows.len()
+    let groups: Vec<u64> = [r.group for r in rows]
+    let i: u64 = 0
+    for r in move rows {
+        i += 1
+        let is_last = i == count || groups[i] != groups[i - 1]
+        let is_only = is_last && some.is_empty() && (i == 1 || groups[i - 2] != groups[i - 1])
+        if is_only && depth is .None {
+            all.push(r)
+            continue
+        }
+        let name = if depth is .Some(d) { cut_to_depth(j, r, d) } else { "<Total>" }
+        let same: Option<u64> = .None
+        for k in 0..some.len() {
+            if some[k].account is .Some(a) && a == name { same = .Some(k) }
+        }
+        if same is .Some(k) {
+            some[k].raw.plus(r.raw)
+        } else {
+            r.account = .Some(name)
+            r.p = .None
+            some.push(r)
+        }
+        if is_last {
+            some.sort_by { a, b => plain_name(a.account ?? "").cmp(plain_name(b.account ?? "")) }
+            all.append_move(std.mem.replace(mut some, []))
+        }
+    }
+    all
+}
+
+priv fn cut_to_depth(j: Journal, r: RegisterRow, depth: u64) -> str {
+    let account = row_account(j, r)
+    let name = plain_name(account)
+    let b: [u8] = name
+    let parts: u64 = 0
+    for i in 0..b.len() {
+        if b[i] != ':' { continue }
+        parts += 1
+        if parts == depth { return bracketed(name[..i], if r.p is .Some(p) { j.posts[p].flags } else { 0 }) }
+    }
+    account
+}
+
+// --- print and csv ------------------------------------------------------------
+
+/// An entry with the postings of it that are asked for, by their place in a list of all such.
+priv struct ChosenEntry {
+    x: u32
+    from: u64
+    to: u64
+    /// What it is sorted by.
+    amount: Vec<Amount>
+}
+
+priv struct Chosen {
+    entries: Vec<ChosenEntry>
+    posts: Vec<u32>
+}
+
+/// The entries that have a posting which is asked for, in the order that is asked for.
+priv fn chosen_entries(o: Options, j: Journal, f: Filter) -> Chosen fails { Fail } {
+    let keys = sort_keys(o, [.Date, .Amount, .Account, .Payee])?
+    let by_amount = sorts_by(keys, .Amount)
+    let posts: Vec<u32> = []
+    let entries: Vec<ChosenEntry> = []
+    for i in 0..j.xacts.len() {
+        let x = j.xacts[i]
+        let from = posts.len()
+        for at in x.first..x.end {
+            if f.keeps(j, x, j.posts[at])? { posts.push(at) }
+        }
+        if posts.len() == from { continue }
+        // The first of the postings counts.
+        let amount: Vec<Amount> = []
+        if by_amount {
+            let p = j.posts[posts[from]]
+            amount = sum_of(p.amount, j.comms.base(p.comm)).sorted(j.comms)
+        }
+        entries.push(ChosenEntry { x: i.to_u32(), from, to: posts.len(), amount })
+    }
+    if !keys.is_empty() {
+        entries.sort_by { a, b =>
+            let x = j.xacts[a.x]
+            let y = j.xacts[b.x]
+            let p = j.posts[posts[a.from]]
+            let q = j.posts[posts[b.from]]
+            cmp_by_keys(keys, { key =>
+                match key {
+                    .Date => j.date(x, p).cmp(j.date(y, q)),
+                    .Amount => cmp_amounts(j.comms, a.amount, b.amount),
+                    .Account => j.account(p).cmp(j.account(q)),
+                    _ => j.s(x.payee).cmp(j.s(y.payee)),
+                }
+            })
+        }
+    }
+    if o.has("head") || o.has("tail") {
+        let kept = kept_ends(o, [i for i in 0..entries.len()])?
+        let i: u64 = 0
+        entries.retain { _ =>
+            i += 1
+            kept[i - 1]
+        }
+    }
+    Chosen { entries, posts }
+}
+
+pub fn print_entries_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Stdio } fails { Fail } {
+    let f = new_filter(o, mut j, o.args)?
+    let is_first = true
+    for e in chosen_entries(o, j, f)?.entries {
+        if !is_first { out.push_byte('\n') }
+        is_first = false
+        write_entry(mut out, j, j.xacts[e.x])
+        spill(mut out)?
+    }
+}
+
+priv fn write_notes(mut out: std.bytes.Bytes, note: str, inline_note: bool) {
+    if inline_note {
+        out.push_str("  ;")
+        out.push_str(note)
+        out.push_byte('\n')
+        return
+    }
+    out.push_byte('\n')
+    if note.is_empty() { return }
+    out.push_str("    ;")
+    let b: [u8] = note
+    for i in 0..b.len() {
+        out.push_byte(b[i])
+        if b[i] == '\n' && i + 1 < b.len() { out.push_str("    ;") }
+    }
+    if b[b.len() - 1] != '\n' { out.push_byte('\n') }
+}
+
+/// The mark of a posting that has another one than its entry.
+priv fn own_mark(x: Xact, p: Post) -> view str {
+    if p.state == x.state { return "" }
+    match p.state {
+        .Cleared => "* ",
+        .Pending => "! ",
+        .None => "",
+    }
+}
+
+priv fn write_entry(mut out: std.bytes.Bytes, j: Journal, x: Xact) {
+    let k = j.comms
+    write_date(mut out, x.date, '/')
+    if x.aux is .Some(d) {
+        out.push_byte('=')
+        write_date(mut out, d, '/')
+    }
+    out.push_str(match x.state {
+        .Cleared => " *",
+        .Pending => " !",
+        .None => "",
+    })
+    if !x.code.is_empty() { out.push_str(" (${j.s(x.code)})") }
+    out.push_byte(' ')
+    if x.payee.is_empty() { out.push_str("<Unspecified payee>") } else { out.push_str(j.s(x.payee)) }
+    write_notes(mut out, j.s(x.note), x.inline_note)
+    let to: u64 = 36
+    for i in x.first..x.end {
+        let p = j.posts[i]
+        if p.has(GENERATED) { continue }
+        let marks: u64 = if p.has(VIRTUAL) || p.has(BRACKET) { 2 } else { 0 }
+        to = std.num.max(to, own_mark(x, p).len() + marks + width(j.account(p)))
+    }
+    for i in x.first..x.end {
+        let p = j.posts[i]
+        // An amount that was left out is so again, unless it says more than one.
+        if p.has(GENERATED) || p.has(FURTHER) { continue }
+        out.push_str("    ")
+        let name = j.shown_account(p)
+        out.push_str(own_mark(x, p))
+        if p.has(LEFT_OUT) {
+            out.push_str(name)
+            write_notes(mut out, j.s(p.note), p.has(INLINE))
+            continue
+        }
+        justify(mut out, name, to - own_mark(x, p).len(), false)
+        if p.extra is .Some(e) {
+            write_extra_amount(mut out, j, p, e.view())
+        } else {
+            justify(mut out, k.full(p.amount, p.comm), 12, true)
+        }
+        write_notes(mut out, j.s(p.note), p.has(INLINE))
+    }
+}
+
+/// An amount with its lot, its rate and the balance after it.
+priv fn write_extra_amount(mut out: std.bytes.Bytes, j: Journal, p: Post, e: Extra) {
+    let k = j.comms
+    let amount = std.bytes.Bytes.new()
+    if e.sum is .Some(s) { amount.push_str(j.s(s)) } else { amount.push_str(k.full(p.amount, p.comm)) }
+    if e.lot is .Some(l) {
+        let total: Option<view Amount> = if e.lot_total is .Some(t) { .Some(t) } else { .None }
+        write_written_lot(mut amount, k, l, total)
+    }
+    justify(mut out, amount.to_str() ?? "", 12, true)
+    if e.rate is .Some(r) {
+        out.push_str(if r.total { " @@ " } else { " @ " })
+        out.push_str(k.full(r.n, r.c))
+    }
+    if e.balance is .Some(b) {
+        out.push_str(" = ")
+        out.push_str(k.full(b.n, b.c))
+    }
+}
+
+priv fn push_escaped(mut out: std.bytes.Bytes, s: str) {
+    let b: [u8] = s
+    for c in b {
+        if c == '\n' {
+            out.push_str("\\n")
+            continue
+        }
+        if c == '\\' || c == '"' { out.push_byte('\\') }
+        out.push_byte(c)
+    }
+}
+
+pub fn csv_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Stdio } fails { Fail } {
+    let f = new_filter(o, mut j, o.args)?
+    let related = o.has("related")
+    let chosen = chosen_entries(o, j, f)?
+    for e in chosen.entries {
+        let x = j.xacts[e.x]
+        let next = e.from
+        for i in x.first..x.end {
+            let is_chosen = next < e.to && chosen.posts[next] == i
+            if is_chosen { next += 1 }
+            let p = j.posts[i]
+            if is_chosen == related || p.amount.is_zero() { continue }
+            let n = p.amount.plain()
+            out.push_byte('"')
+            write_date(mut out, j.date(x, p), '/')
+            for s in [j.s(x.code), j.s(x.payee)] {
+                out.push_str("\",\"")
+                push_escaped(mut out, s)
+            }
+            out.push_str("\",\"")
+            push_escaped(mut out, j.shown_account(p))
+            out.push_str("\",\"")
+            push_escaped(mut out, j.comms.info(p.comm).symbol)
+            out.push_str("\",\"")
+            n.write(mut out, n.places() ?? 10, '.', 0)
+            out.push_str("\",\"")
+            out.push_str(match state_of(x, p) {
+                .Cleared => "*",
+                .Pending => "!",
+                .None => "",
+            })
+            out.push_str("\",\"")
+            push_escaped(mut out, j.s(p.note))
+            if !p.note.is_empty() && !x.note.is_empty() { out.push_str("\\n") }
+            push_escaped(mut out, j.s(x.note))
+            out.push_str("\"\n")
+        }
+        spill(mut out)?
+    }
+}
+
+// --- lists --------------------------------------------------------------------
+
+/// `accounts`, `payees`, `commodities` and `tags`, each with how often it is used.
+pub fn names_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Stdio } fails { Fail } {
+    let f = new_filter(o, mut j, o.args)?
+    let used: Map<str, u64> = Map.new()
+    for x in j.xacts {
+        for i in x.first..x.end {
+            let p = j.posts[i]
+            if !f.keeps(j, x, p)? { continue }
+            match o.command {
+                "accounts" => count_name(mut used, j.account(p)),
+                "payees" => count_name(mut used, j.s(x.payee)),
+                "commodities" => if p.comm != PLAIN { count_name(mut used, j.comms.info(p.comm).symbol) },
+                _ => {
+                    for t in j.tags(x, .Some(p)) { count_name(mut used, j.s(t.name)) }
+                },
+            }
+        }
+    }
+    let names = used.keys()
+    let accounts = o.command == "accounts"
+    names.sort_by { a, b => if accounts { cmp_accounts(a, b) } else { a.cmp(b) } }
+    let count = o.has("count")
+    for name in names {
+        if count { out.push_str("${used.lookup_str(name) ?? 0} ") }
+        out.push_str(name)
+        out.push_byte('\n')
+        spill(mut out)?
+    }
+}
+
+priv fn count_name(mut used: Map<str, u64>, name: view str) {
+    let i = used.ensure_str(name, 0)
+    used.with_value_mut(i) { n => n += 1 }
+}
+
+pub fn prices_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Stdio } fails { Fail } {
+    let span = o.span(j.now)?
+    j.comms.unround = o.has("unround")
+    let wanted: Vec<Pattern> = []
+    for a in o.args { wanted.push(pattern(a)?) }
+    let k = j.comms
+    // Of what the journal has, not of all that a list of prices may hold. The oldest first.
+    let has: Vec<bool> = Vec.filled(k.list.len(), false)
+    for p in j.posts { has[k.base(p.comm).id] = true }
+    let first: Vec<Date> = Vec.filled(k.list.len(), Date { days: std.i32.MAX })
+    let all: Vec<u32> = []
+    for i in 0..j.prices.len() {
+        let p = j.prices[i]
+        if !has[p.of.id] { continue }
+        all.push(i.to_u32())
+        if p.date < first[p.of.id] { first[p.of.id] = p.date }
+    }
+    all.sort_by { a, b =>
+        let p = j.prices[a]
+        let q = j.prices[b]
+        let by_first = first[p.of.id].cmp(first[q.of.id])
+        by_first.then(k.info(p.of).symbol.cmp(k.info(q.of).symbol)).then(p.date.cmp(q.date)).then(p.seconds.cmp(q.seconds))
+    }
+    for i in 0..all.len() {
+        let p = j.prices[all[i]]
+        // The last of a day counts.
+        if i + 1 < all.len() {
+            let next = j.prices[all[i + 1]]
+            if next.of == p.of && next.date == p.date { continue }
+        }
+        if span.begin is .Some(b) && p.date < b { continue }
+        if span.end is .Some(e) && p.date >= e { continue }
+        let of = k.info(p.of)
+        let fits = wanted.is_empty()
+        for w in wanted {
+            if w.fits(of.symbol) { fits = true }
+        }
+        if !fits { continue }
+        write_date(mut out, p.date, '/')
+        out.push_byte(' ')
+        justify(mut out, of.name, 8, false)
+        out.push_byte(' ')
+        justify(mut out, k.more(p.rate, p.is_in, p.places), 12, true)
+        out.push_byte('\n')
+        spill(mut out)?
+    }
 }
