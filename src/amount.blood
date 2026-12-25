@@ -337,7 +337,7 @@ priv fn places_up_to(n: Num, most: u32) -> u32 { n.round(most).plain().places() 
 // --- reading ------------------------------------------------------------------
 
 priv fn wrong_amount(why: str, all: str) -> Fail {
-    failed("bad-amount", "$why in amount \"${clip(all.trim_view(), 60)}\"")
+    failed("bad-amount", "$why in amount \"${clip(trim_white(all), 60)}\"")
 }
 
 pub fn skip_blank(b: [u8], from: u64) -> u64 {
@@ -392,7 +392,7 @@ pub fn Comms.read(mut k: Comms, all: str, tells: Tells) -> Read fails { Fail } {
             i += 1
         }
         if i >= b.len() || !is_digit(b[i]) {
-            fail failed("bad-amount", "No quantity specified in amount \"${clip(all.trim_view(), 60)}\"")
+            fail failed("bad-amount", "No quantity specified in amount \"${clip(trim_white(all), 60)}\"")
         }
         symbol = .Some(s)
     }

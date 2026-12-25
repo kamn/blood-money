@@ -57,3 +57,10 @@ test "a lot is a commodity of its own" {
     assert k.with_lot(one, Lot {}) == a
     assert k.text(whole_num(2), one) == "AAPL2 {$5}"
 }
+
+test "a wrong amount is told without the white space around it, of any script" {
+    let k = Comms.new()
+    let done = try k.read(" \u{a0} $$x\u{3000}", .All)
+    let .Err(f) = done else { fail failed("other", "it was read") }
+    assert f.message() == "No quantity specified in amount \"$$x\""
+}
