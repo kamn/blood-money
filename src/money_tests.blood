@@ -1,0 +1,184 @@
+namespace money
+
+priv fn money_journal() -> Journal { Journal.new(Now { today: day_of(2024, 6, 15), week_start: 0 }, false) }
+
+test "which accounts are cash" {
+    let j = money_journal()
+    for name in ["Assets:Bank", "assets:current account", "Assets:My PayPal:EUR"] { assert is_cash(j, j.add_account(name)?) }
+    for name in ["Assets:Banker", "Assets:Broker", "Liabilities:Bank", "Expenses:Cash"] {
+        assert !is_cash(j, j.add_account(name)?)
+    }
+    // What a note says goes for the accounts below, too, and before any name.
+    let broker = j.names.lookup_str("Assets:Broker") ?? 0
+    j.accounts[broker].notes.push(j.keep(" type:  CASH "))
+    assert is_cash(j, j.add_account("Assets:Broker:Settled")?)
+    let bank = j.names.lookup_str("Assets:Bank") ?? 0
+    j.accounts[bank].notes.push(j.keep("type: asset"))
+    assert !is_cash(j, bank)
+}
+
+/// The column of a day is the one that has it, and there is none outside of what is asked for.
+test "columns by day" {
+    let r = std.rand.seeded(3)
+    for _ in 0..200 {
+        let cols: Vec<Column> = []
+        let start = day_of(2024, 1, 1)
+        let from = start
+        for _ in 0..r.below(8) {
+            let to = from.add_days(r.below(40).to_i32())
+            cols.push(Column { from, to })
+            from = to.add_days(1)
+        }
+        let span = Limits {
+            begin: if r.below(2) == 0 { .Some(start.add_days(r.below(60).to_i32())) } else { .None },
+            end: if r.below(2) == 0 { .Some(start.add_days(r.below(200).to_i32())) } else { .None }
+        }
+        for n in 0..250 {
+            let d = start.add_days(n.to_i32())
+            let want: Option<u64> = .None
+            for i in 0..cols.len() {
+                if d >= cols[i].from && d <= cols[i].to { want = .Some(i) }
+            }
+            if span.begin is .Some(b) && d < b { want = .None }
+            if span.end is .Some(e) && d >= e { want = .None }
+            assert column_at(cols, span, d) == want
+        }
+    }
+}
+
+priv const SALE_ORDERS: [str; 4] = ["oldest", "newest", "cheapest", "dearest"]
+
+/// Lots of ACME, bought on some days at some prices, and some of which nobody knows the cost.
+priv fn random_lots(mut r: std.rand.Rng, mut k: Comms) -> Vec<Held> {
+    let acme = k.of("ACME")
+    let usd = k.of("$")
+    let held: Vec<Held> = []
+    for _ in 0..1 + r.below(8) {
+        let lot = Lot {
+            price: .Some(Amount { n: Num.Dec(1 + r.below(6).to_i64(), 0), c: usd }),
+            date: if r.below(5) == 0 { .None } else { .Some(day_of(2024, 1, 1 + r.below(9).to_u32())) }
+        }
+        count_held(mut held, k.with_lot(acme, lot), Num.Dec(1 + r.below(20).to_i64(), 0))
+        if r.below(4) == 0 { count_held(mut held, k.of("OTHER"), Num.Dec(5, 0)) }
+    }
+    held
+}
+
+/// Those that can be sold are all there that were bought by then, in order, and equal ones as they came.
+test "lots go in the order that was asked for" {
+    let r = std.rand.seeded(5)
+    for _ in 0..500 {
+        let k = Comms.new()
+        let held = random_lots(mut r, mut k)
+        let acme = k.of("ACME")
+        let day = day_of(2024, 1, 1 + r.below(9).to_u32())
+        let how = SALE_ORDERS[r.below(4)]
+        let from = lots_for_sale(k, held, acme, day, how)?
+        let want: u64 = 0
+        for h in held {
+            if k.base(h.c) == acme && !(lot_date(k, h.c) is .Some(d) && d > day) { want += 1 }
+        }
+        assert from.len() == want
+        for i in 1..from.len() {
+            let a = from[i - 1]
+            let b = from[i]
+            let order = match how {
+                "oldest" => cmp_lot_dates(k, a.c, b.c),
+                "newest" => cmp_lot_dates(k, b.c, a.c),
+                "cheapest" => lot_price(k, a.c).n.cmp(lot_price(k, b.c).n),
+                _ => lot_price(k, b.c).n.cmp(lot_price(k, a.c).n),
+            }
+            assert !(order is .Greater)
+            if order is .Equal {
+                let was = held.find_index({ h => h.c == a.c }) ?? 0
+                assert was < (held.find_index({ h => h.c == b.c }) ?? 0)
+            }
+        }
+    }
+}
+
+priv fn sale_of(n: i64, c: Comm, rate: i64, total: bool, usd: Comm) -> Post {
+    let extra = Extra { rate: .Some(Rate { n: Num.Dec(rate, 2), c: usd, total }) }
+    Post {
+        amount: Num.Dec(-n, 0), comm: c, acct: 0, line: 1, flags: 0, state: .None, note: NO_TEXT,
+        extra: .Some(Box.new(move extra))
+    }
+}
+
+priv fn sale_day(d: u32) -> Xact {
+    Xact {
+        date: day_of(2024, 1, d), aux: .None, state: .None, inline_note: false, code: NO_TEXT, payee: NO_TEXT,
+        note: NO_TEXT, file: 0, line: 1, last_line: 1, text: NO_TEXT, first: 0, end: 0, applied: 0
+    }
+}
+
+/// The lines sell as much as was asked for, for as much, and leave the rest of each lot.
+test "a sale is spelled out in full" {
+    let r = std.rand.seeded(7)
+    for _ in 0..500 {
+        let j = money_journal()
+        let _ = j.add_account("Assets:Broker")?
+        let held = random_lots(mut r, mut j.comms)
+        let acme = j.comms.of("ACME")
+        let usd = j.comms.of("$")
+        j.comms.first_look(acme, true, true)
+        let have: i64 = 0
+        for h in held {
+            if j.comms.base(h.c) == acme && h.n is .Dec(n, _) { have += n }
+        }
+        let n = 1 + r.below(have.to_u64() + 3).to_i64()
+        let total = r.below(2) == 0
+        let price = 1 + r.below(9999).to_i64()
+        let p = sale_of(n, acme, price, total, usd)
+        let was = held.clone()
+        let how = SALE_ORDERS[r.below(4)]
+        let done = try spelled_out(j, sale_day(9), p, "    Broker  -$n ACME @ x  ; why", mut held, how)
+        if n > have {
+            assert done is .Err(_)
+            continue
+        }
+        let .Ok(text) = done else { fail failed("test", "refused") }
+        assert text.lines()[0].ends_with("  ; why") && std.text.count(text, "; why") == 1
+        let sold = zero()
+        let got = zero()
+        for l in text.lines() {
+            assert l.starts_with("    Broker  -")
+            let of = j.comms.read(l[12..], .Nothing)?
+            sold = sold.add(of.n)
+            let at = l.find(" @") ?? 0
+            let rate = j.comms.read(l[at + (if total { 3 } else { 2 })..], .Nothing)?
+            got = got.add(if total { rate.n } else { rate.n.mul(of.n.abs()) })
+        }
+        assert sold == Num.Dec(-n, 0)
+        assert got.cmp(if total { Num.Dec(price, 2) } else { Num.Dec(price, 2).mul(Num.Dec(n, 0)) }) is .Equal
+        // Only what was sold is gone, and no lot is overdrawn.
+        let left = zero()
+        for i in 0..was.len() {
+            assert held[i].n.sign() >= 0 && !(held[i].n.cmp(was[i].n) is .Greater)
+            left = left.add(was[i].n.sub(held[i].n))
+        }
+        assert left.cmp(Num.Dec(n, 0)) is .Equal
+    }
+}
+
+test "sales that do not say which shares" {
+    let k = Comms.new()
+    let acme = k.of("ACME")
+    let usd = k.of("$")
+    let p = sale_of(3, acme, 100, false, usd)
+    assert sells(p) && sells_any(p)
+    p.flags = VIRTUAL
+    assert !sells(p)
+    p.flags = 0
+    p.amount = p.amount.neg()
+    assert !sells(p) && !sells_any(p)
+    p.amount = p.amount.neg()
+    let lot = Lot { date: .Some(day_of(2024, 1, 1)) }
+    let extra = Extra { rate: .Some(Rate { n: Num.Dec(1, 0), c: usd, total: false }), lot: .Some(lot.clone()) }
+    p.extra = .Some(Box.new(extra.clone()))
+    assert sells_any(p)
+    lot.price = .Some(Amount { n: Num.Dec(1, 0), c: usd })
+    extra.lot = .Some(lot)
+    p.extra = .Some(Box.new(extra))
+    assert sells(p) && !sells_any(p)
+}

@@ -183,9 +183,9 @@ pub fn is_cash(j: Journal, a: u32) -> bool {
     let said = j.nearest(a) { a =>
         let found: Option<bool> = .None
         for n in a.notes {
-            let s = j.s(n).trim_view()
+            let s: view str = j.s(j.trimmed(n))
             if found is .None && s.starts_with("type:") {
-                found = .Some(std.text.eq_ignore_ascii_case(s[5..].trim_view(), "cash"))
+                found = .Some(std.text.eq_ignore_ascii_case(trim_white(s[5..]), "cash"))
             }
         }
         found
