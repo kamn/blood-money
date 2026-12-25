@@ -216,3 +216,65 @@ test "each posting of the journal stands for one row at most" {
         }
     }
 }
+
+/// Bytes that are no text as often as not. The tame ones have no sign that a payee cannot keep.
+priv fn random_bytes(mut r: std.rand.Rng, tame: bool) -> Vec<u8> {
+    let out: Vec<u8> = b"x"
+    for _ in 0..r.below(8) {
+        let odd = r.below(2) == 0
+        out.push(if odd { 128 + r.below(128).to_u8() } else if tame { 'a' + r.below(26).to_u8() } else { r.below(128).to_u8() })
+        // Half of a letter, and the other half behind a quote.
+        if !tame && r.below(6) == 0 { out.push_bytes(b"\xC3\"\xA9") }
+    }
+    out.push('x')
+    out
+}
+
+priv fn put_quoted(mut out: std.bytes.Bytes, b: [u8]) {
+    out.push_byte('"')
+    for c in b {
+        if c == '"' { out.push_byte('"') }
+        out.push_byte(c)
+    }
+    out.push_byte('"')
+}
+
+test "random bytes of a bank reach the journal and are known again" {
+    let r = std.rand.seeded(25)
+    for round in 0..300 {
+        let tame = round % 2 == 0
+        let file = std.bytes.Bytes.new()
+        file.push_str("Date,Payee,Code,Note,Amount\n")
+        let given: Vec<Vec<u8>> = []
+        for i in 0..1 + r.below(4) {
+            file.push_str("2024-01-0${i + 1}")
+            for _ in 0..3 {
+                let b = random_bytes(mut r, tame)
+                file.push_byte(',')
+                put_quoted(mut file, b)
+                // Letters after the quote belong to it as well.
+                if !tame && r.below(4) == 0 { file.push_bytes(b"\xC3\"\"\xA9") }
+                given.push(b)
+            }
+            file.push_str(",$i.50\n")
+        }
+        let whole = text_of(std.bytes.Bytes.into_vec(move file))
+        let rules = BankRules { account: "Bank" }
+        let j = review_journal()
+        let rows = read_bank_rows("f", whole, rules, mut j.comms)?
+        let side = BankSide { imported: Map.new(), by_hand: [], used: [] }
+        let sorted = sort_rows(Options {}, rules, mut j, mut side, .None, rows.clone(), .None)?
+        let saved = raw_bytes(sorted.text)
+        if tame {
+            for b in given { assert std.bytes.find(saved, 0, saved.len(), b) < saved.len() }
+        }
+        let again = provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Stdio.Null } {
+            read_files(["/j"], .Some(saved.clone()), test_day(), Checks {})?
+        }
+        assert again.xacts.len() == rows.len()
+        for i in 0..rows.len() { assert again.s(again.xacts[i].payee) == rows[i].payee }
+        let there = bank_side(again, again.names.get_str("Bank")?)
+        for row in rows { assert take_row(mut there, row) }
+        assert raw_bytes(text_of(saved.clone())) == saved
+    }
+}

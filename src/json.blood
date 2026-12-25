@@ -84,7 +84,7 @@ pub fn note_and_tags(j: Journal, x: Xact, p: Post) -> NoteAndTags fails { Fail }
         j.tags_in(line, mut found)
         for t in found {
             let name = j.s(t.name).to_owned()
-            let key = std.text.lower(name)
+            let key = small_letters(name)
             let json = "${quoted(name)}:${quoted_or_null(j.tag_text(t, x, .Some(p))?)}"
             if tags.find_index({ o => o.key == key }) is .Some(i) {
                 tags[i].json = json

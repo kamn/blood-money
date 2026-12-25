@@ -154,7 +154,8 @@ priv fn csv_records(s: str, sep: str) -> Vec<CsvRecord> fails { Fail } {
     all
 }
 
-priv fn csv_field(b: std.bytes.Bytes) -> str { trim_white(b.to_str() ?? "").to_owned() }
+/// Two odd bytes that a quote kept apart can make a letter, as they will in the journal.
+priv fn csv_field(b: std.bytes.Bytes) -> str { trim_white(text_of(raw_bytes(b))).to_owned() }
 
 @derive(Copy, Eq)
 priv enum BankColumn {
@@ -745,7 +746,7 @@ pub fn import_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host
     if !sorted.new.is_empty() {
         if o.has("dry-run") && !as_json { out.push_str(sorted.text) }
         // The same text is read back from the start, with all checks.
-        saved = target.save(o, sorted.text, sorted.new.len(), false, { k, added =>
+        saved = target.save(o, raw_bytes(sorted.text), sorted.new.len(), false, { k, added =>
             if !is_as_written(j, sorted.new, k, added) {
                 fail failed("other", "The entries would not be read back as they were written")
             }

@@ -437,7 +437,7 @@ pub fn Options.now(o: Options) -> Now fails { Fail } {
     let now = Now { today: o.real_today, week_start: 0 }
     if o.get("now") is .Some(d) { now.today = parse_day(d, now)? }
     if o.get("start-of-week") is .Some(d) {
-        let day = name_index(DAYS, std.text.lower(d)) ?? (std.text.parse_u64(d) ?? 7)
+        let day = name_index(DAYS, small_letters(d)) ?? (std.text.parse_u64(d) ?? 7)
         if day > 6 { fail failed("bad-date", "\"${clip(d, 60)}\" is no day of the week") }
         now.week_start = day.to_u32()
     }
