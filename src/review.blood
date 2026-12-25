@@ -154,9 +154,7 @@ priv fn has_accounts_of(j: Journal, x: Xact, o: Xact) -> bool {
 
 priv fn is_imported(j: Journal, x: Xact) -> bool {
     for p in j.posts[x.first..x.end] {
-        for t in j.note_tags(p.note) {
-            if j.s(t.name) == IMPORT_TAG { return true }
-        }
+        if import_note(j, p) is .Some(_) { return true }
     }
     false
 }

@@ -543,7 +543,7 @@ priv fn probable_account(g: Guesses, payee: str) -> Option<u32> {
 }
 
 /// What the bank said of a posting.
-priv fn import_note(j: Journal, p: Post) -> Option<Txt> {
+pub fn import_note(j: Journal, p: Post) -> Option<Txt> {
     for t in j.note_tags(p.note) {
         if std.text.eq_ignore_ascii_case(j.s(t.name), IMPORT_TAG) { return .Some(t.value ?? NO_TEXT) }
     }

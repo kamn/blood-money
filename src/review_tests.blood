@@ -254,6 +254,7 @@ test "what is a repeat, and what is none" {
     // The bank knows its own rows apart.
     let row = "2024/03/10 One\n    Food  5\n    Cash  -5  ; Import: a\n\n"
     assert odd_in("$row${row.replace("One", "Two")}")? == ""
+    assert odd_in("$row${row.replace("One", "Two").replace("Import", "import")}")? == ""
     assert odd_in("$row${o.replace("One", "Two")}")? == "possible-repeat 5"
     assert odd_in("$o${row.replace("One", "Two")}")? == "possible-repeat 5"
     // Numbers of any size.
