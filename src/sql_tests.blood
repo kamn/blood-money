@@ -291,3 +291,20 @@ test "what a query cannot do is said" {
     ]
     for (q, why) in cases { assert sql_said(j, "select $q").contains(why) }
 }
+
+test "signs bind as in school, from the left" {
+    let j = sql_journal()?
+    let r = std.rand.seeded(11)
+    for _ in 0..200 {
+        let (a, b, c, d) = (r.range_i64(-9, 9), r.range_i64(-9, 9), r.range_i64(-9, 9), r.range_i64(-9, 9))
+        assert sql_value(j, "($a) - ($b) * ($c) - ($d)") == "${a - b * c - d}"
+        assert sql_value(j, "($a) * ($b) + ($c) - ($d)") == "${a * b + c - d}"
+        assert sql_value(j, "($a) - ($b) < ($c) * ($d)") == sql_value(j, "${a - b} < ${c * d}")
+    }
+}
+
+test "a number is not compared with money of two kinds" {
+    let said = sql_said(sql_journal()?, "select sum(amount) > 3 from postings where quantity > 0")
+    assert said.starts_with("Comparing amounts does not work over different commodities, here ")
+    assert said.contains("\"$$\"") && said.contains("\"EUR\"")
+}
