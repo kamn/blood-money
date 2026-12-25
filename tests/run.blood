@@ -37,7 +37,14 @@ pub fn Case.input(c: Case) -> Option<Vec<u8>> {
 
 /// Write the files of a case into a folder.
 pub fn Case.write(c: Case, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    for f in c.files { std.sys.Fs.write("$dir/${f.name}", f.text.clone())? }
+    for f in c.files { put(std.path.join(dir, f.name), f.text)? }
+}
+
+/// Without waiting for the disk, as std.sys.Fs.write does.
+pub fn put(path: str, text: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, text)?
 }
 
 /// Nothing of the machine that it runs on may show, such as its time zone or settings.
@@ -199,7 +206,7 @@ pub fn Place.make(program: str, dir: str, before: str) -> Place needs { std.sys.
 }
 
 pub fn Place.put(p: Place, name: str, text: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.write("${p.dir}/$name", text.to_vec())?
+    put("${p.dir}/$name", text)?
 }
 
 pub fn Place.get(p: Place, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {

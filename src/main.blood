@@ -10,15 +10,20 @@ pub fn main() -> u8 {
         let words: Vec<str> = []
         for a in move std.os.args_bytes() { words.push(text_of(std.bytes.Bytes.into_vec(move a))) }
         let out = std.bytes.Bytes.new()
-        let done = try run(words, mut out)
-        let read = try flush(mut out)
-        if read is .Err(_) { return 0 }
-        match done {
-            .Ok(status) => status,
-            .Err(f) => {
-                for p in f.problems { show_error(mut out, p) }
-                std.num.min(f.problems.len(), 99).to_u8()
-            }
+        answer(words, mut out)
+    }
+}
+
+/// Do what these words ask, and give the exit status.
+pub fn answer(words: Vec<str>, mut out: std.bytes.Bytes) -> u8 needs { std.sys.Host, std.os.Libc } {
+    let done = try run(words, mut out)
+    let read = try flush(mut out)
+    if read is .Err(_) { return 0 }
+    match done {
+        .Ok(status) => status,
+        .Err(f) => {
+            for p in f.problems { show_error(mut out, p) }
+            std.num.min(f.problems.len(), 99).to_u8()
         }
     }
 }
