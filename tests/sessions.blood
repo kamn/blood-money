@@ -1,0 +1,295 @@
+// What an agent does to a journal, one thing after another: random commands that change files, most of which fit
+// what is in the folder at that time.
+namespace trial
+
+/// The books that a session is about, as somebody who keeps them would know them.
+struct Books {
+    bank: str
+    /// "$$" goes before an amount and "EUR" after it, with a comma before the decimals if `comma`.
+    money: str
+    comma: bool
+    accounts: Vec<str>
+    shares: bool
+    /// What the bank has: day, payee and cents.
+    rows: Vec<BankRow>
+}
+
+@derive(Copy)
+struct BankRow { day: u64, payee: u64, cents: i64 }
+
+/// One command, and the files that are written for it.
+pub struct Step {
+    files: Vec<File>
+    args: Vec<str>
+    input: str
+}
+
+const SHOPS: [str; 12] = [
+    "Shop", "Corner Shop 17", "Boss Ltd", "Café Zoë", "東京", "O'Neil", "50% off", "A \"quoted\" one", "Landlord", "Rent; May | flat",
+    "(odd) one", "Card [2024] payment",
+]
+const DAYS_BEFORE: [u64; 6] = [0, 31, 60, 91, 121, 152]
+/// Days of 2024 up to the one that is today for the programs, 2024/06/15.
+const TODAY: u64 = 166
+
+/// "2024/02/01" for 31.
+fn day_text(day: u64, form: str) -> str {
+    let m: u64 = 5
+    while day < DAYS_BEFORE[m] { m -= 1 }
+    let d = two(day - DAYS_BEFORE[m] + 1)
+    match form {
+        "%d.%m.%Y" => "$d.${two(m + 1)}.2024"
+        "%m/%d/%Y" => "${two(m + 1)}/$d/2024"
+        "%Y-%m-%d" => "2024-${two(m + 1)}-$d"
+        _ => "2024/${two(m + 1)}/$d"
+    }
+}
+
+fn day_number(s: view str) -> Option<u64> {
+    if s.len() < 10 || !s.starts_with("2024") { return .None }
+    let m = std.num.parse_u64(s[5..7]) catch { _ => return .None }
+    let d = std.num.parse_u64(s[8..10]) catch { _ => return .None }
+    if m < 1 || m > 6 || d < 1 || d > 31 { .None } else { .Some(DAYS_BEFORE[m - 1] + d - 1) }
+}
+
+/// 1234.50 in cents, or 1234,50
+fn plain_cents(cents: i64, point: str) -> str {
+    let n = (if cents < 0 { 0 - cents } else { cents }).to_u64()
+    "${if cents < 0 { "-" } else { "" }}${n / 100}$point${two(n % 100)}"
+}
+
+fn Books.amount(b: Books, cents: i64) -> str {
+    let n = plain_cents(cents, if b.comma { "," } else { "." })
+    if b.money == "$$" { "$$$n" } else { "$n ${b.money}" }
+}
+
+fn some_cents(mut r: std.rand.Rng) -> i64 {
+    let n = (1 + r.below(match r.below(4) { 0 => 1000u64, 1 => 1_000_000, _ => 20_000 })).to_i64()
+    // Some amounts come again and again.
+    match r.below(10) { 0 => 2500, 1 => 100_000, 2 | 3 => n * 100, _ => n }
+}
+
+fn some_day(mut r: std.rand.Rng, after: u64) -> u64 { if after + 1 >= TODAY { after + 1 } else { after + 1 + r.below(TODAY - after - 1) } }
+
+fn Books.other(b: Books, mut r: std.rand.Rng) -> str { b.accounts[r.below(b.accounts.len())].clone() }
+
+/// An entry of the bank account and one or two others, and nothing after the last line.
+fn Books.entry(b: Books, mut r: std.rand.Rng, row: BankRow, form: str) -> str {
+    let s = day_text(row.day, form)
+    s.push(pick(mut r, [" ", " ", " ", " * ", " ! "]))
+    if once(mut r, 6) { s.push("(${r.below(300)}) ") }
+    let name = SHOPS[row.payee].replace(";", ",").replace("(odd) ", "odd ")
+    s.push(name)
+    if once(mut r, 8) { s.push("    ; ${pick(mut r, ["a note", ":trip:", "Receipt: 7"])}") }
+    if once(mut r, 5) { s.push("\n    ; ${pick(mut r, ["Project: garden", "File: a.pdf", "two words", "File: more"])}") }
+    let one = b.other(mut r)
+    let mark = if once(mut r, 12) { pick(mut r, ["* ", "! "]) } else { "" }
+    let gap = pick(mut r, ["  ", "    ", "              ", "\t"])
+    let shown = b.amount(row.cents)
+    match r.below(6) {
+        0 => s.push("\n    $one$gap${b.amount(0 - row.cents)}\n    $mark${b.bank}")
+        1 => {
+            let part = row.cents / 3
+            s.push("\n    $mark${b.bank}$gap$shown\n    $one$gap${b.amount(0 - part)}\n    ${b.other(mut r)}$gap${b.amount(part - row.cents)}")
+        }
+        2 => s.push("\n    $mark${b.bank}$gap$shown  ; seen\n    $one")
+        3 => s.push("\n    $one\n    $mark${b.bank}$gap$shown")
+        _ => s.push("\n    $mark${b.bank}$gap$shown\n    $one")
+    }
+    if once(mut r, 10) { s.push("\n    (Budget)  $shown") }
+    s
+}
+
+fn new_row(mut r: std.rand.Rng, day: u64) -> BankRow {
+    let n = some_cents(mut r)
+    BankRow { day, payee: r.below(SHOPS.len()), cents: if once(mut r, 4) { n } else { 0 - n } }
+}
+
+/// When the bank has it: soon, or as a cheque that took its time.
+fn later(mut r: std.rand.Rng, day: u64) -> u64 {
+    let days: u64 = match r.below(8) { 0 | 1 => r.below(4), 2 => 4 + r.below(4), 3 => 10 + r.below(60), _ => 0 }
+    if day + days < TODAY { day + days } else { day }
+}
+
+pub struct Session {
+    books: Books
+    /// The folder at the start.
+    files: Vec<File>
+    /// "" for a plain file, or else "link", "twin" or a mode.
+    kind: str
+}
+
+pub fn new_session(mut r: std.rand.Rng) -> Session {
+    let accounts: Vec<str> = ["Expenses:Food", "Expenses:Food:Out", "Income:Job", "Assets:Cash", "Expenses:Café Zoë"]
+    let b = Books {
+        bank: pick(mut r, ["Assets:Bank", "Assets:Bank", "Liabilities:Visa Card", "Assets:銀行"]), money: pick(mut r, ["$$", "$$", "EUR"]),
+        comma: false, accounts, shares: once(mut r, 3), rows: []
+    }
+    if b.money == "EUR" { b.comma = once(mut r, 2) }
+    let s: str = ""
+    if once(mut r, 3) {
+        for a in b.accounts { s.push("account $a\n${if once(mut r, 3) { "    payee ${pick(mut r, ["^Shop", "corner", "Boss", "東"])}\n" } else { "" }}") }
+        s.push("account ${b.bank}\n${if once(mut r, 3) { "    note type: cash\n" } else { "" }}account Budget\naccount Expenses:Unknown\naccount Income:Unknown\n")
+        for a in ["Equity:Opening", "Assets:Broker", "Income:Gains"] { s.push("account $a\n") }
+        s.push("\n")
+    }
+    if once(mut r, 12) { s.push("= /Food/\n    (Budget)  -1\n\n") }
+    if once(mut r, 8) { s.push("~ Monthly\n    Expenses:Food  ${b.amount(40_000)}\n    ${b.bank}\n\n") }
+    if once(mut r, 10) { s.push("include more\n\n") }
+    if once(mut r, 2) { s.push("2024/01/01 * Opening\n    ${b.bank}  ${b.amount(some_cents(mut r) * 10)}\n    Equity:Opening\n\n") }
+    if b.shares {
+        for _ in 0..1 + r.below(3) {
+            s.push("${day_text(r.below(60), "")} Broker\n    Assets:Broker  ${2 + r.below(20)} ACME @ ${b.amount(some_cents(mut r))}\n    Assets:Cash\n\n")
+        }
+    }
+    let form = pick(mut r, ["", "", "%Y-%m-%d"])
+    for _ in 0..r.below(9) {
+        let row = new_row(mut r, r.below(150))
+        s.push("${b.entry(mut r, row, form)}\n${if once(mut r, 8) { "" } else { "\n" }}")
+        // The bank has most of it, some days later at times.
+        if !once(mut r, 4) { b.rows.push(BankRow { day: later(mut r, row.day), ..row }) }
+    }
+    if once(mut r, 10) { s.push("; Lock: ${day_text(r.below(80), "")}\n") }
+    if once(mut r, 5) { s = s.trim_end() }
+    let j: Vec<u8> = std.bytes.of_str(if once(mut r, 15) { s.replace("\n", "\r\n") } else { s })
+    if once(mut r, 30) { damage(mut r, mut j) }
+    let files: Vec<File> = []
+    files.push(File { name: "j", text: j })
+    files.push(File { name: "more", text: std.bytes.of_str("2024/01/02 More\n    ${b.bank}  ${b.amount(500)}\n    Assets:Cash\n") })
+    Session { books: b, files, kind: pick(mut r, ["", "", "", "link", "twin", "600", "640", "444", "755"]) }
+}
+
+/// The books are locked up to this day, or are not.
+fn lock_in(j: view str) -> Option<u64> {
+    for l in j.lines() { if l.starts_with("; Lock: ") { return day_number(l[8..]) } }
+    .None
+}
+
+/// The lines on which entries start.
+fn entry_lines(j: view str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let n: u64 = 0
+    for l in j.lines() {
+        n += 1
+        if l.starts_with("2024") { out.push(n) }
+    }
+    out
+}
+
+/// The bank's file, and the rules to read it.
+fn Books.bank_files(b: Books, mut r: std.rand.Rng, mut out: Vec<File>) {
+    let form = pick(mut r, ["%Y-%m-%d", "%Y/%m/%d", "%d.%m.%Y", "%m/%d/%Y"])
+    let sep = pick(mut r, [",", ",", ";", "tab"])
+    let sign = if sep == "tab" { "\t" } else { sep }
+    let point = if b.comma || once(mut r, 6) { "," } else { "." }
+    let split = once(mut r, 4)
+    let heading = once(mut r, 3)
+    let invert = once(mut r, 6)
+    let rules = "account ${b.bank}\n"
+    if !(form == "%Y-%m-%d" || form == "%Y/%m/%d") || once(mut r, 3) { rules.push("date-format $form\n") }
+    if sep != "," { rules.push("separator $sep\n") }
+    if point == "," { rules.push("decimal-comma\n") }
+    if invert && !split { rules.push("invert\n") }
+    if !once(mut r, 5) { rules.push("currency ${b.money}\n") }
+    if !heading { rules.push("columns date, payee, ${if split { "debit, credit" } else { "amount" }}, _, note, code\nskip 1\n") }
+    if once(mut r, 40) { rules.push(pick(mut r, ["nonsense\n", "skip x\n", "columns date\n"])) }
+    let head: Vec<str> = ["Date", "Description", if split { "Debit${sign}Credit" } else { "Amount" }, "Balance", "Note", "Code"]
+    let all = "${std.text.join(head, sign)}\n"
+    let sum: i64 = 0
+    let lines: Vec<str> = []
+    let rows = b.rows.clone()
+    rows.sort_by { x, y => x.day.cmp(y.day) }
+    for row in rows {
+        sum += row.cents
+        let n = if invert && !split { 0 - row.cents } else { row.cents }
+        let shown = if once(mut r, 5) && n < 0 { "(${plain_cents(0 - n, point)})" } else { plain_cents(n, point) }
+        let amounts = if !split { "\"$shown\"" } else if n < 0 { "\"${plain_cents(0 - n, point)}\"$sign" } else { "$sign\"$shown\"" }
+        let name = SHOPS[row.payee].replace("\"", "\"\"")
+        lines.push("${day_text(row.day, form)}$sign\"$name\"$sign$amounts$sign\"${plain_cents(sum, point)}\"$sign${pick(mut r, ["", "", "card: 12", "\"two\nlines\""])}$sign${pick(mut r, ["", "", "77"])}")
+    }
+    // The newest first, as many banks have it.
+    if once(mut r, 2) { lines.reverse() }
+    for l in lines { all.push("$l\n") }
+    if once(mut r, 12) { all = all.replace("\n", "\r\n") }
+    let bank: Vec<u8> = std.bytes.of_str(all)
+    if once(mut r, 25) { damage(mut r, mut bank) }
+    out.push(File { name: "bank.csv", text: bank })
+    out.push(File { name: "bank.rules", text: std.bytes.of_str(rules) })
+}
+
+fn a_step(args: Vec<str>) -> Step { Step { files: [], args: args.clone(), input: "" } }
+
+/// What to do next with a journal that reads like this. A `reconcile` comes without its --balance.
+pub fn Session.next(mut s: Session, mut r: std.rand.Rng, j: view str, has_file: bool) -> Step {
+    let lock = lock_in(j)
+    let after = if once(mut r, 12) { 0 } else { lock ?? 0 }
+    let step = a_step([])
+    match r.below(15) {
+        0 | 1 | 2 | 3 => {
+            step.args = ["add"]
+            if s.books.shares && once(mut r, 3) {
+                step.args = ["add", "--sell", pick(mut r, ["oldest", "newest", "cheapest", "dearest"])]
+                let n = 1 + r.below(4)
+                step.input = "${day_text(some_day(mut r, std.num.max(after, 60)), "")} Broker\n    Assets:Broker  -$n ACME @ ${s.books.amount(some_cents(mut r))}\n    Assets:Cash\n"
+                if once(mut r, 2) { step.input = step.input.replace("    Assets:Cash\n", "    Assets:Cash  ${s.books.amount(some_cents(mut r))}\n    Income:Gains\n") }
+            } else {
+                for _ in 0..1 + r.below(3) {
+                    let row = new_row(mut r, some_day(mut r, after))
+                    if !once(mut r, 3) { s.books.rows.push(BankRow { day: later(mut r, row.day), ..row }) }
+                    step.input.push("${s.books.entry(mut r, row, "")}\n\n")
+                }
+                // The same once more, as after an answer that got lost.
+                let lines = entry_lines(j)
+                if once(mut r, 8) && !lines.is_empty() { step.input = entry_at(j, lines[r.below(lines.len())]) }
+            }
+        }
+        4 | 5 | 6 => {
+            let lines = entry_lines(j)
+            let at: u64 = if lines.is_empty() { 1 } else { lines[r.below(lines.len())] + (if once(mut r, 3) { 1 } else { 0 }) }
+            step.args = ["correct", if once(mut r, 40) { "0" } else if once(mut r, 8) { "j:$at" } else { "$at" }]
+            for _ in 0..r.below(3) {
+                let row = new_row(mut r, some_day(mut r, after))
+                if once(mut r, 2) { s.books.rows.push(row) }
+                step.input.push("${s.books.entry(mut r, row, "")}\n\n")
+            }
+        }
+        7 | 8 | 9 => {
+            for _ in 0..r.below(4) { s.books.rows.push(new_row(mut r, some_day(mut r, after))) }
+            s.books.bank_files(mut r, mut step.files)
+            step.args = ["import", "bank.csv", "--rules", "bank.rules"]
+            if once(mut r, 4) { step.args.push("--auto-match") }
+            if once(mut r, 30) { step.args.push("--invert") }
+        }
+        10 | 11 | 12 | 13 => {
+            step.args = if has_file && !once(mut r, 3) { ["reconcile", "bank.csv", "--rules", "bank.rules"] } else { ["reconcile", "--account", s.books.bank.clone()] }
+            if once(mut r, 3) { for a in ["-e", day_text(60 + r.below(100), "")] { step.args.push(a.clone()) } }
+        }
+        _ => {
+            step.args = ["lock"]
+            if !once(mut r, 5) { step.args.push(day_text(if once(mut r, 6) { r.below(TODAY + 10) } else { std.num.min(TODAY - 1, (lock ?? 0) + r.below(40)) }, "")) }
+        }
+    }
+    if once(mut r, 2) { step.args.push("--json") }
+    if once(mut r, 7) { step.args.push("--dry-run") }
+    if once(mut r, 20) { step.args.push(pick(mut r, ["--strict", "--pedantic", "--permissive"])) }
+    if !step.input.is_empty() && once(mut r, 20) {
+        let b: Vec<u8> = std.bytes.of_str(step.input)
+        damage(mut r, mut b)
+        step.input = std.text.from_utf8_lossy(b)
+    }
+    step
+}
+
+/// The entry that starts on this line, up to an empty one.
+fn entry_at(j: view str, line: u64) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    for l in j.lines() {
+        n += 1
+        if n >= line {
+            if l.is_empty() { return out }
+            out.push("$l\n")
+        }
+    }
+    out
+}

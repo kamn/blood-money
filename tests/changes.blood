@@ -1,0 +1,232 @@
+// changes NEW REFERENCE [SESSIONS] [SEED]: let two programs change equal copies of a folder, in the same 3 to 8 steps, and
+// show where their answers or the files differ. Build it with `blood build changes.main -o changes`.
+namespace changes
+
+const LANES: [u64; 3] = [0, 1, 2]
+const NAMES: [str; 5] = ["add", "correct", "import", "reconcile", "lock"]
+const SHOWN: u64 = 6
+
+struct Task {
+    new: str
+    old: str
+    dir: str
+    seed: u64
+    sessions: u64
+}
+
+/// Of one command: how often it was asked, worked, and changed a file.
+@derive(Copy)
+struct Tally { asked: u64 = 0, worked: u64 = 0, changed: u64 = 0, differ: u64 = 0 }
+
+struct Found {
+    session: u64
+    kind: str
+    /// The folder before the step, and the step.
+    case: trial.Case
+}
+
+struct Part {
+    tallies: Vec<Tally>
+    found: Vec<Found>
+    broken: str = ""
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() < 2 {
+            std.sys.Stdio.eprintln("changes NEW REFERENCE [SESSIONS] [SEED]")
+            return 2
+        }
+        let place = std.r#test.TempDir.with_prefix("changes")?
+        defer std.r#test.TempDir.close_quiet(move place)
+        let task = Task {
+            new: std.path.resolve(args[0])?, old: std.path.resolve(args[1])?, dir: std.path.resolve(place.path())?,
+            sessions: number(args, 2, 200), seed: number(args, 3, 1)
+        }
+        let parts = std.tasks.par_map(LANES) { lane => some_sessions(task, lane) }
+        report(task, parts)?
+    }
+}
+
+fn number(args: [str], i: u64, or: u64) -> u64 { if i < args.len() { std.num.parse_u64(args[i]) ?? or } else { or } }
+
+fn some_sessions(task: Task, lane: u64) -> Part needs { std.sys.Process, std.sys.Fs } {
+    let part = Part { tallies: Vec.filled(NAMES.len(), Tally {}), found: [] }
+    let run = lane
+    while run < task.sessions {
+        one_session(task, run, mut part) catch {
+            std.sys.IoError { path, .. } => {
+                part.broken = "Cannot run or write $path in session $run"
+                return part
+            }
+        }
+        run += LANES.len()
+    }
+    part
+}
+
+/// A folder with these files, where `j` is what `kind` says.
+fn fill(dir: str, files: Vec<trial.File>, kind: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove_tree(dir)?
+    std.sys.Fs.make_dir_all(dir)?
+    for f in files {
+        if f.name == "in" { continue }
+        std.sys.Fs.write_atomic("$dir/${if kind == "link" && f.name == "j" { "real" } else { f.name.clone() }}", f.text)?
+    }
+    match kind {
+        "" => {}
+        "link" => std.sys.Fs.symlink("real", "$dir/j")?
+        "twin" => std.sys.Fs.link_os(std.path.OsPath.from_str("$dir/j"), std.path.OsPath.from_str("$dir/twin"))?
+        _ => { let _ = trial.ask("/bin/chmod", dir, [kind.clone(), "j"], .None)? }
+    }
+}
+
+/// All that is in a folder: names, modes, how many names each file has, and what is in it.
+fn folder(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: str = ""
+    for e in std.sys.Fs.list(dir)? {
+        let s = std.sys.Fs.stat("$dir/${e.name}")?
+        out.push("--- ${e.name} (mode ${s.mode & 0o7777}, ${s.nlink} names, ${s.kind})\n")
+        out.push(visible(std.sys.Fs.read("$dir/${e.name}")?))
+    }
+    out
+}
+
+/// What a program says, with a dot for the folder.
+fn answer(program: str, dir: str, args: [str], input: Vec<u8>) -> trial.Answer needs { std.sys.Process } fails { std.sys.IoError } {
+    let all: Vec<str> = ["--args-only", "--now", "2024/06/15", "-f", "j"]
+    for a in args { all.push(a.clone()) }
+    let a = trial.ask(program, dir, all, .Some(input.clone()))?
+    trial.Answer { status: a.status.clone(), out: without(a.out, dir), err: without(a.err, dir) }
+}
+
+fn without(s: Vec<u8>, dir: str) -> Vec<u8> { std.bytes.of_str(visible(s).replace(dir, ".")) }
+
+fn one_session(task: Task, run: u64, mut part: Part) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let r = std.rand.seeded(task.seed * 1_000_003 + run)
+    let s = trial.new_session(mut r)
+    let new = "${task.dir}/$run/new"
+    let old = "${task.dir}/$run/old"
+    fill(new, s.files, s.kind)?
+    fill(old, s.files, s.kind)?
+    let has_file = false
+    for _ in 0..3 + r.below(6) {
+        let j = std.sys.Fs.read("$old/j")?
+        let step = s.next(mut r, std.text.from_utf8_lossy(j), has_file)
+        for f in step.files {
+            has_file = true
+            for d in [new.clone(), old.clone()] { std.sys.Fs.write_atomic("$d/${f.name}", f.text)? }
+        }
+        if step.args[0] == "reconcile" {
+            step.args.push("--balance")
+            step.args.push(if trial.once(mut r, 6) { "12.34" } else { held(task.old, old, step.args)? })
+        }
+        let case = trial.Case { files: [], args: step.args.clone() }
+        for e in std.sys.Fs.list(old)? { if e.name != "twin" && e.name != "real" { case.put(e.name, std.sys.Fs.read("$old/${e.name}")?) } }
+        case.put("in", std.bytes.of_str(step.input))
+        let before = folder(old)?
+        let input: Vec<u8> = std.bytes.of_str(step.input)
+        let said = answer(task.old, old, step.args, input)?
+        let same = answer(task.new, new, step.args, input)? == said
+        let is = folder(old)?
+        same = same && folder(new)? == is
+        let i = for k in 0..NAMES.len() { if NAMES[k] == step.args[0] { break k } } else { 0 }
+        part.tallies[i].asked += 1
+        if said.status == "0" { part.tallies[i].worked += 1 }
+        if is != before { part.tallies[i].changed += 1 }
+        if !same {
+            part.tallies[i].differ += 1
+            part.found.push(Found { session: run, kind: s.kind.clone(), case })
+            break
+        }
+    }
+    std.sys.Fs.remove_tree("${task.dir}/$run")?
+}
+
+/// What the entries in question make together, which is what the bank should have.
+fn held(program: str, dir: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let all = args.clone()
+    for a in ["--dry-run", "--json", "--balance", "987654321.01"] { all.push(a.clone()) }
+    let said = std.text.from_utf8_lossy(answer(program, dir, all, [])?.out)
+    let start = "\"journal_balance\":{\"commodity\":\""
+    let at = said.find(start) catch { _ => return "0" }
+    let key = "\"quantity\":\""
+    let from = (said.find_from(key, at) catch { _ => return "0" }) + key.len()
+    said[from..said.find_from("\"", from) ?? from].clone()
+}
+
+fn differs(task: Task, dir: str, kind: str, c: trial.Case) -> bool needs { std.sys.Process, std.sys.Fs } {
+    try { !both(task, dir, kind, c)?.same } catch { std.sys.IoError { .. } => false }
+}
+
+struct Both { same: bool, new: str, old: str }
+
+fn both(task: Task, dir: str, kind: str, c: trial.Case) -> Both needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let said: Vec<str> = []
+    for (program, name) in [(task.new.clone(), "new"), (task.old.clone(), "old")] {
+        let at = "$dir/$name"
+        fill(at, c.files, kind)?
+        let a = answer(program, at, c.args, c.input() ?? [])?
+        said.push("(${a.status})\n${std.text.from_utf8_lossy(a.out)}${std.text.from_utf8_lossy(a.err)}${folder(at)?}")
+    }
+    Both { same: said[0] == said[1], new: said[0].clone(), old: said[1].clone() }
+}
+
+fn report(task: Task, parts: [Part]) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let show: Vec<Found> = []
+    let bad: u64 = 0
+    for i in 0..NAMES.len() {
+        let t = Tally {}
+        let first = true
+        for p in parts {
+            let q = p.tallies[i]
+            t = Tally { asked: t.asked + q.asked, worked: t.worked + q.worked, changed: t.changed + q.changed, differ: t.differ + q.differ }
+            for f in p.found {
+                if f.case.args[0] == NAMES[i] && (first || show.len() < SHOWN) {
+                    show.push(f.clone())
+                    first = false
+                }
+            }
+        }
+        bad += t.differ
+        out.push_str("${NAMES[i]}: ${t.asked} runs, ${t.worked} worked, ${t.changed} changed a file, ${t.differ} differ\n")
+    }
+    for p in parts { if !p.broken.is_empty() { std.sys.Stdio.eprintln(p.broken) } }
+    let small: Vec<trial.Case> = []
+    while small.len() < show.len() {
+        let some = show[small.len()..std.num.min(show.len(), small.len() + LANES.len())]
+        small.append_move(std.tasks.par_map(some) { f =>
+            trial.shrink(f.case.clone(), 250) { c => differs(task, "${task.dir}/small${f.session}", f.kind, c) }
+        })
+    }
+    for i in 0..small.len() {
+        let c = small[i]
+        let f = show[i]
+        let b = both(task, "${task.dir}/small${f.session}", f.kind, c)?
+        out.push_str("\n=== session ${f.session}, j is \"${f.kind}\"\n$$ blood-money -f j ${trial.quoted(c.args)}\n")
+        if b.same { out.push_str("The same when it is done again.\n") }
+        for x in c.files { if !x.text.is_empty() { out.push_str("--- ${x.name}\n${visible(x.text)}") } }
+        out.push_str("=== reference ${b.old}=== new ${b.new}")
+    }
+    out.push_str("\n${task.sessions} sessions, seed ${task.seed}: $bad differ\n")
+    std.sys.Stdio.write_out(out)?
+    if bad > 0 { 1 } else { 0 }
+}
+
+/// Bytes that are no text, and signs that cannot be seen, as \xNN.
+fn visible(s: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    let text = std.bytes.is_valid_utf8(s)
+    let digits = "0123456789abcdef"
+    for c in s {
+        if c < 32 && c != '\n' || c == 127 || c > 127 && !text {
+            out.push_str("\\x")
+            out.push_byte(digits.byte((c >> 4).to_u64()))
+            out.push_byte(digits.byte((c & 15).to_u64()))
+        } else { out.push_byte(c) }
+    }
+    if s.len() > 0 && s[s.len() - 1] != '\n' { out.push_str("\\\n") }
+    out.to_str() ?? ""
+}
