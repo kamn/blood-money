@@ -223,8 +223,6 @@ priv fn random_bytes(mut r: std.rand.Rng, tame: bool) -> Vec<u8> {
     for _ in 0..r.below(8) {
         let odd = r.below(2) == 0
         out.push(if odd { 128 + r.below(128).to_u8() } else if tame { 'a' + r.below(26).to_u8() } else { r.below(128).to_u8() })
-        // Half of a letter, and the other half behind a quote.
-        if !tame && r.below(6) == 0 { out.push_bytes(b"\xC3\"\xA9") }
     }
     out.push('x')
     out
@@ -251,9 +249,11 @@ test "random bytes of a bank reach the journal and are known again" {
             for _ in 0..3 {
                 let b = random_bytes(mut r, tame)
                 file.push_byte(',')
+                // Half of a letter, and the other half behind the quote.
+                let split = !tame && r.below(4) == 0
+                if split { b.push(0xC3) }
                 put_quoted(mut file, b)
-                // Letters after the quote belong to it as well.
-                if !tame && r.below(4) == 0 { file.push_bytes(b"\xC3\"\"\xA9") }
+                if split { file.push_byte(0xA9) }
                 given.push(b)
             }
             file.push_str(",$i.50\n")
