@@ -1,0 +1,75 @@
+# A tag such as v0.1.0 tests the program on each system, and makes the downloads for docs/install.sh.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-apple-darwin, os: macos-15 }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04 }
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: test "v$(sed -n 's/^.*const VERSION.* = "\(.*\)"/\1/p' src/main.blood)" = "$GITHUB_REF_NAME"
+      - uses: ./.github/actions/blood
+      - run: blood check
+      - run: blood test
+      - name: Build
+        run: |
+          case "$TARGET" in
+            # Without this, the assembler refuses the parts of an Intel Mac program.
+            x86_64-apple-*) set -- --lto=full ;;
+            # Clang does not look for the files of gcc by itself for musl on ARM.
+            *-linux-musl)
+              mkdir "$RUNNER_TEMP/cc"
+              printf '#!/bin/sh\nexec /usr/bin/clang --gcc-install-dir=%s "$@"\n' "$(dirname "$(gcc -print-libgcc-file-name)")" > "$RUNNER_TEMP/cc/clang"
+              chmod +x "$RUNNER_TEMP/cc/clang"
+              export BLOOD_CC="$RUNNER_TEMP/cc/clang" ;;
+          esac
+          # Or it would not start on an older processor.
+          case "$TARGET" in x86_64-*) export BLOOD_CPU=generic ;; esac
+          blood build money.main --target "$TARGET" "$@" -o blood-money
+      - name: Try the program
+        run: |
+          if [ "$TARGET" = x86_64-apple-darwin ]; then
+            softwareupdate --install-rosetta --agree-to-license
+            arch -x86_64 bash tests/install.sh blood-money
+          else
+            bash tests/install.sh blood-money
+          fi
+          blood build whole.main -o "$RUNNER_TEMP/whole"
+          "$RUNNER_TEMP/whole" ./blood-money
+      - name: Pack
+        run: |
+          # The licences of what is in it besides our own code.
+          for f in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
+            curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/$BLOOD_TAG/$f"; echo
+          done > LIBRARIES
+          file=blood-money-$TARGET.tar.gz
+          tar -czf "$file" blood-money LICENSE LIBRARIES
+          shasum -a 256 "$file" > "$file.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: blood-money-*.tar.gz*
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" blood-money-* --repo "$GITHUB_REPOSITORY" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

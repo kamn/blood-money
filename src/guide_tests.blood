@@ -5,3 +5,7 @@ test "the guide in the program is the document" {
         assert GUIDE == "\n${std.sys.Fs.read_text("docs/agent-guide.md")?}"
     }
 }
+
+test "the page of the guide says the same" {
+    provide { std.sys.Host } { assert std.sys.Fs.read_text("docs/guide.html")? == page.made()? }
+}

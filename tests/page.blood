@@ -1,0 +1,107 @@
+// Makes docs/guide.html from docs/agent-guide.md: blood run page.main
+namespace page
+
+const FILE: str = "docs/guide.html"
+
+pub fn main() fails { std.sys.IoError, std.NotFound, std.Malformed } {
+    provide { std.sys.Host } { std.sys.write_text(FILE, made()?)? }
+}
+
+/// The page as it is, with the text of the guide put in anew.
+pub fn made() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.NotFound, std.Malformed } {
+    let old = std.sys.Fs.read_text(FILE)?
+    let guide = std.sys.Fs.read_text("docs/agent-guide.md")?
+    let parts = "\n$guide".split("\n## ")
+    let out: str = old[0..old.find("<div class=\"intro\">")?].clone()
+    out.push("<div class=\"intro\">${blocks(parts[0].split_once("\n\n")?.after)}<p class=\"dim\">agents get the same text from <code>blood-money guide</code>.</p></div>\n<p class=\"toc\">")
+    for i in 1..parts.len() {
+        let name = parts[i].lines()[0].lower()
+        out.push("${if i > 1 { " " } else { "" }}<a href=\"#${name.replace(" ", "-")}\">$name</a>")
+    }
+    out.push("</p>\n")
+    for i in 1..parts.len() {
+        let p = parts[i].split_once("\n")?
+        out.push("<section id=\"${p.before.lower().replace(" ", "-")}\" class=\"band\"><div class=\"rail\"><h2>${p.before}</h2></div><div class=\"body\">${blocks(p.after)}</div></section>\n")
+    }
+    out.push(old[old.find("</main>")?..])
+    out
+}
+
+fn escaped(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+fn code(s: str) -> str { escaped(s).replace("\"", "&quot;").replace("'", "&#x27;") }
+
+fn inline(s: str) -> str {
+    let out: str = ""
+    let parts = s.split("`")
+    for i in 0..parts.len() {
+        if i % 2 == 1 {
+            out.push("<code>${code(parts[i])}</code>")
+            continue
+        }
+        let bold = escaped(parts[i]).split("**")
+        for j in 0..bold.len() { out.push(if j % 2 == 1 { "<b>${bold[j]}</b>" } else { bold[j].clone() }) }
+    }
+    out
+}
+
+/// Where the text of a list item begins.
+fn item(line: str) -> Option<u64> {
+    if line.starts_with("- ") { return .Some(2) }
+    let n: u64 = 0
+    while n < line.len() && line.byte(n) >= '0' && line.byte(n) <= '9' { n += 1 }
+    if n > 0 && line[n..].starts_with(". ") { .Some(n + 2) } else { .None }
+}
+
+fn row(line: str, tag: str) -> str {
+    let out: str = "<tr>"
+    for c in line.trim_matches("|").split("|") { out.push("<$tag>${inline(c.trim())}</$tag>") }
+    out.push("</tr>")
+    out
+}
+
+/// Paragraphs, lists, tables and code, as far as the guide has them.
+fn blocks(text: str) -> str {
+    let lines = text.trim().lines()
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].clone()
+        i += 1
+        if line.starts_with("```") {
+            let from = i
+            while !lines[i].starts_with("```") { i += 1 }
+            let words = line.split(" ")
+            let name = words[words.len() - 1].clone()
+            let caption = if words.len() > 1 && name.contains(".") { "<figcaption>$name</figcaption>" } else { "" }
+            out.push("<figure>$caption<pre>${code(std.text.join(lines[from..i].to_vec(), "\n"))}</pre></figure>")
+            i += 1
+        } else if line.starts_with("|") {
+            let rows = row(line, "th")
+            i += 1
+            while i < lines.len() && lines[i].starts_with("|") {
+                rows.push(row(lines[i], "td"))
+                i += 1
+            }
+            out.push("<div class=wide><table>$rows</table></div>")
+        } else if item(line) is .Some(at) {
+            let tag = if line.starts_with("-") { "ul" } else { "ol" }
+            let items: Vec<str> = [line[at..].clone()]
+            while i < lines.len() && !lines[i].is_empty() {
+                if item(lines[i]) is .Some(at) { items.push(lines[i][at..].clone()) } else { items[items.len() - 1].push(" ${lines[i].trim()}") }
+                i += 1
+            }
+            let all: str = ""
+            for t in items { all.push("<li>${inline(t)}</li>") }
+            out.push("<$tag>$all</$tag>")
+        } else if !line.is_empty() {
+            let all = line.clone()
+            while i < lines.len() && !lines[i].is_empty() && !lines[i].starts_with("```") && !lines[i].starts_with("|") && item(lines[i]) is .None {
+                all.push(" ${lines[i]}")
+                i += 1
+            }
+            out.push("<p>${inline(all)}</p>")
+        }
+    }
+    std.text.join(out, "\n")
+}

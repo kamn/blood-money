@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>blood-money: bookkeeping in a text file, for AI agents</title>
+<meta name="description" content="See where your money goes: rent, food, savings and shares, in one text file. Your AI agent adds each entry, and blood-money checks it first. Reads ledger files.">
+<meta name="theme-color" content="#0b0b0b">
+<link rel="canonical" href="https://kamn.github.io/blood-money/">
+<meta property="og:title" content="blood-money: bookkeeping in a text file, for AI agents">
+<meta property="og:description" content="See where your money goes: rent, food, savings and shares, in one text file. Your AI agent adds each entry, and blood-money checks it first. Reads ledger files.">
+<meta property="og:image" content="https://kamn.github.io/blood-money/card.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="alternate" type="text/markdown" href="agent-guide.md" title="Guide for agents">
+<link rel="icon" href="favicon.svg">
+<link rel="preload" href="fonts/anton-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/ibm-plex-mono-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css"></head><body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="rough" x="-5%" y="-20%" width="110%" height="140%"><feTurbulence type="fractalNoise" baseFrequency=".05 .08" numOctaves="2" seed="5"/><feDisplacementMap in="SourceGraphic" scale="3.2" xChannelSelector="R" yChannelSelector="G"/></filter><filter id="ink"><feTurbulence type="fractalNoise" baseFrequency=".03" numOctaves="2" seed="3"/><feDisplacementMap in="SourceGraphic" scale="1.8" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
+<nav aria-label="Site"><a href="guide.html">agent guide</a><a href="https://github.com/kamn/blood-money">GitHub</a></nav>
+<main>
+<header>
+<div class="hero"><h1><svg viewBox="0 0 100 130" aria-hidden="true"><path d="M50 4 C50 4 10 58 10 88 A40 40 0 0 0 90 88 C90 58 50 4 50 4 Z" fill="currentColor"/><path d="M65 74 C62 66 38 64 37 76 C36 90 65 85 64 99 C63 112 38 110 35 100 M50 58 V118" fill="none" stroke="#0b0b0b" stroke-width="7"/></svg><span>Blood <i>Money</i></span></h1>
+<p class="lead">see where your <a class="stamp" href="#plan">money</a> goes. <br>rent, food, savings and shares, in one text file. <br>your AI agent adds each entry, and it is <a class="stamp" href="#mistakes">checked</a> first. <br>set a <a class="stamp" href="#envelopes">budget</a> and see what next month looks like.</p>
+<div class="tabs"><div role="tablist" aria-label="Start with an agent or a terminal"><button role="tab" id="start-0" aria-controls="start-p0" aria-selected="true">agent</button><button role="tab" id="start-1" aria-controls="start-p1" aria-selected="false" tabindex=-1>terminal</button></div><div role="tabpanel" id="start-p0" aria-labelledby="start-0"><button class="command" data-copy="Install blood-money from https://github.com/kamn/blood-money and read its guide with &quot;blood-money guide&quot;."><span>Install blood-money from <b class="r">https://github.com/kamn/blood-money</b> and read its guide with "blood-money guide".</span><span class="copy" aria-live="polite">copy</span></button></div><div role="tabpanel" id="start-p1" aria-labelledby="start-1" hidden><button class="command" data-copy="curl -fsSL https://kamn.github.io/blood-money/install.sh | sh
+blood-money guide"><span>curl -fsSL <b class="r">https://kamn.github.io/blood-money/install.sh</b> | sh<br>blood-money guide</span><span class="copy" aria-live="polite">copy</span></button></div></div>
+</div>
+<div class="notes"><img src="money.jpg" width="1820" height="1331" alt="A banknote on a dark table, with a pool of blood on it"></div>
+<dl><div><dt>0.44 s</dt><dd>for the balance of 1,000,000 transactions</dd></div><div><dt>1.2 M</dt><dd>damaged files tried, no crash</dd></div><div><dt>$0.00</dt><dd>is how far off an entry may be</dd></div></dl>
+</header>
+<section id="bench" class="band"><div class="rail"><h2>fast</h2><p><b class="stamp">152×</b> faster than beancount and <b class="stamp">11×</b> faster than ledger at the balance of 1,000,000 transactions.</p><p>it uses one core and 570 MB of memory.</p></div><div class="body"><div class="tabs"><div role="tablist" aria-label="Benchmarks"><button role="tab" id="b-0" aria-controls="b-p0" aria-selected="true">balance</button><button role="tab" id="b-1" aria-controls="b-p1" aria-selected="false" tabindex=-1>register</button></div><div role="tabpanel" id="b-p0" aria-labelledby="b-0"><div class="bars" role="table"><div class="bar us" role="row"><span role="cell">blood-money</span><span class="track" role="cell" aria-hidden="true"><i style="width:0.66%"></i></span><span class="x" role="cell"></span><span class="t" role="cell">0.44 s</span></div><div class="bar" role="row"><span role="cell">rustledger</span><span class="track" role="cell" aria-hidden="true"><i style="width:1.49%"></i></span><span class="x" role="cell">2.3×</span><span class="t" role="cell">1.0 s</span></div><div class="bar" role="row"><span role="cell">ledger</span><span class="track" role="cell" aria-hidden="true"><i style="width:7.46%"></i></span><span class="x" role="cell">11×</span><span class="t" role="cell">5.0 s</span></div><div class="bar" role="row"><span role="cell">hledger</span><span class="track" role="cell" aria-hidden="true"><i style="width:23.28%"></i></span><span class="x" role="cell">35×</span><span class="t" role="cell">15.6 s</span></div><div class="bar" role="row"><span role="cell">beancount</span><span class="track" role="cell" aria-hidden="true"><i style="width:100.00%"></i></span><span class="x" role="cell">152×</span><span class="t" role="cell">67 s</span></div></div></div><div role="tabpanel" id="b-p1" aria-labelledby="b-1" hidden><div class="bars" role="table"><div class="bar us" role="row"><span role="cell">blood-money</span><span class="track" role="cell" aria-hidden="true"><i style="width:0.87%"></i></span><span class="x" role="cell"></span><span class="t" role="cell">0.86 s</span></div><div class="bar" role="row"><span role="cell">rustledger</span><span class="track" role="cell" aria-hidden="true"><i style="width:1.28%"></i></span><span class="x" role="cell">1.5×</span><span class="t" role="cell">1.3 s</span></div><div class="bar" role="row"><span role="cell">hledger</span><span class="track" role="cell" aria-hidden="true"><i style="width:34.99%"></i></span><span class="x" role="cell">40×</span><span class="t" role="cell">34 s</span></div><div class="bar" role="row"><span role="cell">ledger</span><span class="track" role="cell" aria-hidden="true"><i style="width:100.00%"></i></span><span class="x" role="cell">115×</span><span class="t" role="cell">99 s</span></div></div></div></div><p class="note">1,000,000 transactions, 126 MB of text. best run on an Apple M3 Pro, caches off, December 2026. ledger 3.4.1, hledger 2.0.1, beancount 3.2.3, rustledger 0.25.0 on one core. registers are not laid out alike.</p></div></section>
+<section id="mistakes" class="band"><div class="rail"><h2>checks before it saves</h2><p>a new entry is checked together with the whole journal. if anything is wrong, nothing is saved.</p><p>each error has a code, a line number and a hint.</p></div><div class="body"><div class="tabs"><div role="tablist" aria-label="Mistakes"><button role="tab" id="m-0" aria-controls="m-p0" aria-selected="true">unbalanced</button><button role="tab" id="m-1" aria-controls="m-p1" aria-selected="false" tabindex=-1>typo</button></div><div role="tabpanel" id="m-p0" aria-labelledby="m-0"><pre><span class="dim">$ </span>blood-money add --json
+<span class="dim">2024/03/30 Coffee</span>
+<span class="dim">    Expenses:Food    $4.00</span>
+<span class="dim">    Assets:Checking  $4.00</span>
+
+{"error":{
+  "code": <b class="stamp">"unbalanced"</b>,
+  "message": "The entry does not balance: its amounts add up to $8.00",
+  "hint": "Make the amounts of the entry add up to zero, or leave one of them out",
+  "file": "books.ledger", "line": 46, … }}</pre></div><div role="tabpanel" id="m-p1" aria-labelledby="m-1" hidden><pre><span class="dim">$ </span>blood-money add --json
+<span class="dim">2024/03/30 Coffee</span>
+<span class="dim">    Expenses:Fod  $4.00</span>
+<span class="dim">    Assets:Checking</span>
+
+{"saved": true,
+ "added": [{"date":"2024-03-30","payee":"Coffee","line":44}],
+ "new_accounts": [<b class="stamp">"Expenses:Fod"</b>],
+ "warnings": []}</pre></div></div></div></section>
+<section id="reconcile" class="band"><div class="rail"><h2>compares with the bank</h2><p>it matches each row of your bank’s file with one entry.</p><p>entries are marked as cleared only when the balances agree to the cent.</p></div><div class="body"><div class="tabs"><div role="tablist" aria-label="Reconcile"><button role="tab" id="r-0" aria-controls="r-p0" aria-selected="true">off by $9.00</button><button role="tab" id="r-1" aria-controls="r-p1" aria-selected="false" tabindex=-1>corrected</button></div><div role="tabpanel" id="r-p0" aria-labelledby="r-0"><div class="scroll"><svg class="rec" viewBox="0 0 860 190" role="img" aria-label="The landlord row matches; the corner shop row is $9.00 off."><text class="dim" x="0" y="20">bank.csv</text><text class="dim" x="510" y="20">books.ledger</text><text x="0" y="62">03-05 CORNER SHOP</text><text x="330" y="62" text-anchor="end" class="red">-54.10</text><path class="link off" d="M348 57 C400 57 440 57 492 57"/><circle class="dot" cx="348" cy="57" r="4"/><circle class="dot" cx="492" cy="57" r="4"/><text class="red" x="420" y="48" text-anchor="middle">$9.00 off</text><text x="0" y="112">03-09 LANDLORD</text><text x="330" y="112" text-anchor="end" class="">-900.00</text><path class="link" d="M348 107 C400 107 440 107 492 107"/><circle class="dot" cx="348" cy="107" r="4"/><circle class="dot" cx="492" cy="107" r="4"/><text x="510" y="62" class=""><tspan class="red"></tspan>03-04 Corner Shop</text><text x="860" y="62" text-anchor="end" class="red">-45.10</text><text x="510" y="112" class=""><tspan class="red"></tspan>03-08 Landlord</text><text x="860" y="112" text-anchor="end" class="">-900.00</text><text x="510" y="162" class="dim"><tspan class="red"></tspan>03-29 Cheque to Bob</text><text x="860" y="162" text-anchor="end" class="dim">-20.00</text></svg></div><pre><span class="dim">$ </span>blood-money reconcile bank.csv --account Assets:Checking --balance 3045.90
+1 of 2 bank rows are in the journal.
+None before them is cleared yet, so all 5 count as being at the bank.
+Only at the bank, so add or import them:
+  2024-03-05 CORNER SHOP 0117  $-54.10
+Only in the journal, so on their way to the bank, or wrong:
+  2024-03-29 Cheque to Bob  $-20.00  (line 32)
+Error: Assets:Checking does not match the bank: the bank has $3045.90,
+the entries it knows of make $3054.90, a difference of <b class="stamp">$-9.00</b>
+
+<b class="r">Nothing was changed.</b></pre></div><div role="tabpanel" id="r-p1" aria-labelledby="r-1" hidden><div class="scroll"><svg class="rec" viewBox="0 0 860 190" role="img" aria-label="Both bank rows match an entry; the cheque is still on its way."><text class="dim" x="0" y="20">bank.csv</text><text class="dim" x="510" y="20">books.ledger</text><text x="0" y="62">03-05 CORNER SHOP</text><text x="330" y="62" text-anchor="end" class="">-54.10</text><path class="link" d="M348 57 C400 57 440 57 492 57"/><circle class="dot" cx="348" cy="57" r="4"/><circle class="dot" cx="492" cy="57" r="4"/><text x="0" y="112">03-09 LANDLORD</text><text x="330" y="112" text-anchor="end" class="">-900.00</text><path class="link" d="M348 107 C400 107 440 107 492 107"/><circle class="dot" cx="348" cy="107" r="4"/><circle class="dot" cx="492" cy="107" r="4"/><text x="510" y="62" class=""><tspan class="red">* </tspan>03-04 Corner Shop</text><text x="860" y="62" text-anchor="end" class="">-54.10</text><text x="510" y="112" class=""><tspan class="red">* </tspan>03-08 Landlord</text><text x="860" y="112" text-anchor="end" class="">-900.00</text><text x="510" y="162" class="dim"><tspan class="red"></tspan>03-29 Cheque to Bob</text><text x="860" y="162" text-anchor="end" class="dim">-20.00</text></svg></div><pre><span class="dim">$ </span>blood-money reconcile bank.csv --account Assets:Checking --balance 3045.90
+2 of 2 bank rows are in the journal.
+None before them is cleared yet, so all 4 count as being at the bank.
+Only in the journal, so on their way to the bank, or wrong:
+  2024-03-29 Cheque to Bob  $-20.00  (line 32)
+Assets:Checking <b class="stamp">agrees with the bank</b>: $3045.90.
+8 newly marked as cleared.</pre></div></div></div></section>
+<section id="correct" class="band"><div class="rail"><h2>keeps every correction</h2><p>a wrong entry stays in the file. a second one reverses it and a third puts it right, and they are linked.</p></div><div class="body"><div class="tabs"><div role="tablist" aria-label="Correct"><button role="tab" id="c-0" aria-controls="c-p0" aria-selected="true">correct 22</button></div><div role="tabpanel" id="c-p0" aria-labelledby="c-0"><pre><span class="dim">2024/03/04 Corner Shop</span><span class="dim">
+    Expenses:Food          $45.10
+    Assets:Checking</span>
+
+<ins>2024/03/04 Corner Shop
+    ; <b class="r">Reverses</b>: 2024/03/04 Corner Shop
+    Expenses:Food                              $-45.10
+    Assets:Checking                             $45.10
+
+2024/03/04 Corner Shop
+    ; <b class="r">Corrects</b>: 2024/03/04 Corner Shop
+    Expenses:Food          $54.10
+    Assets:Checking</ins></pre></div></div></div></section>
+<section id="envelopes" class="band"><div class="rail"><h2>envelope budgets</h2><p>set aside an amount for each category every month. what is left or overspent carries over.</p></div><div class="body"><div class="tabs"><div role="tablist" aria-label="Envelopes"><button role="tab" id="e-0" aria-controls="e-p0" aria-selected="true">January</button><button role="tab" id="e-1" aria-controls="e-p1" aria-selected="false" tabindex=-1>February</button><button role="tab" id="e-2" aria-controls="e-p2" aria-selected="false" tabindex=-1>March</button></div><div role="tabpanel" id="e-p0" aria-labelledby="e-0"><div class="envs"><div class="env"><span>Food</span><span class="track" aria-hidden="true"><i style="width:87.5%"></i></span><span class="t"><b class="g">$50.00</b> left</span></div><div class="env"><span>Fun</span><span class="track" aria-hidden="true"><i style="width:0.0%"></i></span><span class="t"><b class="g">$100.00</b> left</span></div></div></div><div role="tabpanel" id="e-p1" aria-labelledby="e-1" hidden><div class="envs"><div class="env"><span>Food</span><span class="track" aria-hidden="true"><i style="width:93.3%"></i></span><span class="t"><b class="g">$30.00</b> left</span></div><div class="env"><span>Fun</span><span class="track" aria-hidden="true"><i style="width:100.0%"></i></span><span class="t"><b class="stamp">overspent $30.00</b></span></div></div></div><div role="tabpanel" id="e-p2" aria-labelledby="e-2" hidden><div class="envs"><div class="env"><span>Food</span><span class="track" aria-hidden="true"><i style="width:10.5%"></i></span><span class="t"><b class="g">$384.90</b> left</span></div><div class="env"><span>Fun</span><span class="track" aria-hidden="true"><i style="width:0.0%"></i></span><span class="t"><b class="g">$70.00</b> left</span></div></div></div></div><pre><b class="r">~ Monthly</b>
+    Expenses:Food           $400
+    Expenses:Fun            $100
+    Assets:Checking</pre></div></section>
+<section id="plan" class="band"><div class="rail"><h2>budget, cash flow, forecast</h2><p>compare what you planned with what you spent, see where cash went, and look a few months ahead.</p></div><div class="body"><div class="tabs"><div role="tablist" aria-label="Plan"><button role="tab" id="p-0" aria-controls="p-p0" aria-selected="true">budget</button><button role="tab" id="p-1" aria-controls="p-p1" aria-selected="false" tabindex=-1>cash flow</button><button role="tab" id="p-2" aria-controls="p-p2" aria-selected="false" tabindex=-1>forecast</button></div><div role="tabpanel" id="p-p0" aria-labelledby="p-0"><pre><span class="dim">$ </span>blood-money budget -p 2024/02
+Budget, 2024-02
+                  Planned  Actual  Left
+Income
+  Income:Job        $3200   $3200     0
+  Total             $3200   $3200     0
+Expenses
+  Expenses:Food      $400    $430  <b class="stamp in">$-30</b>
+  Expenses:Fun       $100     $60   $40
+  Expenses:Rent      $900    $900     0
+  Total             $1400   $1390   $10
+Other
+  Assets:Savings     $500    $500     0
+  Total              $500    $500     0</pre></div><div role="tabpanel" id="p-p1" aria-labelledby="p-1" hidden><pre><span class="dim">$ </span>blood-money cashflow -M
+                  2024-01  2024-02   Total
+Income
+  Income:Job        $3200    $3200   $6400
+  Total             $3200    $3200   $6400
+Expenses
+  Expenses:Food         0    $-430   $-430
+  Expenses:Fun          0     $-60    $-60
+  Expenses:Rent         0    $-900   $-900
+  Total                 0   $-1390  $-1390
+Loans and equity
+  Equity:Opening    $2000        0   $2000
+  Total             $2000        0   $2000
+Net                 $5200    <b class="stamp in">$1810</b>   $7010</pre></div><div role="tabpanel" id="p-p2" aria-labelledby="p-2" hidden><pre><span class="dim">$ </span>blood-money balancesheet -M --forecast 2024/06/01
+                   2024-02-29  2024-03-31  2024-04-30  2024-05-31
+Assets
+  Assets:Checking       $6510       $7810       $9110      $10410
+  Assets:Savings         $500       $1000       $1500       $2000
+  Total                 $7010       $8810      $10610      <b class="stamp in">$12410</b>
+Liabilities
+  Total                     0           0           0           0
+Net                     $7010       $8810      $10610      $12410</pre></div></div></div></section>
+<section id="shares" class="band"><div class="rail"><h2>shares and gains</h2><p>choose the oldest, newest, cheapest or dearest shares. it writes what they cost into the entry and works out the gain.</p></div><div class="body"><div class="tabs"><div role="tablist" aria-label="Shares"><button role="tab" id="s-0" aria-controls="s-p0" aria-selected="true">sell</button><button role="tab" id="s-1" aria-controls="s-p1" aria-selected="false" tabindex=-1>gains</button></div><div role="tabpanel" id="s-p0" aria-labelledby="s-0"><pre><span class="dim">$ </span>blood-money add --sell <b class="r">oldest</b>
+<span class="dim">2024/02/01 Broker
+    Assets:Broker    -12 ACME @ $30.00
+    Assets:Checking  $360.00
+    Income:Gains</span>
+
+in the journal:
+<ins>2024/02/01 Broker
+    Assets:Broker  -10 ACME <b class="r">{$10.00} [2023/01/10]</b> @ $30.00
+    Assets:Broker  -2 ACME <b class="r">{$20.00} [2023/06/10]</b> @ $30.00
+    Assets:Checking  $360.00
+    Income:Gains</ins></pre></div><div role="tabpanel" id="s-p1" aria-labelledby="s-1" hidden><pre><span class="dim">$ </span>blood-money gains
+                                                              Cost  Proceeds     Gain
+2024/02/01  10 ACME bought 2023/01/10, over a year before  $100.00   $300.00  $200.00
+2024/02/01  2 ACME bought 2023/06/10                        $40.00    $60.00   $20.00
+Total                                                      $140.00   $360.00  <b class="stamp in">$220.00</b></pre></div></div></div></section>
+<section id="time" class="band"><div class="rail"><h2>time tracking</h2><p>write when work starts and stops. the hours show up in the same reports as the money.</p></div><div class="body"><pre><span class="dim">; time.ledger</span>
+i 2024/03/04 09:00 Work:Garden  Dug a hole
+o 2024/03/04 10:30
+i 2024/03/05 14:00 Work:House  Painted the door
+o 2024/03/05 16:15
+
+<span class="dim">$ </span>blood-money balance
+               3.75h  Work
+               1.50h    Garden
+               2.25h    House
+--------------------
+               3.75h</pre></div></section>
+<section id="ledger" class="band"><div class="rail"><h2>works with ledger files</h2><p>most ledger journals work as they are.</p><p>it covers the <b class="stamp">everyday part</b> of ledger. a file that needs more gets an error that says what.</p></div><div class="body"><pre><span class="dim">; it is only text</span>
+2024/03/08 Landlord
+    Expenses:Rent         $900.00
+    Assets:Checking</pre><ul><li>balance, register, budget, envelopes, forecast, prices, SQL</li><li>receipts linked to entries, totals by tag</li><li>accounts with an opening day, a closing day and allowed currencies</li><li>periods side by side, income statement, balance sheet, year-end close</li><li>bank import that saves each row once</li><li>answers as JSON, entries as plain text</li><li>one program, no server, nothing sent anywhere</li></ul></div></section>
+<footer><p>reads <a href="https://ledger-cli.org">ledger</a> format. MIT licence.</p></footer>
+</main><script src="site.js"></script></body></html>

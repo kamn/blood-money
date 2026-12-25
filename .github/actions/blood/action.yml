@@ -1,0 +1,20 @@
+# Puts Blood on this machine, once its hash is the one that is written here.
+name: blood
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        tag=v0.0.23
+        case "$(uname -sm)" in
+          "Darwin arm64") host=macos-arm64 sum=f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355 ;;
+          "Linux x86_64") host=linux-x86_64 sum=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a ;;
+          "Linux aarch64") host=linux-arm64 sum=d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e ;;
+        esac
+        curl -fsSL "https://github.com/anomalyco/blood/releases/download/$tag/blood-${tag#v}-$host.tar.gz" -o "$RUNNER_TEMP/blood.tar.gz"
+        echo "$sum  $RUNNER_TEMP/blood.tar.gz" | shasum -a 256 -c
+        mkdir "$RUNNER_TEMP/blood"
+        tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+        echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+        echo "BLOOD_TAG=$tag" >> "$GITHUB_ENV"
+        if [ "$(uname -s)" = Linux ]; then sudo apt-get -q update && sudo apt-get -qy install clang lld musl-dev; fi
