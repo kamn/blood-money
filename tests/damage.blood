@@ -238,7 +238,7 @@ fn words_of(c: trial.Case, journal: str) -> Vec<str> {
 
 /// Read every fourth input, and say the number of the one at hand and how many had an answer.
 fn work(project: str, seed: u64, first: u64, until: u64)
-needs { std.sys.Host, std.os.Libc } fails { std.os.Errno, std.sys.IoError, std.Malformed, std.Overflow } {
+needs { std.sys.Host, std.os.Libc } fails { std.os.Errno, std.sys.IoError, std.Malformed } {
     let m = maker(project, seed)?
     let i = first
     let answered: u64 = 0
