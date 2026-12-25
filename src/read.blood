@@ -61,7 +61,7 @@ priv struct Rule {
     posts: Vec<Post>
 }
 
-/// Block `apply` changes, to go back to it.
+/// What `apply` changes, to go back to it.
 priv struct Applied {
     kind: str
     prefix: str
@@ -92,7 +92,7 @@ priv struct Clock {
     line: u32
 }
 
-/// Block an account holds so far.
+/// What an account holds so far.
 priv struct AccountSums {
     real: Sum
     all: Sum
@@ -125,7 +125,7 @@ priv struct Reader {
     /// The line that a mistake in this entry is on, and where the text to show with it ends.
     line: u32
     shown: u32
-    /// Block the postings of an entry add up to, without and with brackets.
+    /// What the postings of an entry add up to, without and with brackets.
     sums: AccountSums
 }
 
@@ -270,7 +270,7 @@ pub fn full_path(s: view str) -> str needs { std.sys.Fs } {
     if dir.ends_with("/") { "$dir$name" } else { "$dir/$name" }
 }
 
-/// Block the system says about a failure, with its number.
+/// What the system says about a failure, with its number.
 priv fn system_says(kind: std.sys.IoKind) -> str {
     let code = match kind {
         .NotFound => std.os.ENOENT,
@@ -356,7 +356,7 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Fail } {
         _ => {
             r.directive(mut l, line) catch {
                 f => {
-                    // Block stands below it means nothing without it.
+                    // What stands below it means nothing without it.
                     let shown = Txt { from: line.from, to: l.done() }
                     let n = l.n
                     while l.below(r.j.text) is .Some(_) {}
@@ -838,7 +838,7 @@ priv fn Reader.price(mut r: Reader, mut p: Post, x: Xact, mut s: Txt, what: Bloc
             r.j.prices.push(Price { of: base, date: x.date, seconds: 0, rate: n.clone(), is_in: c, places })
         }
         if lot.price is .Some(was) {
-            // Block is sold leaves at what it cost.
+            // What is sold leaves at what it cost.
             if was.c == c { cost = was.n.mul(p.amount) }
         } else if base != PLAIN {
             if rate is .Some(n) { lot.price = .Some(Amount { n: n.clone(), c }) }
@@ -1266,7 +1266,7 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Fail } {
     }
 }
 
-/// Block is left after an amount, or after the price in all of a line.
+/// What is left after an amount, or after the price in all of a line.
 priv fn Reader.unexpected(r: Reader, rest: Txt, all: Txt) -> Fail {
     failed("bad-amount", "Unexpected \"${clip(r.j.s(blank_off(r.j.text, rest)), 40)}\" in amount \"${clip(r.j.s(all), 60)}\"")
 }
