@@ -1,0 +1,183 @@
+namespace money
+
+priv const NO_DAY: Now = Now { today: Date { days: 0 }, week_start: 0 }
+
+priv fn value_of(s: str, mut k: Comms) -> str {
+    let e = parse_expr(s, mut k, NO_DAY) catch { e => { return e.problems[0].code.clone() } }
+    match e {
+        .Const(.Yes(b)) => "$b",
+        .Const(.Amount(a)) => k.text(a.n, a.c),
+        .Const(_) => "constant",
+        _ => "depends",
+    }
+}
+
+priv fn fault_of(s: str) -> str {
+    let k = Comms.new()
+    let _ = parse_expr(s, mut k, NO_DAY) catch { e => { return e.message() } }
+    ""
+}
+
+test "expressions" {
+    let k = Comms.new()
+    assert value_of("1 + 2 * 3 - -4", mut k) == "11"
+    let _ = k.read("$$1", .All)?
+    assert value_of("($$10 / 4) * 2", mut k) == "$$5"
+    assert value_of("10 / 4 == 2.5 & not (1 > 2)", mut k) == "depends"
+    assert value_of("10 GBP > 5 EUR", mut k) == "bad-expression"
+    assert value_of("10 GBP > 5", mut k) == "true"
+    assert value_of("1 / 0", mut k) == "bad-expression"
+    assert value_of("'Food' =~ /foo/", mut k) == "true"
+    assert value_of("[1970/01/01] == today", mut k) == "true"
+    assert value_of("amount > 5 and payee =~ /x/", mut k) == "depends"
+    assert value_of("nothing > 1", mut k) == "bad-expression"
+    for bad in ["(1", "", "1 2", "'a", "/a", "tag(1)", "abs('x')", "-'x'", "1 + 'x'", "[never]"] {
+        assert value_of(bad, mut k) == "bad-expression"
+    }
+}
+
+test "long and deep ones are refused" {
+    assert fault_of(std.text.repeat("(", 100_000)) == "The expression is nested too deeply"
+    assert fault_of(std.text.repeat("1+", 100_000)) == "The expression is too long"
+    assert fault_of("${std.text.repeat("amount+", 1900)}1") == ""
+}
+
+test "words of a query" {
+    assert split_words("/a b/ and @'x y' expr 'a =~ /b c/'") == ["/a b/", "and", "@x y", "expr", "a =~ /b c/"]
+    assert split_words("  '' a\u{a0}b ") == ["", "a", "b"]
+    assert split_words("a/b c/d \"(\"/x y/") == ["a/b", "c/d", "(/x y/"]
+}
+
+/// A journal with one entry, whose two postings are in accounts of these names.
+priv fn one_entry(payee: str, a: str, b: str, note: str) -> Journal {
+    let j = Journal.new(NO_DAY, false)
+    let names = [a.clone(), b.clone()]
+    let text = j.keep(note)
+    for i in 0..2 {
+        let acct = j.add_account(names[i]) catch { _ => 0u32 }
+        j.posts.push(Post {
+            amount: whole_num(if i == 0 { 5 } else { -5 }), comm: PLAIN, acct, line: 2, flags: 0, state: .None, note: text,
+            extra: .None
+        })
+    }
+    let payee = j.keep(payee)
+    j.xacts.push(Xact {
+        date: Date { days: 0 }, aux: .None, state: .Cleared, inline_note: false, code: NO_TEXT, payee, note: NO_TEXT, file: 0,
+        line: 1, last_line: 3, text: NO_TEXT, first: 0, end: 2, applied: 0
+    })
+    j
+}
+
+priv fn answers(j: Journal, e: Expr) -> str {
+    let out: str = ""
+    for i in 0..2 {
+        out.push(if (e.holds(j, j.xacts[0], j.posts[i]) catch { e => { return e.message() } }) { "1" } else { "0" })
+    }
+    out
+}
+
+priv fn asked(j: Journal, words: str) -> str {
+    let k = Comms.new()
+    match query(split_words(words), mut k, NO_DAY) catch { e => { return e.message() } } {
+        .Some(e) => {
+            let was = answers(j, e)
+            // What it has learnt changes no answer.
+            e.learn(j)
+            assert answers(j, e) == was
+            was
+        }
+        .None => "all",
+    }
+}
+
+test "queries" {
+    let j = one_entry("Café Müller", "Food:Out", "Assets:Bank", "City: Rome")
+    assert asked(j, "") == "all"
+    assert asked(j, "food") == "10"
+    assert asked(j, "not food") == "01"
+    assert asked(j, "food bank") == "11"
+    assert asked(j, "food and bank") == "00"
+    assert asked(j, "(food or bank) and !out") == "01"
+    assert asked(j, "@CAFÉ") == "11"
+    assert asked(j, "desc /^café mü/") == "11"
+    assert asked(j, "%city=rom") == "11"
+    assert asked(j, "tag city") == "11"
+    assert asked(j, "%town") == "00"
+    assert asked(j, "'#1'") == "00"
+    assert asked(j, "expr 'amount > 0 and cleared'") == "10"
+    assert asked(j, "expr 'tag(\"city\") == \"Rome\"'") == "11"
+    assert asked(j, "expr 'code == \"\"'") == "00"
+    assert asked(j, "expr 'depth == 2 && has_tag(/^c/)'") == "11"
+    assert asked(j, "expr 'payee + 1'") == "Cannot calculate with text and an amount"
+    assert asked(j, "(food") == "A \")\" is missing in the query"
+    assert asked(j, "food )") == "Unexpected \")\" in the query"
+    assert asked(j, "@") == "The query ends where something should follow \"@\""
+}
+
+test "what is wrong with a pattern" {
+    let cases = [
+        ("(a", "unclosed group"), ("a)", "unopened group"), ("[a", "unclosed character class"),
+        ("*", "repetition operator missing expression"), ("\\", "incomplete escape sequence, reached end of pattern prematurely"),
+        ("\\q", "unrecognized escape sequence"), ("\\1", "backreferences are not supported"),
+        ("a{2,1}", "invalid repetition count range, the start must be <= the end"),
+        ("(?=a)", "look-around, including look-ahead and look-behind, is not supported"),
+        ("(?!a)", "look-around, including look-ahead and look-behind, is not supported"),
+    ]
+    for c in cases {
+        let said = pattern(c.0) catch { e => {
+            assert e.message() == "Cannot use the pattern \"${c.0}\": ${c.1}"
+            continue
+        } }
+        assert said.source == "refused"
+    }
+}
+
+/// Laws of logic hold for any two questions about any entry.
+test "logic of queries" {
+    let r = std.rand.seeded(21)
+    let asks = ["food", "@x", "%city", "/^a/", "=rome", "expr 'amount > 1'", "bank$$", "@/y|z/"]
+    for _ in 0..200 {
+        let payees = ["x", "yy", "Zed", ""]
+        let names = ["Food:Out", "Assets:Bank", "A", "food"]
+        let notes = ["City: Rome", ":city:", "rome", ""]
+        let j = one_entry(payees[r.below(4)], names[r.below(4)], names[r.below(4)], notes[r.below(4)])
+        let a: str = asks[r.below(asks.len())]
+        let b: str = asks[r.below(asks.len())]
+        assert asked(j, "not ( $a or $b )") == asked(j, "not $a and not $b")
+        assert asked(j, "not ( $a and $b )") == asked(j, "not $a or not $b")
+        assert asked(j, "$a $b") == asked(j, "$b or $a")
+        assert asked(j, "not not $a") == asked(j, a)
+        assert asked(j, "$a and ( $a or $b )") == asked(j, a)
+    }
+}
+
+/// A name in quotes stands for itself, whatever marks are in it.
+test "exact patterns fit only their text" {
+    let r = std.rand.seeded(22)
+    let marks = "ab \\.+*?()|[]{}^$$#&-~é"
+    let all: Vec<str> = []
+    for c in marks.chars() { all.push(std.text.from_scalar(c)) }
+    for _ in 0..500 {
+        let s: str = ""
+        for _ in 0..r.below(6) { s.push(all[r.below(all.len())]) }
+        let p = exact_pattern(s)?
+        assert p.fits(s) && !p.fits("x$s") && !p.fits("${s}x")
+    }
+}
+
+test "no text can stop the readers" {
+    let r = std.rand.seeded(23)
+    let bits = [
+        "(", ")", "!", "not", "and", "or", "&&", "|", "=~", "==", "<", "-", "+", "*", "/", "/a/", "'x'", "\"", "[", "]", "1", "2.5",
+        "$$", "EUR", "amount", "tag", "has_tag(", "abs(", "payee", "today", "é", "\\", " ", " ", " ", "expr", "@", "%", "=", "#", "{", "?",
+    ]
+    for _ in 0..5000 {
+        let s: str = ""
+        for _ in 0..r.below(9) { s.push(bits[r.below(bits.len())]) }
+        let k = Comms.new()
+        let words = split_words(s)
+        let _ = try parse_expr(s, mut k, NO_DAY)
+        let _ = try query(words, mut k, NO_DAY)
+        assert words.len() <= s.len()
+    }
+}

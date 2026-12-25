@@ -4,10 +4,11 @@ namespace money
 /// A pattern and the text it was made of. Upper and lower case are the same to it.
 pub struct Pattern {
     source: str
-    matcher: regex.Matcher
+    /// It is large.
+    matcher: Box<regex.Matcher>
 }
 
-pub fn Pattern.fits(p: Pattern, s: str) -> bool { regex.is_match(p.matcher, s) }
+pub fn Pattern.fits(p: Pattern, s: str) -> bool { regex.is_match(p.matcher.view(), s) }
 
 pub enum Val {
     Null
@@ -87,36 +88,757 @@ pub enum Expr {
     Tag(TagPattern)
 }
 
-pub fn pattern(s: str) -> Pattern fails { Fail } {
-    let m = regex.Matcher.compile("(?i)$s", regex.CompileOptions { budget: .Runtime }) catch {
-        _ => { fail failed("bad-expression", "Cannot use the pattern \"${clip(s, 60)}\"") }
-    }
-    Pattern { source: s.clone(), matcher: m }
+/// What Rust's regex says of a pattern that is wrong, by what this package says, or how that starts.
+priv const PATTERN_FAULTS: [(str, str); 34] = [
+    ("the pattern exceeds", "Compiled regex exceeds size limit of 4194304 bytes."),
+    ("a pattern may", "Compiled regex exceeds size limit of 4194304 bytes."),
+    ("a group needs", "unclosed group"),
+    ("an unmatched `)`", "unopened group"),
+    ("an unclosed character class", "unclosed character class"),
+    ("a class range needs", "invalid character class range, the start must be <= the end"),
+    ("a repetition has nothing", "repetition operator missing expression"),
+    ("a repetition bound has nothing", "repetition operator missing expression"),
+    ("a repetition bound needs a number", "repetition quantifier expects a valid decimal"),
+    ("a repetition bound needs", "unclosed counted repetition"),
+    ("a repetition bound ends", "invalid repetition count range, the start must be <= the end"),
+    ("number too big", "decimal literal invalid"),
+    ("an unknown escape", "unrecognized escape sequence"),
+    ("this escape is refused", "invalid escape sequence found in character class"),
+    ("a property is", "invalid Unicode character class"),
+    ("a property needs", "invalid Unicode character class"),
+    ("no Unicode property", "Unicode property not found"),
+    ("Unicode property escape", "Unicode not allowed here"),
+    ("Unicode scalar is not", "Unicode not allowed here"),
+    ("hex escape names", "hexadecimal literal is not a Unicode scalar value"),
+    ("braced hex escape", "hexadecimal literal empty"),
+    ("hex escape needs", "invalid hexadecimal digit"),
+    ("duplicate flag", "duplicate flag"),
+    ("flag negation", "flag negation operator repeated"),
+    ("dangling flag", "dangling flag negation operator"),
+    ("only `i`", "unrecognized flag"),
+    ("an unknown group", "unrecognized flag"),
+    ("only `(?P", "unrecognized flag"),
+    ("a capture group name needs", "unclosed capture group name"),
+    ("a capture group name may", "empty capture group name"),
+    ("invalid capture group name", "invalid capture group character"),
+    ("duplicate capture group", "duplicate capture group name"),
+    ("lookbehind", "look-around, including look-ahead and look-behind, is not supported"),
+    ("`(?=", "look-around, including look-ahead and look-behind, is not supported"),
+]
+
+priv fn wrong_pattern(s: str, why: str) -> Fail {
+    failed("bad-expression", "Cannot use the pattern \"${clip(s, 60)}\": $why")
 }
 
+pub fn pattern(s: view str) -> Pattern fails { Fail } {
+    let matcher = try {
+        let parsed = regex.parse_runtime("(?i)$s")?
+        if parsed.info().has_lookaround { fail wrong_pattern(s, PATTERN_FAULTS[33].1) }
+        regex.Matcher.from_parsed(parsed, regex.CompileOptions { budget: .Runtime })?
+    } catch {
+        regex.Refused { from, why, .. } => {
+            // "(?i)" stands before it.
+            let at = from.saturating_sub(4)
+            if why.starts_with("an unknown escape") && at < s.len() {
+                if at + 1 >= s.len() {
+                    fail wrong_pattern(s, "incomplete escape sequence, reached end of pattern prematurely")
+                }
+                if starts_digit(s, at + 1) { fail wrong_pattern(s, "backreferences are not supported") }
+            }
+            for f in PATTERN_FAULTS {
+                if why.starts_with(f.0) { fail wrong_pattern(s, f.1) }
+            }
+            fail wrong_pattern(s, why)
+        }
+        _ => ?
+    }
+    Pattern { source: s.to_owned(), matcher: Box.new(matcher) }
+}
+
+/// The pattern for a text itself.
+priv fn exact_pattern(s: str) -> Pattern fails { Fail } {
+    let out: str = "^"
+    for c in s.chars() {
+        if c < 128 && "\\.+*?()|[]{}^$$#&-~".contains(std.text.from_scalar(c)) { out.push("\\") }
+        out.push_scalar(c)
+    }
+    out.push("$$")
+    pattern(out)?
+}
+
+// --- values -------------------------------------------------------------------
+
+priv fn Val.truth(v: Val) -> bool {
+    match v {
+        .Null => false,
+        .Yes(b) => b,
+        .Amount(a) => !a.n.is_zero(),
+        .Text(s) => !s.is_empty(),
+        .Date(_) | .Pattern(_) => true,
+    }
+}
+
+priv fn Val.kind(v: Val) -> view str {
+    match v {
+        .Null => "nothing",
+        .Yes(_) => "true or false",
+        .Amount(_) => "an amount",
+        .Text(_) => "text",
+        .Date(_) => "a date",
+        .Pattern(_) => "a pattern",
+    }
+}
+
+priv fn cannot(what: str, a: Val, b: Val) -> Fail {
+    failed("bad-expression", "Cannot $what ${a.kind()} and ${b.kind()}")
+}
+
+priv fn need_same(a: Amount, b: Amount, k: Comms) fails { Fail } {
+    if a.c != b.c && a.c != PLAIN && b.c != PLAIN && !a.n.is_zero() && !b.n.is_zero() {
+        fail failed("bad-expression", "${k.text(a.n, a.c)} and ${k.text(b.n, b.c)} are of different commodities")
+    }
+}
+
+priv fn calculated(op: Op, a: Amount, b: Amount, k: Comms) -> Amount fails { Fail } {
+    let c = if a.c == PLAIN { b.c } else { a.c }
+    match op {
+        .Add | .Sub => {
+            need_same(a, b, k)?
+            Amount { n: if op is .Add { a.n.add(b.n) } else { a.n.sub(b.n) }, c: if a.n.is_zero() { b.c } else { c } }
+        }
+        .Mul => Amount { n: a.n.mul(b.n), c },
+        _ => {
+            let .Some(n) = a.n.div(b.n) else { fail failed("bad-expression", "Division by zero") }
+            Amount { n, c: if a.c == b.c { PLAIN } else { c } }
+        }
+    }
+}
+
+priv fn compared(a: Val, b: Val, k: Comms) -> Ordering fails { Fail } {
+    if a is .Amount(x) && b is .Amount(y) {
+        need_same(x, y, k)?
+        return x.n.cmp(y.n)
+    }
+    if a is .Text(x) && b is .Text(y) { return x.cmp(y) }
+    if a is .Date(x) && b is .Date(y) { return x.cmp(y) }
+    if a is .Yes(x) && b is .Yes(y) { return x.cmp(y) }
+    if a is .Null && b is .Null { return .Equal }
+    // Nothing equals nothing else, such as the code of an entry without one.
+    if a is .Null || b is .Null { return .Less }
+    fail cannot("compare", a, b)
+}
+
+priv fn combined(op: Op, a: Val, b: Val, k: Comms) -> Val fails { Fail } {
+    match op {
+        .Like | .Unlike => {
+            let found = false
+            if a is .Text(s) && b is .Pattern(p) {
+                found = p.fits(s)
+            } else if a is .Text(s) && b is .Text(p) {
+                found = pattern(p)?.fits(s)
+            } else if !(a is .Null && b is .Pattern(_) | .Text(_)) {
+                fail cannot("match", a, b)
+            }
+            .Yes(found == (op is .Like))
+        }
+        .Add | .Sub | .Mul | .Div => {
+            if a is .Amount(x) && b is .Amount(y) { return .Amount(calculated(op, x, y, k)?) }
+            fail cannot("calculate with", a, b)
+        }
+        _ => {
+            let order = compared(a, b, k)?
+            .Yes(match op {
+                .Eq => order is .Equal,
+                .Ne => !(order is .Equal),
+                .Lt => order is .Less,
+                .Le => !(order is .Greater),
+                .Gt => order is .Greater,
+                _ => !(order is .Less),
+            })
+        }
+    }
+}
+
+priv fn number_of(v: Val) -> Amount fails { Fail } {
+    let .Amount(a) = v else { fail failed("bad-expression", "Cannot calculate with ${v.kind()}") }
+    a.clone()
+}
+
+// --- what they say of a posting -----------------------------------------------
+
+priv fn no_posting() -> Fail { wrong_expr("There is no posting that this could be about") }
+
 pub fn Expr.eval(e: Expr, j: Journal, x: Option<view Xact>, p: Option<view Post>) -> Val fails { Fail } {
-    fail failed("other", "not written yet")
+    match e {
+        .Const(v) => v.clone(),
+        .Neg(a) => {
+            let n = number_of(a.view().eval(j, x, p)?)?
+            .Amount(Amount { n: n.n.neg(), c: n.c })
+        }
+        .Abs(a) => {
+            let n = number_of(a.view().eval(j, x, p)?)?
+            .Amount(Amount { n: n.n.abs(), c: n.c })
+        }
+        .Two(t) => {
+            // A pattern is large, so that a constant is not copied.
+            let t = t.view()
+            if t.a is .Const(a) { return right_side(t, a, j, x, p)? }
+            right_side(t, t.a.eval(j, x, p)?, j, x, p)?
+        }
+        .Not(_) | .All(_) | .Any(_) => .Yes(e.is_true(j, x, p)?),
+        _ => {
+            let .Some(x) = x else { fail no_posting() }
+            let .Some(p) = p else { fail no_posting() }
+            match e {
+                .Field(f) => field_of(f, j, x, p),
+                .TagValue(r) => {
+                    let found: Option<Tag> = .None
+                    for g in j.tags(x, .Some(p)) {
+                        if r.fits(j.s(g.name)) { found = .Some(g) }
+                    }
+                    let .Some(g) = found else { return .Null }
+                    .Text(j.tag_text(g, x, .Some(p))? ?? "")
+                }
+                _ => .Yes(e.fits_post(j, x, p)?),
+            }
+        }
+    }
+}
+
+priv fn right_side(t: TwoSides, a: Val, j: Journal, x: Option<view Xact>, p: Option<view Post>) -> Val fails { Fail } {
+    if t.b is .Const(b) { return combined(t.op, a, b, j.comms)? }
+    combined(t.op, a, t.b.eval(j, x, p)?, j.comms)?
+}
+
+priv fn Expr.is_true(e: Expr, j: Journal, x: Option<view Xact>, p: Option<view Post>) -> bool fails { Fail } {
+    match e {
+        .Const(v) => v.truth(),
+        .Not(a) => !a.view().is_true(j, x, p)?,
+        .All(all) => {
+            for a in all {
+                if !a.is_true(j, x, p)? { return false }
+            }
+            true
+        }
+        .Any(all) => {
+            for a in all {
+                if a.is_true(j, x, p)? { return true }
+            }
+            false
+        }
+        .Account(_) | .Payee(_) | .Code(_) | .Note(_) | .Tag(_) => {
+            let .Some(x) = x else { fail no_posting() }
+            let .Some(p) = p else { fail no_posting() }
+            e.fits_post(j, x, p)?
+        }
+        _ => e.eval(j, x, p)?.truth(),
+    }
 }
 
 /// Whether it is true of a posting.
-pub fn Expr.holds(e: Expr, j: Journal, x: Xact, p: Post) -> bool fails { Fail } {
-    fail failed("other", "not written yet")
+pub fn Expr.holds(e: Expr, j: Journal, x: Xact, p: Post) -> bool fails { Fail } { e.is_true(j, .Some(x), .Some(p))? }
+
+/// The patterns, which are tried on what is in the journal, so that nothing is copied.
+priv fn Expr.fits_post(e: Expr, j: Journal, x: Xact, p: Post) -> bool fails { Fail } {
+    match e {
+        .Account(a) => if p.acct < a.known.len() { a.known[p.acct] } else { a.pattern.fits(j.account(p)) },
+        .Payee(r) => r.fits(j.s(x.payee)),
+        .Code(r) => !x.code.is_empty() && r.fits(j.s(x.code)),
+        .Note(r) => r.fits(j.s(x.note)) || r.fits(j.s(p.note)),
+        .Tag(t) => {
+            for g in j.tags(x, .Some(p)) {
+                if !t.name.fits(j.s(g.name)) { continue }
+                let .Some(value) = t.value else { return true }
+                if value.fits(j.tag_text(g, x, .Some(p))? ?? "") { return true }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+priv fn field_of(f: Field, j: Journal, x: Xact, p: Post) -> Val {
+    match f {
+        .Amount => .Amount(Amount { n: p.amount.clone(), c: j.comms.base(p.comm) }),
+        .Quantity => .Amount(Amount { n: p.amount.clone(), c: PLAIN }),
+        .Commodity => .Text(j.comms.info(p.comm).symbol.clone()),
+        .Account => .Text(j.account(p).to_owned()),
+        .Payee => .Text(j.s(x.payee).to_owned()),
+        .Note => .Text("${j.s(p.note)}${if p.note.is_empty() { "" } else { "\n" }}${j.s(x.note)}"),
+        .Code => if x.code.is_empty() { .Null } else { .Text(j.s(x.code).to_owned()) },
+        .Date => .Date(j.date(x, p)),
+        .Cleared => .Yes(state_of(x, p) is .Cleared),
+        .Pending => .Yes(state_of(x, p) is .Pending),
+        .Uncleared => .Yes(state_of(x, p) is .None),
+        .Real => .Yes(!p.has(VIRTUAL)),
+        .Virtual => .Yes(p.has(VIRTUAL)),
+        .Depth => .Amount(Amount { n: whole_num(std.text.count(j.account(p), ":").to_i64() + 1), c: PLAIN }),
+    }
 }
 
 /// Find out now which accounts its patterns fit, which is faster for many postings.
-pub fn Expr.learn(mut e: Expr, j: Journal) {}
+pub fn Expr.learn(mut e: Expr, j: Journal) { e = learned(std.mem.replace(mut e, Expr.Const(.Null)), j) }
+
+priv fn learned(move e: Expr, j: Journal) -> Expr {
+    match move e {
+        .Not(a) => .Not(Box.new(learned(a.take(), j))),
+        .Neg(a) => .Neg(Box.new(learned(a.take(), j))),
+        .Abs(a) => .Abs(Box.new(learned(a.take(), j))),
+        .All(all) => {
+            for a in mut all { a.learn(j) }
+            .All(all)
+        }
+        .Any(all) => {
+            for a in mut all { a.learn(j) }
+            .Any(all)
+        }
+        .Two(t) => {
+            let t = t.take()
+            t.a.learn(j)
+            t.b.learn(j)
+            .Two(Box.new(t))
+        }
+        .Account(a) => {
+            for i in a.known.len()..j.accounts.len() { a.known.push(a.pattern.fits(j.accounts[i].name)) }
+            .Account(a)
+        }
+        other => other,
+    }
+}
+
+// --- reading ------------------------------------------------------------------
+
+priv struct ExprReader {
+    all: str
+    at: u64
+    now: Now
+    tells: Tells
+    /// So that neither a long nor a deep one can use up the stack.
+    left: u64
+    depth: u64
+}
 
 pub fn parse_expr(s: str, mut k: Comms, now: Now) -> Expr fails { Fail } { parse_expr_as(s, mut k, now, .Nothing)? }
 
 /// Where its amounts tell how their commodities look.
 pub fn parse_expr_as(s: str, mut k: Comms, now: Now, tells: Tells) -> Expr fails { Fail } {
-    fail failed("other", "not written yet")
+    let r = ExprReader { all: s.clone(), at: 0, now, tells, left: 2000, depth: 0 }
+    let e = r.any_of(mut k)?
+    if r.at < r.all.len() { fail r.unexpected() }
+    e
 }
 
+priv fn is_name_byte(c: u8) -> bool { c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' }
+
+/// Where the name that starts here ends.
+priv fn name_stop(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && is_name_byte(s.byte(i)) { i += 1 }
+    i
+}
+
+priv fn starts_digit(s: str, at: u64) -> bool { at < s.len() && s.byte(at) >= '0' && s.byte(at) <= '9' }
+
+priv fn wrong_expr(why: str) -> Fail { failed("bad-expression", why) }
+
+priv fn ExprReader.unexpected(r: ExprReader) -> Fail {
+    let what = if r.at == r.all.len() { "end" } else { "\"${clip(r.all[r.at..], 40)}\"" }
+    wrong_expr("Unexpected $what in the expression \"${r.shown()}\"")
+}
+
+/// The expression for a message.
+priv fn ExprReader.shown(r: ExprReader) -> str {
+    let end = r.all.len()
+    let from = white_end(r.all, 0)
+    let to = from
+    let i = from
+    while i < end {
+        let c = std.text.decode_char(r.all, i)
+        i += c.len
+        if !std.text.is_whitespace(c.c) { to = i }
+    }
+    clip(r.all[from..to], 200).to_owned()
+}
+
+/// Take this if it is next. Words end where a name would.
+priv fn ExprReader.take(mut r: ExprReader, w: str) -> bool {
+    r.at = white_end(r.all, r.at)
+    let there = std.text.matches_at(r.all, r.at, w) && (!is_name_byte(w.byte(0)) || name_stop(r.all, r.at) == r.at + w.len())
+    if there { r.at = white_end(r.all, r.at + w.len()) }
+    there
+}
+
+/// One more that is made of others.
+priv fn ExprReader.count(mut r: ExprReader) fails { Fail } {
+    r.left = r.left.saturating_sub(1)
+    if r.left == 0 { fail wrong_expr("The expression is too long") }
+}
+
+priv fn ExprReader.any_of(mut r: ExprReader, mut k: Comms) -> Expr fails { Fail } {
+    r.depth += 1
+    if r.depth > 60 { fail wrong_expr("The expression is nested too deeply") }
+    let first = r.all_of(mut k)?
+    let all: Vec<Expr> = []
+    while r.take("||") || r.take("|") || r.take("or") { all.push(r.all_of(mut k)?) }
+    r.depth -= 1
+    if all.is_empty() { return first }
+    r.count()?
+    let _ = try all.insert(0, move first)
+    .Any(all)
+}
+
+priv fn ExprReader.all_of(mut r: ExprReader, mut k: Comms) -> Expr fails { Fail } {
+    let first = r.not_one(mut k)?
+    let all: Vec<Expr> = []
+    while r.take("&&") || r.take("&") || r.take("and") { all.push(r.not_one(mut k)?) }
+    if all.is_empty() { return first }
+    r.count()?
+    let _ = try all.insert(0, move first)
+    .All(all)
+}
+
+priv fn ExprReader.not_one(mut r: ExprReader, mut k: Comms) -> Expr fails { Fail } {
+    let times: u64 = 0
+    while r.take("not") || r.take("!") { times += 1 }
+    let e = r.comparison(mut k)?
+    if times == 0 { return e }
+    r.count()?
+    if times % 2 == 0 { return .Not(Box.new(Expr.Not(Box.new(move e)))) }
+    if e is .Const(v) { return .Const(.Yes(!v.truth())) }
+    .Not(Box.new(move e))
+}
+
+/// Its value, if neither side depends on anything.
+priv fn ExprReader.join(mut r: ExprReader, op: Op, move a: Expr, move b: Expr, k: Comms) -> Expr fails { Fail } {
+    r.count()?
+    if a is .Const(x) && b is .Const(y) { return .Const(combined(op, x, y, k)?) }
+    .Two(Box.new(TwoSides { op, a, b }))
+}
+
+priv const COMPARISONS: [(str, Op); 8] = [
+    ("==", .Eq), ("=~", .Like), ("!=", .Ne), ("!~", .Unlike), ("<=", .Le), (">=", .Ge), ("<", .Lt), (">", .Gt),
+]
+
+priv fn ExprReader.comparison(mut r: ExprReader, mut k: Comms) -> Expr fails { Fail } {
+    let a = r.sum_of(mut k)?
+    for c in COMPARISONS {
+        if r.take(c.0) {
+            let b = r.sum_of(mut k)?
+            return r.join(c.1, move a, move b, k)?
+        }
+    }
+    a
+}
+
+priv fn ExprReader.sum_of(mut r: ExprReader, mut k: Comms) -> Expr fails { Fail } {
+    let a = r.product_of(mut k)?
+    while true {
+        let op: Op = if r.take("+") { .Add } else if r.take("-") { .Sub } else { break }
+        let b = r.product_of(mut k)?
+        a = r.join(op, move a, move b, k)?
+    }
+    a
+}
+
+priv fn ExprReader.product_of(mut r: ExprReader, mut k: Comms) -> Expr fails { Fail } {
+    let a = r.one(mut k)?
+    while true {
+        let op: Op = if r.take("*") { .Mul } else if r.take("/") { .Div } else { break }
+        let b = r.one(mut k)?
+        a = r.join(op, move a, move b, k)?
+    }
+    a
+}
+
+/// What stands up to a mark, with a backslash before a mark that is part of it.
+priv fn ExprReader.until(mut r: ExprReader, mark: u32) -> str fails { Fail } {
+    let out: str = ""
+    let i = r.at + 1
+    while i < r.all.len() {
+        let c = std.text.decode_char(r.all, i)
+        i += c.len
+        if c.c == mark {
+            r.at = white_end(r.all, i)
+            return out
+        }
+        if c.c == '\\' && i < r.all.len() {
+            let next = std.text.decode_char(r.all, i)
+            i += next.len
+            if next.c != mark { out.push("\\") }
+            out.push_scalar(next.c)
+        } else {
+            out.push_scalar(c.c)
+        }
+    }
+    fail r.unexpected()
+}
+
+priv fn ExprReader.amount(mut r: ExprReader, mut k: Comms) -> Expr fails { Fail } {
+    // "10 and" is no amount of a commodity called "and".
+    let end = r.at
+    while end < r.all.len() && (starts_digit(r.all, end) || r.all.byte(end) == ',' || r.all.byte(end) == '.') { end += 1 }
+    let from = white_end(r.all, end)
+    let word: view str = r.all[from..name_stop(r.all, from)]
+    if end == r.at || !(word == "and" || word == "or" || word == "not") { end = r.all.len() }
+    let read = k.read(r.all[r.at..end], r.tells) catch { e => fail wrong_expr(e.message()) }
+    r.at = white_end(r.all, r.at + read.end)
+    .Const(.Amount(Amount { n: read.n, c: read.c }))
+}
+
+priv fn ExprReader.inside(mut r: ExprReader, mut k: Comms) -> Expr fails { Fail } {
+    let e = r.any_of(mut k)?
+    if !r.take(")") { fail r.unexpected() }
+    e
+}
+
+priv fn ExprReader.one(mut r: ExprReader, mut k: Comms) -> Expr fails { Fail } {
+    r.at = white_end(r.all, r.at)
+    if r.at == r.all.len() { fail r.unexpected() }
+    let c = r.all.byte(r.at)
+    match c {
+        '(' => {
+            let _ = r.take("(")
+            r.inside(mut k)?
+        }
+        '-' => {
+            let odd = false
+            while r.take("-") { odd = !odd }
+            let e = r.one(mut k)?
+            if !odd { return e }
+            r.count()?
+            if e is .Const(v) {
+                let n = number_of(v)?
+                return .Const(.Amount(Amount { n: n.n.neg(), c: n.c }))
+            }
+            .Neg(Box.new(move e))
+        }
+        '"' | '\'' => {
+            // A symbol in quotes with its number.
+            if c == '"' {
+                let end = std.text.find_byte_in(r.all, r.at + 1, r.all.len(), '"')
+                if end < r.all.len() && starts_digit(r.all, white_end(r.all, end + 1)) { return r.amount(mut k)? }
+            }
+            .Const(.Text(r.until(c.to_u32())?))
+        }
+        '/' => .Const(.Pattern(pattern(r.until('/')?)?)),
+        '[' => {
+            let d = parse_day(r.until(']')?, r.now) catch { e => fail wrong_expr(e.message()) }
+            .Const(.Date(d))
+        }
+        ')' | ']' | '=' | '<' | '>' | '*' | '&' | '|' | '{' | '}' | ',' | '.' | ';' => fail r.unexpected(),
+        _ => if is_name_byte(c) && !starts_digit(r.all, r.at) { r.named(mut k)? } else { r.amount(mut k)? },
+    }
+}
+
+priv const FIELDS: [(str, Field); 14] = [
+    ("amount", .Amount), ("quantity", .Quantity), ("commodity", .Commodity), ("account", .Account), ("payee", .Payee),
+    ("note", .Note), ("code", .Code), ("date", .Date), ("cleared", .Cleared), ("pending", .Pending),
+    ("uncleared", .Uncleared), ("real", .Real), ("virtual", .Virtual), ("depth", .Depth),
+]
+
+priv fn ExprReader.named(mut r: ExprReader, mut k: Comms) -> Expr fails { Fail } {
+    let end = name_stop(r.all, r.at)
+    // A symbol with its number.
+    if starts_digit(r.all, white_end(r.all, end)) { return r.amount(mut k)? }
+    let name = r.all[r.at..end]
+    r.at = end
+    for f in FIELDS {
+        if f.0 == name { return .Field(f.1) }
+    }
+    if name == "today" { return .Const(.Date(r.now.today)) }
+    if name == "true" || name == "false" { return .Const(.Yes(name == "true")) }
+    if !(name == "abs" || name == "has_tag" || name == "tag") || !r.take("(") {
+        fail wrong_expr("Unknown name \"${clip(name, 60)}\" in the expression \"${r.shown()}\"")
+    }
+    let e = r.inside(mut k)?
+    if name == "abs" {
+        r.count()?
+        if e is .Const(v) {
+            let n = number_of(v)?
+            return .Const(.Amount(Amount { n: n.n.abs(), c: n.c }))
+        }
+        return .Abs(Box.new(move e))
+    }
+    let p = if e is .Const(.Pattern(p)) { p.clone() } else if e is .Const(.Text(s)) { exact_pattern(s)? } else {
+        fail wrong_expr("$name() takes a /pattern/ or a \"name\"")
+    }
+    r.count()?
+    if name == "tag" { .TagValue(p) } else { .Tag(TagPattern { name: p, value: .None }) }
+}
+
+// --- queries ------------------------------------------------------------------
+
+/// What can stand before the slash of a pattern.
+priv fn is_mark(c: u32) -> bool { c == '(' || c == '!' || c == '@' || c == '%' || c == '=' || c == '#' }
+
 /// Words, where quotes and slashes keep together what is between them.
-pub fn split_words(s: str) -> Vec<str> { [] }
+pub fn split_words(s: str) -> Vec<str> {
+    let all: Vec<str> = []
+    let word: str = ""
+    let only_marks = true
+    let open: u32 = 0
+    let any = false
+    for ch in s.chars() {
+        let c: u32 = ch
+        if open == 0 && std.text.is_whitespace(ch) {
+            if any { all.push(std.mem.take(mut word)) }
+            any = false
+            only_marks = true
+            continue
+        }
+        any = true
+        if open == 0 {
+            if c == '\'' || c == '"' || c == '/' && only_marks { open = c }
+            if c == '\'' || c == '"' { continue }
+        } else if c == open {
+            open = 0
+            if c != '/' { continue }
+        }
+        word.push_scalar(c)
+        only_marks = only_marks && is_mark(c)
+    }
+    if any { all.push(word) }
+    all
+}
+
+priv struct QueryReader {
+    words: Vec<str>
+    at: u64
+    now: Now
+    depth: u64
+}
 
 /// None if there are no words, and all are meant.
 pub fn query(words: Vec<str>, mut k: Comms, now: Now) -> Option<Expr> fails { Fail } {
-    fail failed("other", "not written yet")
+    let q = QueryReader { words: [], at: 0, now, depth: 0 }
+    let keep = false
+    for a in words {
+        // An expression stays as it is.
+        let kept = keep
+        keep = a == "expr"
+        if kept {
+            q.words.push(a.clone())
+            continue
+        }
+        let from: u64 = 0
+        let to = a.len()
+        while from < to && a.byte(from) == '!' {
+            q.words.push("!")
+            from += 1
+        }
+        let close: u64 = 0
+        if from < to && a.byte(from) != '/' {
+            // A pattern can have parentheses of its own, which are pairs.
+            let open = std.text.count(a, "(").to_i64() - std.text.count(a, ")").to_i64()
+            while open > 0 && from < to && a.byte(from) == '(' {
+                q.words.push("(")
+                from += 1
+                open -= 1
+            }
+            while open < 0 && from < to && a.byte(to - 1) == ')' {
+                close += 1
+                to -= 1
+                open += 1
+            }
+        }
+        if from < to { q.words.push(a[from..to].clone()) }
+        for _ in 0..close { q.words.push(")") }
+    }
+    if q.words.is_empty() { return .None }
+    let e = q.any_of(mut k)?
+    if q.at < q.words.len() { fail wrong_expr("Unexpected \"${clip(q.words[q.at], 60)}\" in the query") }
+    .Some(e)
+}
+
+/// Take one of two spellings, if it is next.
+priv fn QueryReader.take(mut q: QueryReader, a: str, or: str) -> bool {
+    let there = q.at < q.words.len() && (q.words[q.at] == a || q.words[q.at] == or)
+    if there { q.at += 1 }
+    there
+}
+
+priv fn QueryReader.any_of(mut q: QueryReader, mut k: Comms) -> Expr fails { Fail } {
+    q.depth += 1
+    if q.depth > 60 { fail wrong_expr("The query is nested too deeply") }
+    let first = q.all_of(mut k)?
+    let all: Vec<Expr> = []
+    while q.take("or", "|") || q.at < q.words.len() && q.words[q.at] != ")" { all.push(q.all_of(mut k)?) }
+    q.depth -= 1
+    if all.is_empty() { return first }
+    let _ = try all.insert(0, move first)
+    .Any(all)
+}
+
+priv fn QueryReader.all_of(mut q: QueryReader, mut k: Comms) -> Expr fails { Fail } {
+    let first = q.not_one(mut k)?
+    let all: Vec<Expr> = []
+    while q.take("and", "&") { all.push(q.not_one(mut k)?) }
+    if all.is_empty() { return first }
+    let _ = try all.insert(0, move first)
+    .All(all)
+}
+
+priv fn QueryReader.not_one(mut q: QueryReader, mut k: Comms) -> Expr fails { Fail } {
+    let odd = false
+    while q.take("not", "!") { odd = !odd }
+    let e = q.one(mut k)?
+    if odd { .Not(Box.new(move e)) } else { e }
+}
+
+/// The next word, which has to follow that one.
+priv fn QueryReader.next(mut q: QueryReader, after: str) -> str fails { Fail } {
+    if q.at >= q.words.len() { fail wrong_expr("The query ends where something should follow \"$after\"") }
+    q.at += 1
+    q.words[q.at - 1].clone()
+}
+
+priv fn QueryReader.one(mut q: QueryReader, mut k: Comms) -> Expr fails { Fail } {
+    let before: str = if q.at == 0 { "not" } else { clip(q.words[q.at - 1], 60).to_owned() }
+    let w = q.next(before)?
+    match w {
+        "(" => {
+            let e = q.any_of(mut k)?
+            if !q.take(")", ")") { fail wrong_expr("A \")\" is missing in the query") }
+            return e
+        }
+        ")" | "and" | "or" | "&" | "|" => fail wrong_expr("Unexpected \"$w\" in the query"),
+        "expr" => {
+            let e = q.next("expr")?
+            return parse_expr(e, mut k, q.now)?
+        }
+        _ => {}
+    }
+    let first = w.byte(0)
+    let marked = first == '@' || first == '%' || first == '=' || first == '#'
+    let kind: u8 = match w {
+        "account" => 'a',
+        "payee" | "desc" => '@',
+        "tag" | "meta" => '%',
+        "note" => '=',
+        "code" => '#',
+        _ => if marked { first } else { 0 },
+    }
+    let text: str = if kind == 0 { w.clone() } else if marked && w.len() > 1 { w[1..].clone() } else { q.next(w)? }
+    match kind {
+        '@' => .Payee(bare_pattern(text)?),
+        '=' => .Note(bare_pattern(text)?),
+        '#' => .Code(bare_pattern(text)?),
+        '%' => {
+            let at = std.text.find_byte_in(text, 0, text.len(), '=')
+            let value: Option<Pattern> = .None
+            let name = bare_pattern(text[0..at])?
+            if at < text.len() { value = .Some(bare_pattern(text[at + 1..])?) }
+            .Tag(TagPattern { name, value })
+        }
+        _ => .Account(AccountPattern { pattern: bare_pattern(text)?, known: [] }),
+    }
+}
+
+/// Without the slashes or quotes around it.
+priv fn bare_pattern(s: str) -> Pattern fails { Fail } {
+    let n = s.len()
+    if n > 1 && s.byte(0) == s.byte(n - 1) && (s.byte(0) == '/' || s.byte(0) == '"' || s.byte(0) == '\'') {
+        return pattern(s[1..n - 1])?
+    }
+    pattern(s)?
 }
