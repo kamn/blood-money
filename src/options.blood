@@ -282,7 +282,7 @@ pub fn io_text(kind: std.sys.IoKind) -> str {
         .UnexpectedEof => return kind.message(),
         .Other(code) => code,
     }
-    "${kind.message()} (os error $code)"
+    os_error(std.os.Errno { code })
 }
 
 /// Without the white space at its end, that of other scripts too.
