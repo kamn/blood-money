@@ -1,0 +1,34 @@
+// whole PROGRAM [PART...]: try the built program from outside. Parts are examples, errors; all of them if none is named.
+// Run it in the folder of the project. SEED= and RUNS= try others and more. "update" writes cases.txt again.
+namespace whole
+
+const PARTS: [str; 2] = ["examples", "errors"]
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.is_empty() {
+            std.sys.Stdio.eprintln("whole PROGRAM [PART...]")
+            return 2
+        }
+        let place = std.r#test.TempDir.with_prefix("whole")?
+        defer std.r#test.TempDir.close_quiet(move place)
+        let dir = std.path.resolve(place.path())?
+        let program = std.path.resolve(args[0])?
+        let failed = false
+        for part in PARTS {
+            let wanted = args.len() == 1
+            for i in 1..args.len() { if args[i] == part || args[i] == "update" && part == "examples" { wanted = true } }
+            if !wanted { continue }
+            let p = trial.Place.make(program, "$dir/$part", "--args-only --now 2024/06/15")?
+            let score = match part {
+                "examples" => examples(p, "tests/cases.txt", trial.among("update", args))?
+                _ => errors(p, "tests/errors.txt")?
+            }
+            for i in 0..score.bad.len() { if i < 5 { std.sys.Stdio.write_out("${score.bad[i]}\n\n")? } }
+            std.sys.Stdio.write_out("$part: ${score.tried} checks, ${score.bad.len()} wrong\n")?
+            if !score.bad.is_empty() { failed = true }
+        }
+        if failed { 1 } else { 0 }
+    }
+}

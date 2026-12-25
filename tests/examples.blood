@@ -1,0 +1,52 @@
+// The examples of cases.txt, and the mistakes of errors.txt.
+namespace whole
+
+/// `### name` starts a journal, `$ args` runs on it and is followed by the output. `$ !args` marks where
+/// ledger gives something else, on purpose. With `update` the file is written again with what comes out.
+fn examples(p: trial.Place, file: str, update: bool) -> trial.Score needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let score = trial.Score { bad: [] }
+    let now: str = ""
+    let cases = "\n${std.sys.Fs.read_text(file)?}".split("\n### ")
+    for k in 1..cases.len() {
+        let parts = cases[k].split("\n$$ ")
+        let name = trial.before(parts[0], "\n")
+        p.put("j", if trial.cut(parts[0], "\n") is .Some(c) { "${c.1}\n" } else { "\n" })?
+        now.push("### ${parts[0]}")
+        for i in 1..parts.len() {
+            let args = trial.before(parts[i], "\n")
+            let want = if trial.cut(parts[i], "\n") is .Some(c) { trial.unended(c.1) } else { "" }
+            let a = p.say("-f j ${if args.starts_with("!") { args[1..] } else { args }}")?
+            let got = trial.unended(a.all())
+            if !a.ok { got.push("${if got.is_empty() { "" } else { "\n" }}[exit ${a.status}]") }
+            score.same("$name: $$ $args", got, want)
+            now.push("\n$$ $args\n$got")
+        }
+        now.push("\n")
+    }
+    if update { std.sys.Fs.write(file, std.bytes.of_str(now))? }
+    score
+}
+
+/// `$ args => CODE LINE ...`: these mistakes are found, on these lines (- for none), in this order.
+fn errors(p: trial.Place, file: str) -> trial.Score needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let score = trial.Score { bad: [] }
+    let cases = "\n${std.sys.Fs.read_text(file)?}".split("\n### ")
+    for k in 1..cases.len() {
+        let parts = cases[k].split("\n$$ ")
+        let .Some(head) = trial.cut(parts[0], "\n") else { continue }
+        p.put("j", "${head.1}\n")?
+        for i in 1..parts.len() {
+            let .Some(part) = trial.cut(parts[i].trim(), " => ") else { continue }
+            let a = p.say("-f j --json ${part.0}")?
+            let got: Vec<str> = []
+            for l in a.err.lines() {
+                if !l.starts_with("{\"error\"") { continue }
+                let line = if trial.cut(l, "\"line\":") is .Some(c) { trial.before(trial.before(c.1, ","), "}") } else { "-" }
+                got.push("${trial.field(l, "code")} ${line.replace("null", "-")}")
+            }
+            score.same("${head.0}: $$ ${part.0}\n${a.all()}", std.text.join(got, " "), part.1)
+            score.check(!a.ok, "${head.0}: $$ ${part.0} has no mistake")
+        }
+    }
+    score
+}

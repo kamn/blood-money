@@ -171,3 +171,124 @@ pub fn quoted(args: [str]) -> str {
     }
     std.text.join(out, " ")
 }
+
+// --- one program in one folder --------------------------------------------------
+
+/// A folder with the files that the program is asked about.
+pub struct Place {
+    program: str
+    dir: str
+    /// Goes before the words of every question.
+    before: Vec<str>
+}
+
+pub struct Said {
+    ok: bool
+    status: str
+    out: str
+    err: str
+}
+
+pub fn Said.all(s: Said) -> str { "${s.out}${s.err}" }
+
+pub fn Place.make(program: str, dir: str, before: str) -> Place needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    Place { program: program.clone(), dir: dir.clone(), before: words(before) }
+}
+
+pub fn Place.put(p: Place, name: str, text: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("${p.dir}/$name", text.to_vec())?
+}
+
+pub fn Place.get(p: Place, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.text.from_utf8_lossy(std.sys.Fs.read("${p.dir}/$name")?)
+}
+
+/// Ask with words as a shell would take them.
+pub fn Place.say(p: Place, line: str) -> Said needs { std.sys.Process } fails { std.sys.IoError } { p.ask(words(line), "")? }
+
+/// The same, with something on standard input.
+pub fn Place.feed(p: Place, line: str, input: str) -> Said needs { std.sys.Process } fails { std.sys.IoError } { p.ask(words(line), input)? }
+
+pub fn Place.ask(p: Place, args: [str], input: str) -> Said needs { std.sys.Process } fails { std.sys.IoError } {
+    let all = p.before.clone()
+    for a in args { all.push(a.clone()) }
+    let a = ask(p.program, p.dir, all, if input.is_empty() { .None } else { .Some(std.bytes.of_str(input)) })?
+    // Where the folder is does not matter to anyone.
+    let folder = "${p.dir}/"
+    Said {
+        ok: a.status == "0"
+        status: a.status.clone()
+        out: std.text.from_utf8_lossy(a.out).replace(folder, "")
+        err: std.text.from_utf8_lossy(a.err).replace(folder, "")
+    }
+}
+
+/// As a shell splits them.
+pub fn words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word: str = ""
+    let begun = false
+    let open: u32 = 0
+    let plain = false
+    for x in line.chars() {
+        let c: u32 = x
+        if plain {
+            word.push_scalar(c)
+            plain = false
+        } else if open != 0 {
+            if c == open { open = 0 } else { word.push_scalar(c) }
+        } else if c == '\\' {
+            plain = true
+            begun = true
+        } else if c == '"' || c == '\'' {
+            open = c
+            begun = true
+        } else if c == ' ' {
+            if begun { out.push(std.mem.take(mut word)) }
+            begun = false
+        } else {
+            word.push_scalar(c)
+            begun = true
+        }
+    }
+    if begun { out.push(word) }
+    out
+}
+
+/// What was tried, and what went wrong.
+pub struct Score {
+    tried: u64 = 0
+    bad: Vec<str>
+}
+
+pub fn Score.check(mut s: Score, fine: bool, what: str) {
+    s.tried += 1
+    if !fine { s.bad.push(what.clone()) }
+}
+
+pub fn Score.same(mut s: Score, what: str, got: str, want: str) {
+    s.check(got == want, if got == want { "" } else { "$what\n--- want\n$want\n--- got\n$got" })
+}
+
+/// What stands before some text, and what after it.
+pub fn cut(s: str, at: str) -> Option<(str, str)> {
+    let i = s.find(at) catch { _ => return .None }
+    let first: str = s[..i].clone()
+    let rest: str = s[i + at.len()..].clone()
+    .Some((first, rest))
+}
+
+pub fn before(s: str, end: str) -> str { if cut(s, end) is .Some(c) { c.0.clone() } else { s.clone() } }
+
+/// The value of a field with text in a line of JSON, as it stands there.
+pub fn field(l: str, name: str) -> str { if cut(l, "\"$name\":\"") is .Some(c) { before(c.1, "\"") } else { "" } }
+
+pub fn times(s: str, what: str) -> u64 { s.split(what).len() - 1 }
+
+/// Without the ends of lines at its end.
+pub fn unended(s: str) -> str {
+    let n = s.len()
+    while n > 0 && s.byte(n - 1) == '\n' { n -= 1 }
+    s[..n].clone()
+}
