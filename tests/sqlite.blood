@@ -1,0 +1,132 @@
+// Random queries on random journals give what SQLite gives on the same rows, which are those of "register --json".
+// One commodity and whole numbers, as SQLite has no exact ones.
+namespace whole
+
+const NOTHING: str = "(null)"
+
+fn plain_journal(mut r: std.rand.Rng) -> str {
+    // Averages need more decimals than whole numbers have.
+    let out: str = "commodity USD\n    format 1000.000000000 USD\n"
+    for _ in 0..r.below(26) {
+        out.push("\n${2022 + r.below(3)}/${trial.two(1 + r.below(12))}/${trial.two(1 + r.below(28))} ")
+        out.push(trial.pick(mut r, ["", "* ", "! "]))
+        out.push(trial.pick(mut r, ["", "", "(12) ", "(a1) "]))
+        out.push(trial.pick(mut r, ["Café Zoë", "Shop", "shop", "Boss O'Neil", "50% off", "A_b", "12 Monkeys"]))
+        out.push("\n")
+        let all: Vec<i64> = []
+        let sum: i64 = 0
+        for _ in 0..1 + r.below(3) {
+            let n = [1i64, 5, 12, r.range_i64(1, 5000)][r.below(4)] * (if trial.once(mut r, 2) { 1 } else { -1 })
+            sum += n
+            all.push(n)
+        }
+        if sum != 0 { all.push(- sum) }
+        for n in all {
+            let account = trial.pick(mut r, ["Assets:Bank", "Assets:Cash", "Expenses:Food", "Expenses:Food:Out", "Income:Job", "Liabilities:Visa"])
+            out.push("    $account  $n USD${trial.pick(mut r, ["", "", "  ; lunch", "  ; Lunch", "  ; x y"])}\n")
+        }
+    }
+    out
+}
+
+/// A value of an answer in JSON as text. An amount is a list with one in it, or with none for zero.
+fn plain_value(v: std.json.Value) -> str {
+    if v.is_null() { return NOTHING }
+    if v.as_str() is .Some(s) { return s }
+    if !v.is_array() { return v.encode() }
+    if v.at_view(0) is .Some(a) { if a.get_view("quantity") is .Some(q) { return q.as_str() ?? "" } }
+    "0"
+}
+
+fn value_of(row: std.json.Value, name: str) -> str { if row.get_view(name) is .Some(v) { plain_value(v) } else { NOTHING } }
+
+fn quote(s: str) -> str { if s == NOTHING { "null" } else { "'${s.replace("'", "''")}'" } }
+
+/// The table of the postings, as SQLite takes it.
+fn table(register: str) -> str fails { std.json.Bad } {
+    let out: str = ""
+    for t in ["postings", "posts"] {
+        out.push("create table $t (date text, year integer, month text, payee text, code text, state text, account text, amount integer, quantity integer, commodity text, note text, file text, line integer);\n")
+    }
+    let rows = std.json.Value.parse(register)?
+    for i in 0..rows.len() {
+        let .Some(row) = rows.at_view(i) else { continue }
+        let date = value_of(row, "date")
+        let n = trial.before(value_of(row, "amount"), ".")
+        let values = "${quote(date)}, ${date[..4]}, '${date[..7]}', ${quote(value_of(row, "payee"))}, ${quote(value_of(row, "code"))}, ${quote(value_of(row, "state"))}, ${quote(value_of(row, "account"))}, $n, $n, 'USD', ${quote(value_of(row, "note"))}, ${quote(value_of(row, "file"))}, ${value_of(row, "line")}"
+        for t in ["postings", "posts"] { out.push("insert into $t values ($values);\n") }
+    }
+    out
+}
+
+/// The same text, or nearly the same number.
+fn equal(a: str, c: str) -> bool {
+    if a == c { return true }
+    let x = std.num.parse_f64(a) catch { _ => return false }
+    let y = std.num.parse_f64(c) catch { _ => return false }
+    let off = if x > y { x - y } else { y - x }
+    let size = if y < 0.0 { - y } else { y }
+    off <= 0.000001 * (if size > 1.0 { size } else { 1.0 })
+}
+
+fn sql(dir: str, program: str) -> trial.Score needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, std.sys.Env } {
+    let score = trial.Score { bad: [] }
+    let runs: Vec<u64> = []
+    for i in 0..setting("RUNS", 25) { runs.push(i) }
+    let seed = setting("SEED", 1)
+    let all = std.tasks.par_map(runs) { run =>
+        let own = trial.Score { bad: [] }
+        try {
+            let p = trial.Place.make(program, "$dir/sql/$run", "--args-only --now 2024/06/15")?
+            some_queries(p, seed * 1_000_003 + run, mut own)?
+        } catch {
+            std.sys.IoError { path, .. } => own.check(false, "cannot read, write or run $path")
+            std.json.Bad { .. } => own.check(false, "journal $run: no JSON")
+        }
+        own
+    }
+    for s in all {
+        score.tried += s.tried
+        for x in s.bad { score.bad.push(x.clone()) }
+    }
+    score
+}
+
+fn some_queries(p: trial.Place, seed: u64, mut score: trial.Score) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.json.Bad } {
+    let r = std.rand.seeded(seed)
+    let j = plain_journal(mut r)
+    p.put("j", j)?
+    let queries: Vec<str> = []
+    let script: str = ".mode list\n.separator \"|~|\" \"|;|\"\n.nullvalue \"$NOTHING\"\n${table(p.say("-f j register --json")?.out)?}"
+    for _ in 0..40 {
+        let q = trial.select(mut r)
+        script.push(".print |=|\n$q;\n")
+        queries.push(q)
+    }
+    let said = trial.ask("/usr/bin/sqlite3", p.dir, ["-batch"], .Some(std.bytes.of_str(script)))?
+    let answers = std.text.from_utf8_lossy(said.out).split("|=|\n")
+    if answers.len() != queries.len() + 1 {
+        score.check(false, "SQLite: ${std.text.from_utf8_lossy(said.err)}")
+        return
+    }
+    for i in 0..queries.len() {
+        let q = queries[i]
+        let rows = answers[i + 1].split("|;|")
+        let a = p.ask(["-f", "j", "sql", q.clone(), "--json"], "")?
+        let fine = a.ok
+        if a.ok {
+            let got = std.json.Value.parse(a.out)?
+            // There is a separator after each row.
+            fine = got.len() + 1 == rows.len()
+            for k in 0..got.len() {
+                if !fine { break }
+                let want = rows[k].split("|~|")
+                if got.at_view(k) is .Some(.Object { values, .. }) {
+                    fine = values.len() == want.len()
+                    for c in 0..want.len() { if fine && !equal(plain_value(values[c]), want[c]) { fine = false } }
+                }
+            }
+        }
+        score.check(fine, if fine { "" } else { "$q\n--- SQLite\n${answers[i + 1]}${std.text.from_utf8_lossy(said.err)}\n--- ours\n${a.all()}\n--- j\n$j" })
+    }
+}

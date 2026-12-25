@@ -1,0 +1,150 @@
+// Import, correct, reconcile, lock and add in every order, up to DEPTH of them: no row of the bank is counted twice or
+// held back for nothing, no locked day changes, and what is refused changes nothing.
+namespace whole
+
+const ROWS: [str; 3] = ["2024-03-04,COFFEE,-20.00", "2024-03-04,COFFEE,-20.00", "2024-03-06,COFFEE,-20.00"]
+const OPENING: str = "2024/01/01 Open\n    Assets:Bank  $$500.00\n    Equity\n"
+/// What a row takes from the bank, in cents.
+const COFFEE: i64 = 2000
+
+/// A journal, and how it came to be.
+struct State {
+    journal: str
+    trace: Vec<str>
+    /// An entry of the bank was taken back, so that its row may be missing.
+    undone: bool
+}
+
+struct Step {
+    to: State
+    bad: Vec<str>
+    said: str
+}
+
+fn is_locked(j: str) -> bool { j.contains("; Lock") }
+
+/// The entries up to the locked day, whatever their marks and spaces; none if no day is locked.
+fn locked_entries(j: str) -> str {
+    let out: Vec<str> = []
+    if is_locked(j) {
+        for e in j.replace("* ", "").replace(" ", "").split("\n\n") {
+            let t = e.trim()
+            if t.starts_with("2024") && t.len() >= 10 && t[..10] <= "2024/03/05" { out.push(t.clone()) }
+        }
+    }
+    out.sort()
+    std.text.join(out, "\n\n")
+}
+
+/// How much is gone from the bank.
+fn spent_of(p: trial.Place, j: str) -> i64 needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    p.put("j", j)?
+    let said = p.say("-f j bal Assets:Bank --json")?
+    let all = amounts_in(said.out)
+    50_000 - (if all.is_empty() { 0 } else { all[0].1 })
+}
+
+fn actions(j: str) -> Vec<str> {
+    let out: Vec<str> = ["import 1", "import 2", "import 3", "reconcile 1", "reconcile 2", "reconcile 3"]
+    if !j.contains("by hand") { out.push("hand 0") }
+    if !is_locked(j) { out.push("lock 0") }
+    let lines = j.split("\n")
+    for i in 0..lines.len() {
+        if !lines[i].starts_with("2024") || lines[i].contains("Open") || i + 1 < lines.len() && lines[i + 1].contains("Reverses") { continue }
+        out.push("sort ${i + 1}")
+        out.push("undo ${i + 1}")
+    }
+    out
+}
+
+fn follow(p: trial.Place, s: State) -> Vec<Step> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    for k in 1..4 { p.put("f$k.csv", "Date,Payee,Amount\n${std.text.join(ROWS[..k].to_vec(), "\n")}\n")? }
+    let out: Vec<Step> = []
+    let had = spent_of(p, s.journal)?
+    for a in actions(s.journal) {
+        let parts = a.split(" ")
+        let kind = parts[0]
+        let n = std.num.parse_i64(parts[1]) ?? 0
+        p.put("j", s.journal)?
+        let said = match kind {
+            "import" => p.say("-f j import f$n.csv --account Assets:Bank --json")?
+            "reconcile" => p.say("-f j reconcile f$n.csv --account Assets:Bank --balance ${500 - 20 * n} --json")?
+            "hand" => p.feed("-f j add", "2024/03/04 Coffee by hand\n    Expenses:Food  $$20.00\n    Assets:Bank\n")?
+            "lock" => p.say("-f j lock 2024/03/05")?
+            "sort" => p.feed("-f j correct $n", "2024/03/06 Coffee sorted ${s.trace.len()}\n    Expenses:Food  $$20.00\n    Assets:Bank\n")?
+            _ => p.say("-f j correct $n")?
+        }
+        let now = p.get("j")?
+        let bad: Vec<str> = []
+        let undone = s.undone || kind == "undo" && said.ok
+        if !said.ok && now != s.journal { bad.push("refused, but changed") }
+        if is_locked(s.journal) && locked_entries(now) != locked_entries(s.journal) { bad.push("a locked day changed") }
+        let have = spent_of(p, now)?
+        if kind == "sort" && said.ok && have != had { bad.push("sorting moved money") }
+        let want = n * COFFEE
+        if !undone && kind == "import" && said.ok {
+            let late: i64 = 0
+            let read = std.json.Value.parse(said.out) catch { _ => .Null }
+            if read.get_view("held_back") is .Some(held) {
+                for i in 0..held.len() { if held.at_view(i) is .Some(h) { if h.get_view("locked") is .Some(_) { late += COFFEE } } }
+            } else { bad.push("no word about what was held back") }
+            if have > std.num.max(want, had) { bad.push("counted twice") }
+            if have + late < want { bad.push("a row was held back for nothing") }
+        }
+        if !undone && kind == "reconcile" {
+            if said.ok && have < want { bad.push("agrees, though rows are missing") }
+            if !said.ok && have == want { bad.push("does not agree, though it is equal") }
+        }
+        let trace = s.trace.clone()
+        trace.push(a.clone())
+        out.push(Step { to: State { journal: now, trace, undone }, bad, said: said.all() })
+    }
+    out
+}
+
+fn orders(dir: str, program: str) -> trial.Score needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, std.sys.Env } fails { std.sys.IoError } {
+    let score = trial.Score { bad: [] }
+    let seen: Map<str, bool> = Map.new()
+    let known: Map<str, bool> = Map.new()
+    let level: Vec<State> = [State { journal: OPENING, trace: [], undone: false }]
+    for _ in 0..setting("DEPTH", 3) {
+        // Eight folders, so that no two look at the same one.
+        let lanes = std.tasks.par_map([0u64, 1, 2, 3, 4, 5, 6, 7]) { lane =>
+            let out: Vec<Step> = []
+            try {
+                let p = trial.Place.make(program, "$dir/orders/$lane", "--args-only --now 2024/06/15")?
+                let i = lane
+                while i < level.len() {
+                    for s in follow(p, level[i])? { out.push(s.clone()) }
+                    i += 8
+                }
+            } catch { std.sys.IoError { path, .. } => out.push(Step { to: level[0].clone(), bad: ["cannot read, write or run $path"], said: "" }) }
+            out
+        }
+        let next: Vec<State> = []
+        for steps in lanes {
+            for s in steps {
+                score.tried += 1
+                for x in s.bad {
+                    // One example of each kind, the first and so a shortest one.
+                    if known.lookup(x) is .Some(_) { continue }
+                    known.insert(x.clone(), true)
+                    score.bad.push("$x\n${std.text.join(s.to.trace, ", ")}\n${s.to.journal}\n> ${s.said}")
+                }
+                let key = "${s.to.undone} ${unnumbered(s.to.journal)}"
+                if seen.lookup(key) is .Some(_) { continue }
+                seen.insert(key, true)
+                next.push(s.to.clone())
+            }
+        }
+        level = next
+    }
+    score
+}
+
+/// "Coffee sorted 2" is the same as "Coffee sorted 1".
+fn unnumbered(j: str) -> str {
+    let out = j.clone()
+    for i in 0..10 { out = out.replace("sorted $i", "sorted") }
+    out
+}
