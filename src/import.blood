@@ -24,10 +24,7 @@ pub struct BankRules {
 }
 
 priv fn read_bank_text(file: str) -> str needs { std.sys.Fs } fails { Fail } {
-    let b = std.sys.Fs.read_os(path_of(file)) catch {
-        std.sys.IoError { kind, .. } => fail failed("file", "Cannot read \"$file\": ${io_text(kind)}")
-    }
-    let s = text_of(move b)
+    let s = text_of_file(file)?
     let mark = std.text.from_scalar(0xFEFF)
     let at: u64 = 0
     while std.text.matches_at(s, at, mark) { at += mark.len() }
@@ -60,15 +57,7 @@ pub fn bank_rules(o: Options) -> BankRules needs { std.sys.Fs } fails { Fail } {
 
 /// Whether the line of a rules file was understood.
 priv fn take_bank_rule(mut r: BankRules, l: view str) -> bool {
-    let end = l.len()
-    let at: u64 = 0
-    for c in l.chars() {
-        if std.text.is_whitespace(c) {
-            end = at
-            break
-        }
-        at += std.text.from_scalar(c).len()
-    }
+    let end = word_end(l, 0)
     let key: view str = l[0..end]
     let value = trim_white(l[end..])
     match key {
@@ -318,12 +307,6 @@ priv fn bank_amount(s: str, decimal_comma: bool, mut k: Comms) -> Option<Amount>
 priv fn is_group(len: u64, number: u64, is_last: bool) -> bool {
     if number > 1 { return len == 3 }
     is_last || len >= 1 && len <= 3
-}
-
-/// Without zeros at the end, so that 12.50 and 12.5 are the same row.
-priv fn short_number(n: Num) -> str {
-    let n = n.plain()
-    plain_text(n, n.places() ?? 0)
 }
 
 /// As one line that cannot turn into anything but a payee or a note.

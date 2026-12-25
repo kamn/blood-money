@@ -577,7 +577,7 @@ pub fn parse_expr_as(s: view str, mut k: Comms, now: Now, tells: Tells) -> Expr 
     e
 }
 
-priv fn is_name_byte(c: u8) -> bool { c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' }
+priv fn is_name_byte(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' }
 
 /// Where the name that starts here ends.
 priv fn name_run(s: str, from: u64) -> u64 {
@@ -586,7 +586,7 @@ priv fn name_run(s: str, from: u64) -> u64 {
     i
 }
 
-priv fn starts_digit(s: str, at: u64) -> bool { at < s.len() && s.byte(at) >= '0' && s.byte(at) <= '9' }
+priv fn starts_digit(s: str, at: u64) -> bool { at < s.len() && std.text.is_ascii_digit(s.byte(at)) }
 
 priv fn wrong_expr(why: str) -> Fail { failed("bad-expression", why) }
 

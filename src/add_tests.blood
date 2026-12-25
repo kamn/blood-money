@@ -17,11 +17,11 @@ test "entries are found again in what they were written as" {
         assert entries_in("$text\n") == all && entries_in(text.replace("\n", "\r\n")) == all
         let starts: u64 = 0
         for l in text.lines() {
-            if starts_with_digit(l) { starts += 1 }
+            if starts_digit(l, 0) { starts += 1 }
         }
         assert all.len() == starts
         for e in all {
-            for l in e.lines() { assert !l.is_empty() && trim_tail(l) == l }
+            for l in e.lines() { assert !l.is_empty() && trim_white_end(l) == l }
         }
     }
 }

@@ -270,25 +270,6 @@ pub fn full_path(s: view str) -> str needs { std.sys.Fs } {
     if dir.ends_with("/") { "$dir$name" } else { "$dir/$name" }
 }
 
-/// What the system says about a failure, with its number.
-priv fn system_says(kind: std.sys.IoKind) -> str {
-    let code = match kind {
-        .NotFound => std.os.ENOENT,
-        .Denied => std.os.EACCES,
-        .Exists => std.os.EEXIST,
-        .NotDir => std.os.ENOTDIR,
-        .IsDir => std.os.EISDIR,
-        .NotEmpty => std.os.ENOTEMPTY,
-        .Invalid => std.os.EINVAL,
-        .TimedOut => std.os.ETIMEDOUT,
-        .BrokenPipe => std.os.EPIPE,
-        .WouldBlock => std.os.EAGAIN,
-        .UnexpectedEof => 0,
-        .Other(code) => code,
-    }
-    "${kind.message()} (os error $code)"
-}
-
 priv fn bytes_of_file(name: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if name == "-" { return std.bytes.Bytes.into_vec(std.sys.Stdio.read_all_bytes(std.u64.MAX)?) }
     std.sys.Fs.read_os(path_of(name))?
@@ -301,7 +282,7 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Fail } {
         .Some(b) => b,
         .None => bytes_of_file(name) catch {
             std.sys.IoError { kind, .. } => {
-                fail failed("file", "Cannot read journal file \"$path\": ${system_says(kind)}")
+                fail failed("file", "Cannot read journal file \"$path\": ${io_text(kind)}")
             }
         },
     }

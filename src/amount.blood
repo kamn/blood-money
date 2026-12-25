@@ -107,8 +107,6 @@ priv fn is_reserved(c: u8) -> bool {
     }
 }
 
-priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
-
 pub fn Comms.new() -> Comms {
     let k = Comms {
         list: [], lots_paid: [], names: Map.new(), lots: Map.new(), last: PLAIN, default_comm: .None, unround: false
@@ -331,6 +329,12 @@ pub fn plain_text(n: Num, places: u32) -> str {
     b.to_str() ?? ""
 }
 
+/// Without zeros at the end, so that 12.50 and 12.5 are the same.
+pub fn short_number(n: Num) -> str {
+    let n = n.plain()
+    plain_text(n, n.places() ?? 0)
+}
+
 /// The number of decimals that shows all of it, but no more than `most`.
 priv fn places_up_to(n: Num, most: u32) -> u32 { n.round(most).plain().places() ?? 0 }
 
@@ -383,7 +387,7 @@ pub fn Comms.read(mut k: Comms, all: str, tells: Tells) -> Read fails { Fail } {
     }
     let look = Look { seen: true }
     let symbol: Option<Symbol> = .None
-    if i >= b.len() || !is_digit(b[i]) {
+    if i >= b.len() || !std.text.is_ascii_digit(b[i]) {
         let s = read_symbol(all, i)?
         i = skip_blank(b, s.end)
         look.space = i > s.end
@@ -391,13 +395,13 @@ pub fn Comms.read(mut k: Comms, all: str, tells: Tells) -> Read fails { Fail } {
             negative = true
             i += 1
         }
-        if i >= b.len() || !is_digit(b[i]) {
+        if i >= b.len() || !std.text.is_ascii_digit(b[i]) {
             fail failed("bad-amount", "No quantity specified in amount \"${clip(trim_white(all), 60)}\"")
         }
         symbol = .Some(s)
     }
     let start = i
-    while i < b.len() && (is_digit(b[i]) || b[i] == '.' || b[i] == ',') { i += 1 }
+    while i < b.len() && (std.text.is_ascii_digit(b[i]) || b[i] == '.' || b[i] == ',') { i += 1 }
     let stop = i
     if symbol is .None {
         let at = skip_blank(b, i)
@@ -484,7 +488,7 @@ priv fn read_number(all: str, from: u64, to: u64, comma: bool, mut look: Look) -
         let part: u64 = 0
         let good = true
         for i in 0..end {
-            if is_digit(b[i]) {
+            if std.text.is_ascii_digit(b[i]) {
                 part += 1
                 continue
             }
@@ -507,13 +511,13 @@ priv fn read_number(all: str, from: u64, to: u64, comma: bool, mut look: Look) -
     if b.len() <= 18 {
         let n: i64 = 0
         for c in b {
-            if is_digit(c) { n = n * 10 + (c - '0').to_i64() }
+            if std.text.is_ascii_digit(c) { n = n * 10 + (c - '0').to_i64() }
         }
         return Num.Dec(n, decimals.to_u8())
     }
     let digits: Vec<u8> = []
     for c in b {
-        if is_digit(c) { digits.push(c) }
+        if std.text.is_ascii_digit(c) { digits.push(c) }
     }
     num_of_digits(digits, decimals, false)
 }

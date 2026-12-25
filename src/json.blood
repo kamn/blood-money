@@ -64,11 +64,7 @@ priv struct TagLine {
 /// Whether a line of a note begins with tags, and is not to be repeated.
 priv fn is_tag_line(l: view str) -> bool {
     let b: [u8] = l
-    let end: u64 = 0
-    for c in l.chars() {
-        if std.text.is_whitespace(c) { break }
-        end += std.text.from_scalar(c).len()
-    }
+    let end = word_end(l, 0)
     end > 1 && b[end - 1] == ':' && (b[0] != ':' || end == b.len())
 }
 

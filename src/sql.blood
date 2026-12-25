@@ -53,21 +53,6 @@ priv fn sql_mixed(k: Comms, what: str, a: Comm, b: Comm) -> Fail {
     )
 }
 
-priv fn sql_digits(n: Num) -> str {
-    let n = n.plain()
-    plain_text(n, n.places() ?? 0)
-}
-
-priv fn sql_trim_end(s: str) -> view str {
-    let end = s.len()
-    while end > 0 {
-        let at = std.text.char_start_before(s, end)
-        if !std.text.is_whitespace(std.text.decode_char(s, at).c) { break }
-        end = at
-    }
-    s[..end]
-}
-
 priv fn sql_leading(s: str) -> SqlNumber { sql_number(s[white_end(s, 0)..]) }
 
 /// For arithmetic: a text counts for the number it starts with.
@@ -98,7 +83,7 @@ priv fn sql_single(k: Comms, s: Sum, what: str) -> Num fails { Fail } {
 pub fn sql_text(k: Comms, v: SqlVal) -> str {
     match v {
         .Null => "",
-        .Num(n, _) => if n.places() is .Some(_) { sql_digits(n) } else { k.quantity(n, PLAIN) },
+        .Num(n, _) => if n.places() is .Some(_) { short_number(n) } else { k.quantity(n, PLAIN) },
         .Amount(s, _) => {
             let all = [k.text(a.n, a.c) for a in s.sorted(k)]
             if all.is_empty() { "0" } else { std.text.join(all, ", ") }
@@ -360,7 +345,7 @@ const SQL_FAR: i64 = 2_305_843_009_213_693_952
 priv fn sql_whole(name: str, v: SqlVal) -> i64 fails { Fail } {
     let v = sql_as_number(v.clone())
     let .Num(n, _) = v else { fail failed("bad-query", "$name needs a plain number there, not an amount") }
-    let s = sql_digits(n)
+    let s = short_number(n)
     let end = std.text.find(s, ".") ?? s.len()
     let far = if n.sign() < 0 { 0 - SQL_FAR } else { SQL_FAR }
     std.num.clamp(std.text.parse_i64(s[..end]) ?? far, 0 - SQL_FAR, SQL_FAR)
@@ -646,7 +631,7 @@ pub fn sql_show(k: Comms, q: SqlQuery, all: Vec<SqlLine>, json: bool, mut out: s
             if c > 0 { b.push_str("  ") }
             justify(mut b, l[c], widths[c], right[c])
         }
-        out.push_str(sql_trim_end(b.to_str() ?? ""))
+        out.push_str(trim_white_end(b.to_str() ?? ""))
         out.push_byte('\n')
         spill(mut out)?
     }

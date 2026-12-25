@@ -4,36 +4,18 @@ namespace money
 /// Milliseconds to wait for standard input to begin.
 priv const PATIENCE: i32 = 10_000
 
-/// Without the spaces at its end, those of other scripts too.
-priv fn trim_tail(s: view str) -> view str {
-    let n = s.len()
-    loop {
-        n = s[0..n].trim_end_view().len()
-        if n == 0 { break }
-        let from = s.floor_char_boundary(n - 1)
-        if !std.text.is_whitespace(std.text.decode_char(s, from).c) { break }
-        n = from
-    }
-    s[0..n]
-}
-
-priv fn starts_with_digit(s: str) -> bool {
-    let b: [u8] = s
-    b.len() > 0 && b[0] >= '0' && b[0] <= '9'
-}
-
 /// Each dated entry of a text, without the space at line ends.
 priv fn each_entry(text: str, f: str -> () from { f }) {
     let e: str = ""
     let lines = std.text.lines_views(text)
     for l in lines {
-        if starts_with_digit(l) {
+        if starts_digit(l, 0) {
             if !e.is_empty() { f(e) }
             e.clear()
-            e.push(trim_tail(l))
-        } else if !e.is_empty() && (l.starts_with(" ") || l.starts_with("\t")) && !trim_tail(l).is_empty() {
+            e.push(trim_white_end(l))
+        } else if !e.is_empty() && (l.starts_with(" ") || l.starts_with("\t")) && !trim_white_end(l).is_empty() {
             e.push("\n")
-            e.push(trim_tail(l))
+            e.push(trim_white_end(l))
         } else if !e.is_empty() {
             f(e)
             e.clear()
@@ -78,11 +60,11 @@ priv fn given_entries() -> NewEntries needs { std.os.Libc } fails { Fail } {
     }
     // Anything else, such as an open "comment", could change what other entries mean.
     for l in lines {
-        if trim_tail(l).is_empty() || starts_with_digit(l) || " \t;#%|*".contains(l[0..l.floor_char_boundary(1)]) && l.byte(0) < 0x80 { continue }
+        if trim_white_end(l).is_empty() || starts_digit(l, 0) || " \t;#%|*".contains(l[0..l.floor_char_boundary(1)]) && l.byte(0) < 0x80 { continue }
         fail failed("not-an-entry", "Only dated entries can be saved, not \"$l\"")
     }
     let all = entries_in(given)
-    if all.is_empty() && !trim_tail(given).is_empty() { fail failed("not-an-entry", "No entries on standard input") }
+    if all.is_empty() && !trim_white_end(given).is_empty() { fail failed("not-an-entry", "No entries on standard input") }
     NewEntries { text: new, all }
 }
 
@@ -173,7 +155,7 @@ pub fn in_note(s: str) -> str { s.replace("[", "(").replace("]", ")") }
 /// What the tags call an entry: its day and payee. Which of several is meant shows from the amounts.
 pub fn entry_name(j: Journal, x: Xact) -> str {
     let name = in_note("${written(x.date)} ${j.s(x.payee)}")
-    trim_tail(name).to_owned()
+    trim_white_end(name).to_owned()
 }
 
 /// What they were called at first. ponytail: only for journals with such tags, drop it one day.
