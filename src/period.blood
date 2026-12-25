@@ -251,7 +251,8 @@ pub fn parse_period(s: str, now: Now) -> Period fails { Fail } {
     let from = white_end(s, 0)
     while from < s.len() {
         let to = word_end(s, from)
-        words.push(std.text.lower(s[from..to]).replace("İ", "i\u{307}"))
+        let w = s[from..to].clone()
+        words.push(std.text.lower(w.replace("İ", "i\u{307}")))
         from = white_end(s, to)
     }
     let p = Period {}
