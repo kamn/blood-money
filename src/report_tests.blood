@@ -260,3 +260,91 @@ test "prices, the last of each day" {
         assert report_of(s, "prices usd")? == ""
     }
 }
+
+/// Entries with what the columns and the notes have to get right: wide amounts, long names, rules, two commodities.
+priv const LOOKS: str = r##"= /Food/
+    (Plan:Food)  1
+
+2024/01/02 Shop
+    Expenses:Food  $5.00
+    Assets:Bank:Everyday account with a long name
+2024/01/05 Trip
+    Assets:Cash  10 EUR
+    Assets:Cash  $1,000,000,000.00
+    Equity:Open
+2024/02/10 Zero
+    A  $0
+    B  $2.00
+    (Goal)  $3.00
+    C
+2024/02/11 Alone
+    (Goal)  $4.00
+"##
+
+/// Each command with what it says about them.
+priv const LOOKED: [(str, str); 5] = [
+    ("balance", r##"     $999,999,995.00
+              10 EUR  Assets
+              $-5.00    Bank:Everyday account with a long name
+   $1,000,000,000.00
+              10 EUR    Cash
+               $2.00  B
+              $-2.00  C
+  $-1,000,000,000.00
+             -10 EUR  Equity:Open
+               $5.00  Expenses:Food
+               $7.00  Goal
+               $5.00  Plan:Food
+--------------------
+              $12.00
+"##),
+    ("register", r##"24-Jan-02 Shop                  Expenses:Food                 $5.00        $5.00
+                                ..unt with a long name       $-5.00            0
+                                (Plan:Food)                   $5.00        $5.00
+24-Jan-05 Trip                  Assets:Cash                  10 EUR        $5.00
+                                                                          10 EUR
+                                Assets:Cash            $1,000,000,000.00 $1,000,000,005.00
+                                                                          10 EUR
+                                Equity:Open            $-1,000,000,000.00        $5.00
+                                                                          10 EUR
+                                Equity:Open                 -10 EUR        $5.00
+24-Feb-10 Zero                  B                             $2.00        $7.00
+                                (Goal)                        $3.00       $10.00
+                                C                            $-2.00        $8.00
+24-Feb-11 Alone                 (Goal)                        $4.00       $12.00
+"##),
+    ("register --collapse", r##"24-Jan-02 Shop                  <Total>                       $5.00        $5.00
+24-Feb-10 Zero                  <Total>                       $3.00        $8.00
+24-Feb-11 Alone                 (Goal)                        $4.00       $12.00
+"##),
+    ("csv @Zero", r##""2024/02/10","","Zero","B","$","2","",""
+"2024/02/10","","Zero","(Goal)","$","3","",""
+"2024/02/10","","Zero","C","$","-2","",""
+"##),
+    ("print @Shop", r##"2024/01/02 Shop
+    Expenses:Food                                       $5.00
+    Assets:Bank:Everyday account with a long name
+"##),
+]
+
+test "reports as they look" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        for (words, said) in LOOKED { assert report_of(LOOKS, words)? == said }
+    }
+}
+
+test "what other prices change is told as JSON, too, once something is shown" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        let s = "P 2024/01/01 EUR $$1\nP 2024/02/01 EUR $$2\n2024/01/02 x\n    (A)  1 EUR\n"
+        assert std.text.count(report_of(s, "register -V --json")?, "Commodities revalued") == 1
+        assert std.text.count(report_of(s, "register -V")?, "Commodities revalued") == 1
+        assert report_of(s, "register -V --json Nobody")? == "[]\n"
+    }
+}
+
+test "accounts that differ by brackets alone are one in a period" {
+    let j = Journal.new(Now { today: day_of(2024, 1, 1), week_start: 0 }, false)
+    for a in ["Bank)", "A", "Bank", "(Bank])"] { j.add_account(a)? }
+    let p = period_names(j)
+    assert p.names == ["A", "Bank"] && p.of == [1, 0, 1, 1]
+}
