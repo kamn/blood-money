@@ -11,15 +11,10 @@ pub enum SqlVal {
     Text(str)
 }
 
-/// What a posting has of one commodity.
-@derive(Copy)
-pub struct SqlPlace {
+/// What a posting has of one commodity, with the places of its entry and of itself.
+pub struct SqlRow {
     x: u32
     p: u32
-}
-
-pub struct SqlRow {
-    at: SqlPlace
     n: Num
     c: Comm
     /// Without its lot.
@@ -63,17 +58,6 @@ priv fn sql_digits(n: Num) -> str {
     plain_text(n, n.places() ?? 0)
 }
 
-/// Without the spaces before it, those that are not ASCII too.
-priv fn sql_trim_start(s: str) -> view str {
-    let at: u64 = 0
-    while at < s.len() {
-        let d = std.text.decode_char(s, at)
-        if !std.text.is_whitespace(d.c) { break }
-        at += d.len
-    }
-    s[at..]
-}
-
 priv fn sql_trim_end(s: str) -> view str {
     let end = s.len()
     while end > 0 {
@@ -84,10 +68,12 @@ priv fn sql_trim_end(s: str) -> view str {
     s[..end]
 }
 
+priv fn sql_leading(s: str) -> SqlNumber { sql_number(s[white_end(s, 0)..]) }
+
 /// For arithmetic: a text counts for the number it starts with.
 priv fn sql_as_number(move v: SqlVal) -> SqlVal {
     if v is .Text(s) {
-        let n = sql_number(sql_trim_start(s))
+        let n = sql_leading(s)
         return .Num(n.n, n.whole)
     }
     v
@@ -99,7 +85,7 @@ priv fn sql_truth(v: SqlVal) -> Option<bool> {
         .Null => .None,
         .Num(n, _) => .Some(!n.is_zero()),
         .Amount(s, _) => .Some(!s.is_zero()),
-        .Text(s) => .Some(!sql_number(sql_trim_start(s)).n.is_zero()),
+        .Text(s) => .Some(!sql_leading(s).n.is_zero()),
     }
 }
 
@@ -173,9 +159,9 @@ priv fn SqlTable.leans(t: SqlTable, e: SqlExpr) -> Option<bool> {
 
 priv fn sql_lean(k: Comms, move v: SqlVal, own: Option<bool>, other: Option<bool>) -> SqlVal {
     if v is .Text(s) && other is .Some(true) && !(own is .Some(true)) {
-        let s = sql_trim_start(s)
+        let s = trim_white(s)
         let n = sql_number(s)
-        if n.len > 0 && sql_trim_start(s[n.len..]).is_empty() { return .Num(n.n, n.whole) }
+        if n.len > 0 && n.len == s.len() { return .Num(n.n, n.whole) }
     }
     if v is .Num(_, _) && other is .Some(false) && own is .None { return .Text(sql_text(k, v)) }
     v
@@ -256,8 +242,8 @@ priv fn sql_moved_sum(move v: SqlVal) -> Sum {
 
 priv fn SqlTable.column(t: SqlTable, name: str, r: SqlRow) -> SqlVal fails { Fail } {
     let j = t.j
-    let x = j.xacts[r.at.x]
-    let p = j.posts[r.at.p]
+    let x = j.xacts[r.x]
+    let p = j.posts[r.p]
     match name {
         "date" => .Text(iso(j.date(x, p))),
         "year" => sql_count(j.date(x, p).ymd().y.to_u64()),
@@ -277,8 +263,8 @@ priv fn SqlTable.column(t: SqlTable, name: str, r: SqlRow) -> SqlVal fails { Fai
 
 /// One without a value is there, too.
 priv fn SqlTable.tag(t: SqlTable, name: str, r: SqlRow) -> SqlVal fails { Fail } {
-    let x = t.j.xacts[r.at.x]
-    let p = t.j.posts[r.at.p]
+    let x = t.j.xacts[r.x]
+    let p = t.j.posts[r.p]
     let found: Option<Tag> = .None
     for tag in t.j.tags(x, .Some(p)) {
         if std.text.eq_ignore_ascii_case(t.j.s(tag.name), name) { found = .Some(tag) }
@@ -679,9 +665,9 @@ pub fn sql_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { 
             if !f.keeps(j, x, p)? { continue }
             let on = j.date(x, p)
             let sum = amounts.worth.show(j, amounts.of(j, x, p, on)?, on)
-            let at = SqlPlace { x: i.to_u32(), p: n }
-            if sum.all.is_empty() { t.take(q, SqlRow { at, n: zero(), c: PLAIN, base: j.comms.base(p.comm) }, mut rows)? }
-            for a in sum.all { t.take(q, SqlRow { at, n: a.n.clone(), c: a.c, base: j.comms.base(a.c) }, mut rows)? }
+            let x = i.to_u32()
+            if sum.all.is_empty() { t.take(q, SqlRow { x, p: n, n: zero(), c: PLAIN, base: j.comms.base(p.comm) }, mut rows)? }
+            for a in sum.all { t.take(q, SqlRow { x, p: n, n: a.n.clone(), c: a.c, base: j.comms.base(a.c) }, mut rows)? }
         }
     }
     sql_show(j.comms, q, t.answer(q, rows)?, o.has("json"), mut out)?

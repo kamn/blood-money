@@ -41,7 +41,7 @@ priv fn sql_lines(j: Journal, q: SqlQuery) -> Vec<SqlLine> fails { Fail } {
     for x in 0..j.xacts.len() {
         for p in j.xacts[x].first..j.xacts[x].end {
             let c = j.posts[p].comm
-            t.take(q, SqlRow { at: SqlPlace { x: x.to_u32(), p }, n: j.posts[p].amount.clone(), c, base: c }, mut rows)?
+            t.take(q, SqlRow { x: x.to_u32(), p, n: j.posts[p].amount.clone(), c, base: c }, mut rows)?
         }
     }
     t.answer(q, rows)?
