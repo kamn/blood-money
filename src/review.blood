@@ -36,11 +36,14 @@ pub fn Warning.json(w: Warning) -> str {
 
 pub fn Warning.text(w: Warning) -> str { "line ${w.line}, ${w.of}: ${w.message}" }
 
-/// What an entry says that it takes back.
-priv fn taken_name(j: Journal, x: Xact) -> Option<Txt> {
+/// The value of a tag of an entry.
+priv fn entry_tag(j: Journal, x: Xact, name: str) -> Option<Txt> {
     if x.note.is_empty() && j.applied[x.applied].is_empty() { return .None }
-    j.tag(REVERSES, x, .None)
+    j.tag(name, x, .None)
 }
+
+/// What an entry says that it takes back.
+priv fn taken_name(j: Journal, x: Xact) -> Option<Txt> { entry_tag(j, x, REVERSES) }
 
 /// What an entry does to an account, whatever lots it names.
 @derive(Eq)
@@ -644,6 +647,48 @@ pub fn is_locked(j: Journal, lock: Option<Date>, x: Xact) -> bool {
     if lock is .Some(l) { first_day(j, x) <= l } else { false }
 }
 
+/// `lock [DATE]`: nothing up to that day is added or taken out any more.
 pub fn lock_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host, std.os.Libc } fails { Fail } {
-    fail failed("other", "not written yet")
+    let target = Target.open(o)?
+    let today = o.now()?.today
+    let now = lock_line(target.old)?
+    let was: Option<Date> = if now is .Some(l) { .Some(l.day) } else { .None }
+    let day = was
+    if o.args.len() > 1 { fail failed("other", "lock takes the last day to lock, such as 2024/03/31") }
+    if o.args.len() == 1 {
+        let .Some(new) = full_date(o.args[0]) else {
+            fail failed("bad-date", "Cannot read the date \"${o.args[0]}\": write it as 2024/03/31")
+        }
+        if new > today { fail failed("other", "${iso(new)} is not over yet, so it cannot be locked") }
+        if was is .Some(d) && d > new {
+            fail failed("locked", "The books are locked through ${iso(d)}. Only the user can open them again, by changing the line \"$LOCK ...\" in the journal")
+        }
+        if was != .Some(new) {
+            let size = target.old.len()
+            let gap = if size == 0 { "" } else if target.old[size - 1] == '\n' { "\n" } else { "\n\n" }
+            let line = "$LOCK ${written(new)}\n"
+            let change = if now is .Some(l) {
+                Edit { at: l.at, old: l.old.clone(), new: std.bytes.of_str(line) }
+            } else {
+                Edit { at: size, old: [], new: std.bytes.of_str("$gap$line") }
+            }
+            let _ = target.edit(o, [change], { _ => {} })?
+            day = .Some(new)
+        }
+    }
+    let saved = day != was && !o.has("dry-run")
+    if o.has("json") {
+        let shown: Option<str> = if day is .Some(d) { .Some(iso(d)) } else { .None }
+        out.push_str("{\"saved\":$saved,\"locked_through\":${quoted_or_null(shown)}}\n")
+        return
+    }
+    let .Some(d) = day else {
+        out.push_str("The books are not locked.\n")
+        return
+    }
+    if day != was && !saved {
+        out.push_str("This would lock the books through ${iso(d)} (--dry-run).\n")
+    } else {
+        out.push_str("The books are locked through ${iso(d)}.\n")
+    }
 }

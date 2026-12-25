@@ -474,6 +474,298 @@ priv fn read_bank_rows(file: str, whole: str, rules: BankRules, mut k: Comms) ->
     out
 }
 
+// --- import -------------------------------------------------------------------
+
+priv const SPACE: std.text.Char = std.text.Char(32)
+
+priv const TO_SORT: str = "To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal"
+
+/// The last entry of a payee, and its other account.
+@derive(Copy)
+priv struct PayeeLast {
+    x: u64
+    other: Option<u32>
+}
+
+/// The payees of the past entries of the bank, and the last entry of each, to guess the other account
+/// of a new one: that of the same payee, or else of the most alike, by the words they share. The latest counts.
+priv struct Guesses {
+    last: Vec<PayeeLast>
+    same: Map<str, u64>
+    with: Map<str, Vec<u64>>
+}
+
+/// Each word once, in small letters.
+priv fn guess_words(s: str) -> Set<str> {
+    let out: Set<str> = []
+    let word: str = ""
+    for c in std.text.lower(s).chars() {
+        if std.text.is_alphabetic(c) {
+            word.push_scalar(c)
+            continue
+        }
+        if word.len() > 2 { out.insert(word.clone()) }
+        word = ""
+    }
+    if word.len() > 2 { out.insert(word) }
+    out
+}
+
+priv fn new_guesses(j: Journal, bank: u32) -> Guesses {
+    let g = Guesses { last: [], same: Map.new(), with: Map.new() }
+    for n in 0..j.xacts.len() {
+        let x = j.xacts[n]
+        let is_of_bank = false
+        let other: Option<u32> = .None
+        for p in j.posts[x.first..x.end] {
+            if p.acct == bank {
+                is_of_bank = true
+            } else if other is .None && !p.has(VIRTUAL) {
+                other = .Some(p.acct)
+            }
+        }
+        if !is_of_bank { continue }
+        let payee = j.s(x.payee).to_owned()
+        let at = g.same.ensure(std.text.ascii_lower_str(payee), g.last.len())
+        let i = g.same.values_view()[at]
+        if i == g.last.len() {
+            for w in guess_words(payee).items_view() { g.with.push_entry(w.clone(), i) }
+            g.last.push(PayeeLast { x: n, other })
+        } else {
+            g.last[i] = PayeeLast { x: n, other }
+        }
+    }
+    g
+}
+
+priv fn Guesses.probable(g: Guesses, payee: str) -> Option<u32> {
+    if g.same.lookup_str(std.text.ascii_lower_str(payee)) is .Some(i) { return g.last[i].other }
+    let shared: Map<u64, u64> = Map.new()
+    for w in guess_words(payee).items_view() {
+        let .Some(all) = g.with.get_view_str(w) else { continue }
+        for i in all.view_of() {
+            let at = shared.ensure(i, 0)
+            let counts = shared.values_view_mut()
+            counts[at] += 1
+        }
+    }
+    let best: Option<u32> = .None
+    let most: u64 = 0
+    let latest: u64 = 0
+    for (i, n) in shared.entries() {
+        let l = g.last[i]
+        if n < most || n == most && l.x < latest { continue }
+        best = l.other
+        most = n
+        latest = l.x
+    }
+    best
+}
+
+/// What the bank said of a posting.
+priv fn import_note(j: Journal, p: Post) -> Option<Txt> {
+    if p.note.is_empty() { return .None }
+    let lines: Vec<Txt> = []
+    j.lines_of(p.note, mut lines)
+    let tags: Vec<Tag> = []
+    for l in lines { j.tags_in(l, mut tags) }
+    for t in tags {
+        if std.text.eq_ignore_ascii_case(j.s(t.name), IMPORT_TAG) { return .Some(j.trimmed(t.value ?? NO_TEXT)) }
+    }
+    .None
+}
+
+/// A posting that no import made.
+priv struct ByHand {
+    date: Date
+    amount: Amount
+    line: u32
+}
+
+/// What the journal has of the bank already.
+priv struct BankSide {
+    /// How many postings there are for each row.
+    imported: Map<str, u64>
+    by_hand: Vec<ByHand>
+    used: Vec<Comm>
+}
+
+priv fn corrects_one(j: Journal, x: Xact, known: Set<str>) -> bool {
+    if entry_tag(j, x, CORRECTS) is .Some(t) { known.contains_str(j.s(t)) } else { false }
+}
+
+priv fn bank_side(j: Journal, bank: u32) -> BankSide {
+    let out = BankSide { imported: Map.new(), by_hand: [], used: [] }
+    // What was put in place of an imported entry is for the same row, not for another one like it.
+    let from_bank: Set<str> = []
+    for x in j.xacts {
+        for p in j.posts[x.first..x.end] {
+            if p.acct == bank && import_note(j, p) is .Some(_) { from_bank.insert(entry_name(j, x)) }
+        }
+    }
+    let more = true
+    while more {
+        more = false
+        for x in j.xacts {
+            if corrects_one(j, x, from_bank) && from_bank.insert(entry_name(j, x)) { more = true }
+        }
+    }
+    let gone = taken_back(j)
+    for x in j.xacts {
+        for p in j.posts[x.first..x.end] {
+            if p.acct != bank { continue }
+            let c = j.comms.base(p.comm)
+            if !p.amount.is_zero() && !out.used.contains(c) { out.used.push(c) }
+            if import_note(j, p) is .Some(t) {
+                let at = out.imported.ensure(j.s(t).to_owned(), 0)
+                let counts = out.imported.values_view_mut()
+                counts[at] += 1
+            } else if !corrects_one(j, x, from_bank) && entry_tag(j, x, REVERSES) is .None && !gone.contains(x.first) {
+                out.by_hand.push(ByHand { date: j.date(x, p), amount: Amount { n: p.amount.clone(), c }, line: p.line })
+            }
+        }
+    }
+    out
+}
+
+priv fn BankSide.take_one(mut b: BankSide, id: str) -> bool {
+    let .Some(at) = b.imported.index_of_str_opt(id) else { return false }
+    let counts = b.imported.values_view_mut()
+    if counts[at] == 0 { return false }
+    counts[at] -= 1
+    true
+}
+
+/// Whether the journal has the row, which counts for one of those it has.
+priv fn BankSide.has_row(mut b: BankSide, r: BankRow) -> bool {
+    b.take_one(r.id) || b.take_one(r.old)
+}
+
+/// The line of what was entered by hand for the same, on the nearest day. It is for no other row.
+priv fn BankSide.take_like(mut b: BankSide, date: Date, a: Amount) -> Option<u32> {
+    let best: Option<u64> = .None
+    let least = DAYS_APART + 1
+    for i in 0..b.by_hand.len() {
+        let apart = (b.by_hand[i].date.days - date.days).abs()
+        if apart < least && b.by_hand[i].amount == a {
+            best = .Some(i)
+            least = apart
+        }
+    }
+    let .Some(i) = best else { return .None }
+    let line = b.by_hand[i].line
+    let _ = b.by_hand.swap_remove(i) ?? ByHand { date, amount: a.clone(), line }
+    .Some(line)
+}
+
+/// What is new, as it is to stand in the journal.
+priv struct NewRow {
+    date: Date
+    amount: Amount
+}
+
+/// What becomes of the rows.
+priv struct Sorted {
+    text: str
+    new: Vec<NewRow>
+    /// Those that look like others, and those of locked days.
+    held: Vec<str>
+    late: Vec<str>
+    json: Vec<str>
+    unknown: u64
+}
+
+priv fn sort_rows(o: Options, rules: BankRules, mut j: Journal, mut side: BankSide, bank: Option<u32>, move rows: Vec<BankRow>, lock: Option<Date>) -> Sorted
+fails { Fail } {
+    let out = Sorted { text: "", new: [], held: [], late: [], json: [], unknown: 0 }
+    let guesses: Option<Guesses> = .None
+    if o.has("auto-match") && bank is .Some(b) { guesses = .Some(new_guesses(j, b)) }
+    for r in rows {
+        let a = in_currency(r.amount.clone(), rules.account, side.used, mut j.comms)?
+        let what = "${iso(r.date)} ${r.payee} ${j.comms.text(a.n, a.c)}"
+        let as_json = "{\"date\":\"${iso(r.date)}\",\"payee\":${quoted(r.payee)},\"amount\":${json_amount(j.comms, a.n, a.c)},\"import\":${quoted(r.id)},"
+        if side.take_like(r.date, a) is .Some(at) {
+            out.held.push("  $what, like line $at of the journal  ; $IMPORT_TAG: ${r.id}\n")
+            out.json.push("$as_json\"like_line\":$at}")
+            continue
+        }
+        if lock is .Some(l) && r.date <= l {
+            out.late.push("  $what\n")
+            out.json.push("$as_json\"locked\":true}")
+            continue
+        }
+        let other: Option<u32> = .None
+        for p in j.payee_accounts {
+            if other is .None && p.pattern.fits(r.payee) { other = .Some(p.acct) }
+        }
+        if other is .None && guesses is .Some(g) { other = g.probable(r.payee) }
+        let account = if a.n.sign() > 0 { "Income:Unknown" } else { "Expenses:Unknown" }
+        if other is .Some(i) { account = j.accounts[i].name.clone() } else { out.unknown += 1 }
+        let code = one_line(r.code).replace("(", "").replace(")", "")
+        if !code.is_empty() { code = "($code) " }
+        out.text.push("${written(r.date)} * $code${if r.payee.is_empty() { "Unknown" } else { r.payee.clone() }}\n")
+        if !r.note.is_empty() { out.text.push("    ; ${r.note.replace(":", " ")}\n") }
+        out.text.push("    ")
+        out.text.push_pad_end(rules.account, 34, SPACE)
+        out.text.push("  ")
+        out.text.push_pad_start(j.comms.full(a.n, a.c), 14, SPACE)
+        out.text.push("  ; $IMPORT_TAG: ${r.id}\n    $account\n\n")
+        out.new.push(NewRow { date: r.date, amount: a })
+    }
+    out
+}
+
+/// Whether the entries were read as they were meant.
+priv fn is_as_written(j: Journal, new: Vec<NewRow>, k: Journal, added: Vec<u32>) -> bool {
+    for i in 0..std.num.min(new.len(), added.len()) {
+        let x = k.xacts[added[i]]
+        let p = k.posts[x.first]
+        if x.date != new[i].date || p.amount != new[i].amount.n { return false }
+        if k.comms.info(p.comm).symbol != j.comms.info(new[i].amount.c).symbol { return false }
+    }
+    true
+}
+
 pub fn import_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host, std.os.Libc } fails { Fail } {
-    fail failed("other", "not written yet")
+    if o.args.len() != 1 { fail failed("other", "import takes one CSV file") }
+    let rules = bank_rules(o)?
+    let target = Target.open(o)?
+    let j = read_journal(o, .Some(target.old.clone()))?
+    let bank = j.names.lookup_str(rules.account)
+    let rows = bank_rows(o.args[0], rules, mut j.comms)?
+    let side = if bank is .Some(b) { bank_side(j, b) } else { BankSide { imported: Map.new(), by_hand: [], used: [] } }
+    let total = rows.len()
+    rows.retain { r => !side.has_row(r) }
+    let already = total - rows.len()
+    let lock = locked_until(target.old)?
+    let sorted = sort_rows(o, rules, mut j, mut side, bank, move rows, lock)?
+
+    let as_json = o.has("json")
+    let saved = no_save()
+    if !sorted.new.is_empty() {
+        if o.has("dry-run") && !as_json { out.push_str(sorted.text) }
+        // The same text is read back from the start, with all checks.
+        saved = target.save(o, sorted.text, sorted.new.len(), false, { k, added =>
+            if !is_as_written(j, sorted.new, k, added) {
+                fail failed("other", "The entries would not be read back as they were written")
+            }
+        })?
+        if !as_json { saved.show(o, mut out) }
+    }
+    if as_json {
+        let hint: Option<str> = if sorted.unknown > 0 { .Some(TO_SORT) } else { .None }
+        out.push_str("{${saved.json()},\"already_imported\":$already,\"held_back\":${json_list(sorted.json)},\"to_unknown_accounts\":${sorted.unknown},\"hint\":${quoted_or_null(hint)},\"entries\":${quoted(sorted.text)}}\n")
+        return
+    }
+    out.push_str("${sorted.new.len()} new, $already already imported, ${sorted.held.len() + sorted.late.len()} held back.\n")
+    if sorted.unknown > 0 { out.push_str("${sorted.unknown} went to an Unknown account. $TO_SORT.\n") }
+    if !sorted.held.is_empty() {
+        out.push_str("Held back, as they look like entries made by hand, or the other side of a transfer:\n")
+        for l in sorted.held { out.push_str(l) }
+        out.push_str("If one is the same, put its \"; $IMPORT_TAG: ...\" on that posting. If it is another, add it with that on the posting to ${rules.account}.\n")
+    }
+    if lock is .Some(l) && !sorted.late.is_empty() {
+        out.push_str("Held back, as the books are locked through ${iso(l)}:\n")
+        for s in sorted.late { out.push_str(s) }
+    }
 }
