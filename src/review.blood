@@ -118,7 +118,7 @@ priv fn long_words(s: str) -> Vec<str> {
     let out: Vec<str> = []
     let word: str = ""
     let n: u64 = 0
-    for c in std.text.lower(s).chars() {
+    for c in small_letters(s).chars() {
         if std.text.is_alphanumeric(c) {
             word.push_scalar(c)
             n += 1
@@ -233,7 +233,7 @@ priv fn new_past(span: Option<(i32, i32)>) -> Past {
 priv fn past_payee(mut past: Past, payee: view str) -> u32 {
     if past.payees.lookup_str(payee) is .Some(n) { return n }
     let next = past.folded.len().to_u32()
-    let at = past.folded.ensure(std.text.lower(payee), next)
+    let at = past.folded.ensure(small_letters(payee), next)
     let n = past.folded.values_view()[at]
     past.payees.insert(payee.to_owned(), n)
     n
@@ -344,7 +344,7 @@ priv fn look_at(mut past: Past, j: Journal, x: Xact, mut out: Vec<Warning>) {
 /// Small letters, without digits.
 priv fn letters_of(s: str) -> Vec<u32> {
     let out: Vec<u32> = []
-    for c in std.text.lower(s).chars() {
+    for c in small_letters(s).chars() {
         let n: u32 = c
         if n < '0' || n > '9' { out.push(n) }
     }
@@ -366,7 +366,7 @@ priv fn is_slip(a: str, b: str) -> bool {
     let p = letters_of(x[i])
     let q = letters_of(y[i])
     // Card1 and Card2 are two cards.
-    if p == q { return std.text.lower(x[i]) == std.text.lower(y[i]) }
+    if p == q { return small_letters(x[i]) == small_letters(y[i]) }
     let short = if p.len() < q.len() { p.len() } else { q.len() }
     if short < 4 { return false }
     let most: u64 = if short < 8 { 1 } else { 2 }

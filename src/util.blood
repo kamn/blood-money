@@ -110,6 +110,34 @@ pub fn flush(mut out: std.bytes.Bytes) needs { std.sys.Stdio } fails { Fail } {
     if done is .Err(_) { fail Fail { problems: [] } }
 }
 
+/// In small letters. The library changes letter by letter, but a sigma at the end of a word has a form
+/// of its own, and the dot of a Turkish İ stays.
+pub fn small_letters(s: str) -> str {
+    if !s.contains("Σ") && !s.contains("İ") { return std.text.lower(s) }
+    let all: Vec<u32> = []
+    for c in s.chars() {
+        let n: u32 = c
+        all.push(n)
+    }
+    let out: str = ""
+    for i in 0..all.len() {
+        let c = all[i]
+        if c == 0x3A3 && i > 0 && is_letter(all[i - 1]) && (i + 1 == all.len() || !is_letter(all[i + 1])) {
+            out.push("ς")
+        } else if c == 0x130 {
+            out.push("i")
+            out.push_scalar(0x307)
+        } else {
+            out.push(std.text.lower(std.text.from_scalar(c)))
+        }
+    }
+    out
+}
+
+priv fn is_letter(c: u32) -> bool {
+    if std.text.Char.check(c) is .Some(c) { std.text.is_alphabetic(c) } else { false }
+}
+
 // --- widths -------------------------------------------------------------------
 
 /// First and last of the marks that go onto the letter before.

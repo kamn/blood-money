@@ -29,3 +29,9 @@ test "a place is told once, and standard input is one, too" {
     let f = failed("other", "x").at("", 3, "a").at("/b", 4, "c")
     assert f.problems[0].file == "" && f.problems[0].line == 3 && f.problems[0].context == "a"
 }
+
+test "small letters" {
+    assert small_letters("ΟΔΟΣ ΣΑΣ, Σ") == "οδος σας, σ"
+    assert small_letters("İx ÄÖ") == "i\u{307}x äö"
+    assert small_letters("Plain É") == "plain é"
+}

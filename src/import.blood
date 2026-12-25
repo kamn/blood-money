@@ -75,7 +75,7 @@ priv fn take_bank_rule(mut r: BankRules, l: view str) -> bool {
         "account" => { r.account = value.to_owned() },
         "columns" => {
             r.columns = []
-            for c in std.text.lower(value).split(",") { r.columns.push(trim_white(c).to_owned()) }
+            for c in small_letters(value).split(",") { r.columns.push(trim_white(c).to_owned()) }
         },
         "skip" => {
             r.skip = std.text.parse_u64(value) catch { _ => { return false } }
@@ -175,7 +175,7 @@ priv const HEADINGS: [(str, BankColumn); 9] = [
 
 /// Whether a heading is just what a column of this kind is called.
 priv fn is_exact_heading(name: str, kind: BankColumn) -> bool {
-    let s = std.text.lower(trim_white(name))
+    let s = small_letters(trim_white(name))
     for h in HEADINGS {
         if h.0 == s && h.1 == kind { return true }
     }
@@ -183,7 +183,7 @@ priv fn is_exact_heading(name: str, kind: BankColumn) -> bool {
 }
 
 priv fn headed_column(names: Vec<str>, name: str) -> BankColumn {
-    let s = std.text.lower(name)
+    let s = small_letters(name)
     for h in HEADINGS {
         if !s.contains(h.0) { continue }
         // "Amount (USD)" is one, too, unless there is an "Amount".
@@ -499,7 +499,7 @@ priv struct Guesses {
 priv fn guess_words(s: str) -> Set<str> {
     let out: Set<str> = []
     let word: str = ""
-    for c in std.text.lower(s).chars() {
+    for c in small_letters(s).chars() {
         if std.text.is_alphabetic(c) {
             word.push_scalar(c)
             continue
