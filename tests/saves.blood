@@ -1,0 +1,434 @@
+// saves PROGRAM [STEPS] [SEED]: whatever happens to the program while it saves, the journal is whole, and nothing that it
+// said is saved is lost. 400 steps take about half a minute. Build it with `blood build saves.main -o saves`.
+namespace saves
+
+const LANES: [u64; 4] = [0, 1, 2, 3]
+const AGENTS: [u64; 5] = [0, 1, 2, 3, 4]
+const OPEN: str = "2024/01/01 Open\n    Assets:Bank  $5\n    Equity\n"
+
+struct Wrong {
+    what: str
+}
+
+/// The program, and the folder with the journal that it is asked about.
+struct Place {
+    program: str
+    dir: str
+}
+
+struct Said {
+    ok: bool
+    text: str
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.is_empty() {
+            std.sys.Stdio.eprintln("saves PROGRAM [STEPS] [SEED]")
+            return 2
+        }
+        let steps = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 400 } else { 400 }
+        let seed = if args.len() > 2 { std.num.parse_u64(args[2]) ?? 1 } else { 1 }
+        try { all_of(args[0], steps, seed)? } catch {
+            Wrong { what } => {
+                std.sys.Stdio.eprintln("WRONG: $what")
+                return 1
+            }
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("$path: $kind")
+                return 2
+            }
+        }
+        std.sys.Stdio.eprintln("Every save was whole.")
+        0
+    }
+}
+
+fn all_of(program: str, steps: u64, seed: u64) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, std.tasks.Tasks } fails { Wrong, std.sys.IoError } {
+    let root = std.r#test.TempDir.with_prefix("saves")?
+    defer std.r#test.TempDir.close_quiet(move root)
+    let top = std.sys.Fs.resolve(root.path())?
+    let program = std.sys.Fs.resolve(program)?
+    std.sys.Stdio.eprintln("What add and correct do")
+    adds(new_place(program, top, "add")?)?
+    corrects(new_place(program, top, "correct")?)?
+    std.sys.Stdio.eprintln("Links, permissions and other names")
+    keeps_the_file(new_place(program, top, "keep")?)?
+    std.sys.Stdio.eprintln("Standard input that never comes, and closed output")
+    does_not_wait(new_place(program, top, "wait")?)?
+    std.sys.Stdio.eprintln("Killed, and on a full disk")
+    let done = std.tasks.par_map(LANES) { lane => try all_or_nothing(program, top, lane, steps / LANES.len(), seed) }
+    for r in done {
+        if r is .Err(e) { fail Wrong { what: e.what.clone() } }
+    }
+    std.sys.Stdio.eprintln("Many agents")
+    many_agents(new_place(program, top, "agents")?, seed)?
+    std.sys.Stdio.eprintln("Nothing changes in locked days")
+    locked_days(new_place(program, top, "lock")?, seed)?
+}
+
+fn expect(ok: bool, what: str) fails { Wrong } {
+    if !ok { fail Wrong { what: what.clone() } }
+}
+
+fn new_place(program: str, top: str, name: str) -> Place needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(top, name)
+    std.sys.Fs.make_dir_all(dir)?
+    Place { program: program.clone(), dir }
+}
+
+fn Place.put(p: Place, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open("${p.dir}/$name", .Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+}
+
+fn Place.journal(p: Place) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = std.sys.Fs.read("${p.dir}/j")?
+    std.text.from_utf8_lossy(all)
+}
+
+/// Ask about journal `j`, with a file of its own as standard input. `before` are commands of the shell.
+fn Place.start(p: Place, name: str, input: str, before: str, args: [str]) -> std.sys.IoChild
+needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    p.put(name, input)?
+    let c = std.sys.command("/bin/sh")
+    for a in ["-c", "exec < '${p.dir}/$name'; $before exec '${p.program}' --args-only --now 2024/06/15 -f j \"$$@\"", "sh"] { c.args.push(a.clone()) }
+    for a in args { c.args.push(a.clone()) }
+    c.cwd = p.dir.clone()
+    std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true })?
+}
+
+fn ended(move c: std.sys.IoChild) -> Said needs { std.sys.Process } fails { std.sys.IoError } {
+    let o = std.sys.IoChild.close(move c)?
+    Said { ok: o.status == std.sys.Exit.Code(0), text: o.stdout.clone() }
+}
+
+fn Place.ask(p: Place, input: str, args: [str]) -> Said needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    ended(p.start("in", input, "", args)?)?
+}
+
+/// The dollars that `balance --json` shows in all.
+fn dollars(json: str) -> str {
+    let mark = "\"quantity\":\""
+    if (try std.text.rfind(json, mark)) is .Ok(at) {
+        let rest = json[at + mark.len()..].clone()
+        let end = rest.find("\"") ?? 0
+        return "$$${rest[0..end]}"
+    }
+    "$$0"
+}
+
+/// Where the entries begin.
+fn entry_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n: u64 = 0
+    for l in text.lines() {
+        n += 1
+        if l.starts_with("2024") { out.push("$n") }
+    }
+    out
+}
+
+fn adds(p: Place) needs { std.sys.Process, std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    let start = "2024/01/01 Open\n    A:Bank  $$100\n    Equity"
+    p.put("j", start)?
+    let bad: [(str, str); 7] = [
+        ("2024/01/02 x\n    A:Bank  $$5\n    Food  $$-4\n", "does not balance"),
+        ("2024/01/02 x\n    A:Bank  $$-5 = $$1\n    Food\n", "assertion"),
+        ("2024/01/02 good\n    A:Bank  $$5\n    Food\n\n2024/13/02 bad\n    A:Bank  $$5\n    Food\n", "date"),
+        ("2024/01/02 no postings\n", "no postings below it"),
+        ("comment\n2024/01/02 x\n    A:Bank  $$5\n    Food\n", "Only dated entries"),
+        ("include /etc/passwd\n", "Only dated entries"),
+        ("\n", "No entries"),
+    ]
+    for b in bad {
+        let s = p.ask(b.0, ["add"])?
+        expect(!s.ok && s.text.contains(b.1) && s.text.contains("Nothing was added") && p.journal()? == start, "${b.0}\n${s.text}")?
+    }
+    // The assertion would fail if a retry were added again.
+    let coffee = "2024/01/02 Coffee\n    Food:Cofee  $$4  ; oat\n    A:Bank  $$-4 = $$96\n"
+    let s = p.ask(coffee, ["add"])?
+    expect(s.ok && s.text == "Added 2024/01/02 Coffee (line 5)\nNew account: Food:Cofee\n", s.text)?
+    expect(p.journal()? == "$start\n\n$coffee", "the journal after one entry")?
+    let again = p.ask(coffee, ["add"])?
+    expect(again.ok && again.text.contains("Already in the journal"), again.text)?
+    let half = p.ask("$coffee\n2024/01/03 Tea\n    Food  $$1\n    A:Bank\n", ["add"])?
+    expect(!half.ok && half.text.contains("repeat") && p.journal()? == "$start\n\n$coffee", half.text)?
+    // Where accounts are declared, a new one must be, too.
+    p.put("j", "account A:Bank\naccount Tea\n$start\n")?
+    let slip = p.ask("2024/01/03 x\n    Teaa  $$1\n    A:Bank\n", ["add"])?
+    expect(!slip.ok && slip.text.contains("Unknown account 'Teaa'"), slip.text)?
+    expect(p.ask("2024/01/03 x\n    Tea  $$1\n    A:Bank\n", ["add"])?.ok, "a declared account")?
+}
+
+fn corrects(p: Place) needs { std.sys.Process, std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    p.put("j", "= /Food/\n    (Budget)  -1\n\n2024/01/01 Open\n    Bank  $$100\n    Equity\n\n2024/01/02 * Shop\n    Food  $$45\n    Bank\n\n2024/01/03 Trade\n    Shares  2 X {$$5} @ $$6\n    Bank  $$-12\n    Gain\n")?
+    let bal = ["bal", "--flat", "--no-total"]
+    let before = p.ask("", bal)?.text
+    let s = p.ask("2024/01/02 Shop\n    Food  $$54\n    Bank\n", ["correct", "9"])?
+    expect(s.text.contains("(line 17)"), s.text)?
+    let want = before.replace("$$45", "$$54").replace("$$43", "$$34").replace("$$-45", "$$-54")
+    expect(p.ask("", bal)?.text == want, "the balance after a correction")?
+    let once = p.journal()?
+    expect(once.contains("2024/01/02 * Shop\n    ; Reverses: ") && once.contains("2024/01/02 Shop\n    ; Corrects: "), once)?
+    let twice = p.ask("", ["correct", "9", "--json"])?
+    expect(twice.text.contains("already-corrected") && p.journal()? == once, twice.text)?
+    // Lots and gains go, too, and without anything new it only takes back.
+    let _ = p.ask("", ["correct", "12", "--now", "2024/02/01"])?
+    let left = p.ask("", bal)?.text
+    expect(!left.contains("Shares") && !left.contains("Gain") && left.contains("$$46  Bank"), left)?
+    expect(p.ask("", ["correct", "1"])?.text.contains("no entry on line 1"), "no entry there")?
+    expect(p.ask("", ["correct", "x"])?.text.contains("not a line"), "no line")?
+}
+
+/// A save keeps permissions, links and other names of the journal, and works in a folder that takes no new file.
+fn keeps_the_file(p: Place) needs { std.sys.Process, std.sys.Fs, std.os.Libc } fails { Wrong, std.sys.IoError } {
+    let cases: [(bool, bool, bool); 6] = [
+        (false, false, false), (true, false, false), (false, true, false), (true, true, false), (false, false, true), (true, false, true),
+    ]
+    for c in cases {
+        let (link, twice, closed) = c
+        let books = Place { program: p.program.clone(), dir: "${p.dir}/books" }
+        std.sys.Fs.make_dir_all(books.dir)?
+        let real = if link { "real" } else { "j" }
+        books.put(real, OPEN)?
+        set_mode("${books.dir}/$real", 0o640)?
+        books.put(".j.blood-money", "left by a crash")?
+        books.put(".real.blood-money", "left by a crash")?
+        if link { std.sys.Fs.symlink("real", "${books.dir}/j")? }
+        let file = std.path.OsPath.from_str("${books.dir}/$real")
+        if twice { std.sys.Fs.link_os(file, std.path.OsPath.from_str("${books.dir}/other"))? }
+        // As after a crash in the middle of a save, which is no other name.
+        std.sys.Fs.link_os(file, std.path.OsPath.from_str("${books.dir}/.$real.blood-money-old"))?
+        let was = std.sys.Fs.stat_os(file)?
+        if closed { set_mode(books.dir, 0o555)? }
+        let entry = "2024/02/01 P\n    Expenses:Food  $$1\n    Assets:Bank\n"
+        let why = ""
+        for args in ["add", "correct 1", "lock 2024/01/31"] {
+            let before = std.sys.Fs.read("${books.dir}/$real")?
+            let s = ended(p.start("in", entry, "cd books;", args.split(" "))?)?
+            if why.is_empty() && !(s.ok && std.sys.Fs.read("${books.dir}/$real")? != before) { why = "$args: ${s.text}" }
+        }
+        set_mode(books.dir, 0o755)?
+        expect(why.is_empty(), why)?
+        let is = std.sys.Fs.stat_os(file)?
+        // A new file has taken its place, but where that would lose a name or cannot be.
+        expect((is.inode == was.inode) == (twice || closed), "link $link, twice $twice, closed $closed: which file it is")?
+        expect(is.mode == was.mode && is.mode & 0o777 == 0o640, "permissions")?
+        expect((std.sys.Fs.lstat("${books.dir}/j")?.kind is .Symlink) == link, "the link")?
+        if twice { expect(std.sys.Fs.read("${books.dir}/other")? == std.sys.Fs.read("${books.dir}/$real")?, "the other name")? }
+        std.sys.Fs.remove_tree(books.dir)?
+    }
+}
+
+fn set_mode(path: str, mode: u32) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.os.fchmod(fd.borrow().raw_fd(), mode) catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+}
+
+fn does_not_wait(p: Place) needs { std.sys.Process, std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    p.put("j", OPEN)?
+    for args in ["add", "correct 1"] {
+        // The sleep holds the other end open and writes nothing.
+        let s = ended(p.start("in", "", "sleep 14 | '${p.program}' --args-only --json -f j $args; exit;", [])?)?
+        expect(s.text.contains("\"no-input\"") && p.journal()? == OPEN, "$args: ${s.text}")?
+    }
+    // What is said must not go into the journal, which would take the place of closed output.
+    for closed in ["2>&-;", ">&- 2>&-;"] {
+        let _ = ended(p.start("in", "2024/01/02 x\n    A  1\n", "exec $closed", ["add"])?)?
+        expect(p.journal()? == OPEN, "with $closed it wrote\n${p.journal()?}")?
+    }
+}
+
+/// Random saves, some of them killed or on a full disk: a save is there whole, or nothing has changed.
+fn all_or_nothing(program: str, top: str, lane: u64, steps: u64, seed: u64) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    random_saves(program, top, lane, steps, seed) catch {
+        Wrong { what } => fail Wrong { what }
+        std.sys.IoError { path, kind } => fail Wrong { what: "$path: $kind" }
+    }
+}
+
+fn random_saves(program: str, top: str, lane: u64, steps: u64, seed: u64)
+needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Wrong, std.sys.IoError } {
+    let p = new_place(program, top, "saves$lane")?
+    let r = std.rand.seeded(seed * 100 + lane)
+    let took: u64 = 20_000_000
+    for i in 0..steps {
+        if i % 12 == 0 {
+            // One in two is long enough to be killed at any point.
+            let fill = if r.below(2) == 0 { "" } else { "; é\n".repeat(50_000) }
+            p.put("j", "$fill${OPEN[0..OPEN.len() - 1]}${trial.pick(mut r, ["", "\n", "\n\n", "\r\n"])}")?
+        }
+        let old = p.journal()?
+        let entry = "2024/0${1 + r.below(5)}/1${r.below(10)} ${trial.pick(mut r, ["", "* ", "(12) "])}P$i\n    ${trial.pick(mut r, ["Expenses:Food", "Expenses:Über uns"])}    $$${r.below(999)}.${trial.two(1 + r.below(99))}${trial.pick(mut r, ["", "  ; note", " = $$1", "\n    ; tag: x", "\n    Assets:Cash  $$1"])}\n    Assets:Bank\n"
+        let line = trial.pick(mut r, entry_lines(old))
+        let args: Vec<str> = match r.below(6) {
+            0 | 1 | 2 => ["add"],
+            3 | 4 => ["correct", line],
+            _ => ["reconcile", "--account", "Assets:Bank", "--balance", dollars(p.ask("", ["bal", "Assets:Bank", "--json"])?.text)],
+        }
+        let dry = r.below(8) == 0
+        if dry { args.push("--dry-run") }
+        let kill = r.below(3) == 0
+        let full = !kill && r.below(4) == 0
+        // The size limit counts blocks of 512 or 1024 bytes. The journal gets 0 to 1023 more.
+        let limit = "trap '' XFSZ; (ulimit -f 1; head -c 5000 /dev/zero > probe) 2>/dev/null; ulimit -f $$((${old.len() + 1023} / $$(wc -c < probe)));"
+        let began = std.sys.Clock.now()
+        let c = p.start("in", entry, if full { limit } else { "" }, args)?
+        if kill {
+            std.sys.Clock.sleep(std.time.nanos(took * r.below(1200) / 1000))
+            let _ = try std.sys.Process.kill(std.sys.IoChild.pid(c).to_u64(), 9)
+        }
+        // A crash of the computer would leave what is there at some moment.
+        let seen: Vec<str> = []
+        while true {
+            let now = try p.journal()
+            if now is .Ok(text) && text != old && (seen.is_empty() || seen[seen.len() - 1] != text) { seen.push(text.clone()) }
+            let done = try std.sys.IoChild.try_wait(mut c)
+            if done is .Ok(e) && e is .None { continue }
+            break
+        }
+        let s = ended(move c)?
+        if !kill && !full { took = std.sys.Clock.now() - began }
+        let new = p.journal()?
+        let at = "lane $lane, step $i, ${std.text.join(args, " ")}, killed $kill, full $full\n$entry${s.text}"
+        for t in seen { expect(t == new, "the journal was there in part: $at")? }
+        if new != old {
+            expect(!dry && (s.ok || kill), "it was changed: $at")?
+            let bal = p.ask("", ["bal"])?
+            expect(bal.ok, "$at\n${bal.text}")?
+        } else {
+            expect(dry || kill || !s.ok || args[0] == "reconcile", "it was not changed: $at")?
+        }
+        // What a kill has left goes with the next save.
+        if !kill && new != old {
+            for e in std.sys.Fs.list(p.dir)? { expect(!e.name.contains("blood-money"), "${e.name} is left: $at")? }
+        }
+    }
+}
+
+struct Live {
+    /// The payee of what is saved, and whether it reverses something.
+    saved: Vec<(str, bool)>
+    refused: Vec<str>
+}
+
+/// Several at once add, correct and reconcile: what was said to be saved is there, once, and what was refused is not.
+fn many_agents(p: Place, seed: u64) needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Wrong, std.sys.IoError } {
+    p.put("j", OPEN)?
+    let all = std.tasks.par_map(AGENTS) { a => agent(p, a, seed) }
+    let text = p.journal()?
+    let entries = text.split("\n\n")
+    let expected: u64 = 1
+    let reversed: u64 = 0
+    for a in all {
+        if a is .Err(what) { fail Wrong { what: what.clone() } }
+        if a is .Ok(live) {
+            for s in live.saved {
+                expect(times_there(entries, s.0) == 1, "${s.0} is saved, in\n$text")?
+                expected += if s.1 { 2 } else { 1 }
+                if s.1 { reversed += 1 }
+            }
+            for payee in live.refused { expect(times_there(entries, payee) == 0, "$payee was refused, in\n$text")? }
+        }
+    }
+    expect(entries.len() == expected && std.text.count(text, "; Reverses: ") == reversed, "$expected entries, $reversed reversed, in\n$text")?
+    let bal = p.ask("", ["bal"])?
+    expect(bal.ok, bal.text)?
+}
+
+fn times_there(entries: Vec<str>, payee: str) -> u64 {
+    let n: u64 = 0
+    for e in entries {
+        if e.lines()[0].ends_with(payee) && !e.contains("; Reverses: ") { n += 1 }
+    }
+    n
+}
+
+fn agent(p: Place, me: u64, seed: u64) -> Result<Live, str> needs { std.sys.Process, std.sys.Fs } {
+    try { .Ok(agent_works(p, me, seed)?) } catch {
+        Wrong { what } => .Err(what)
+        std.sys.IoError { path, kind } => .Err("$path: $kind")
+    }
+}
+
+fn agent_works(p: Place, me: u64, seed: u64) -> Live needs { std.sys.Process, std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    let r = std.rand.seeded(seed * 1000 + me)
+    let live = Live { saved: [], refused: [] }
+    let own = "in$me"
+    for i in 0..25 {
+        let payee = "agent$me-$i."
+        let entry = "2024/02/1${r.below(10)} $payee\n    Expenses:Food  $$${1 + r.below(50)}\n    Assets:Bank\n"
+        let what = r.below(7)
+        let args: Vec<str> = if what < 4 {
+            ["add", "--json"]
+        } else if what < 6 {
+            // The line may be another by then, or be corrected already.
+            ["correct", trial.pick(mut r, entry_lines(p.journal()?)), "--json"]
+        } else {
+            let bank = dollars(ended(p.start(own, "", "", ["bal", "Assets:Bank", "--json"])?)?.text)
+            ["reconcile", "--account", "Assets:Bank", "--balance", bank, "--json"]
+        }
+        let s = ended(p.start(own, if what < 6 { entry } else { "" }, "", args)?)?
+        for l in s.text.lines() { expect((try std.json.format_pretty(l)) is .Ok(_), "no JSON: $l")? }
+        expect(s.ok == (s.text.contains("\"saved\":true") || s.text.contains("\"marked\":0,") && s.ok), "${args[0]}: ${s.text}")?
+        if what < 4 { expect(s.ok, s.text)? }
+        if what < 6 {
+            if s.ok { live.saved.push((payee, what >= 4)) } else { live.refused.push(payee) }
+        }
+    }
+    live
+}
+
+/// All of the locked days, without the marks for cleared.
+fn held(text: str, day: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in text.replace("* ", "").replace(" ", "").split("\n\n") {
+        let e = e.trim()
+        if e.starts_with("2024") && e[0..10] <= day { out.push(e) }
+    }
+    out.sort()
+    out
+}
+
+/// Whatever is tried after `lock`, what is of a locked day stays as it was.
+fn locked_days(p: Place, seed: u64) needs { std.sys.Process, std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    let r = std.rand.seeded(seed + 7)
+    for round in 0..6 {
+        p.put("j", if r.below(2) == 0 { OPEN } else { OPEN[0..OPEN.len() - 1].clone() })?
+        for n in 0..6 { let _ = p.ask(food(mut r, n), ["add", "--json"])? }
+        let day = "2024/0${2 + r.below(2)}/${trial.two(1 + r.below(28))}"
+        expect(p.ask("", ["lock", day.clone()])?.ok, "lock $day")?
+        for bad in ["2024/01/02", "2024/06/16", "2024/03"] { expect(!p.ask("", ["lock", bad.clone()])?.ok, "lock $bad after $day")? }
+        expect(!p.ask("; Lock: 2024/05/05\n2024/05/01 x\n    A  $$1\n    B\n", ["add"])?.ok, "a lock is no entry")?
+        let before = held(p.journal()?, day)
+        let late = p.ask("2024/01/03 Late\n    Expenses:Food  $$1\n    Assets:Bank\n", ["add", "--json"])?
+        expect(!late.ok && late.text.contains("\"code\":\"locked\"") && held(p.journal()?, day) == before, late.text)?
+        let saved: u64 = 0
+        for n in 10..35 {
+            let text = p.journal()?
+            let s = match r.below(6) {
+                0 | 1 => p.ask(food(mut r, n), ["add", "--json"])?,
+                2 => p.ask(food(mut r, n), ["correct", trial.pick(mut r, entry_lines(text)), "--json"])?,
+                4 => {
+                    p.put("b.csv", "Date,Payee,Amount\n2024-0${1 + r.below(5)}-${trial.two(1 + r.below(28))},Q$n,-${100 + n}.00\n")?
+                    let s = p.ask("", ["import", "b.csv", "--account", "Assets:Bank", "--json"])?
+                    expect(s.ok && s.text.contains("\"locked\":true") != s.text.contains("\"saved\":true"), s.text)?
+                    s
+                }
+                _ => p.ask("", ["reconcile", "--account", "Assets:Bank", "--balance", dollars(p.ask("", ["bal", "Assets:Bank", "--json"])?.text), "--json"])?,
+            }
+            expect(s.ok || p.journal()? == text, s.text)?
+            expect(held(p.journal()?, day) == before, "round $round, locked through $day\n${s.text}\n${p.journal()?}")?
+            if s.ok { saved += 1 }
+        }
+        expect(saved > 0, "round $round: nothing was saved")?
+    }
+}
+
+fn food(mut r: std.rand.Rng, n: u64) -> str {
+    "2024/0${1 + r.below(5)}/${trial.two(1 + r.below(28))} P$n\n    Expenses:Food  $$${1 + r.below(90)}\n    Assets:Bank\n"
+}
