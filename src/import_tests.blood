@@ -1,0 +1,162 @@
+namespace money
+
+priv fn csv_shown(s: str) -> str fails { Fail } {
+    let out: Vec<str> = []
+    for r in csv_records(s, ";")? { out.push("${r.line}:${std.text.join(r.fields, "|")}") }
+    std.text.join(out, "/")
+}
+
+test "records of a CSV text" {
+    assert csv_shown("a;b\nc; d \n")? == "1:a|b/2:c|d"
+    assert csv_shown("a;\"x;\n\"\"y\"\"\"\r\n\r\n;;\nb")? == "1:a|x;\n\"y\"/5:b"
+    assert csv_shown("5\"; \"q\"z")? == "1:5\"|qz"
+    assert (try csv_shown("a\n\"b\n")).is_err()
+}
+
+test "what is quoted comes back" {
+    let r = std.rand.seeded(21)
+    let signs = ["a", "é", "\"", ";", "\n", "漢", ","]
+    for _ in 0..500 {
+        let text: str = ""
+        let rows: Vec<str> = []
+        for _ in 0..1 + r.below(4) {
+            let fields: Vec<str> = []
+            for _ in 0..1 + r.below(4) {
+                let f: str = "x"
+                for _ in 0..r.below(5) { f.push(signs[r.below(7)]) }
+                f.push("x")
+                fields.push(f)
+            }
+            for i in 0..fields.len() {
+                if i > 0 { text.push(";") }
+                text.push("\"${fields[i].replace("\"", "\"\"")}\"")
+            }
+            text.push("\n")
+            rows.push(std.text.join(fields, "|"))
+        }
+        let read: Vec<str> = []
+        for r in csv_records(text, ";")? { read.push(std.text.join(r.fields, "|")) }
+        assert read == rows
+    }
+}
+
+priv fn bank_text(s: str, comma: bool) -> str {
+    let k = Comms.new()
+    let a = bank_amount(s, comma, mut k) catch { e => return "error" }
+    if a is .Some(a) { "${short_number(a.n)} ${k.info(a.c).symbol}" } else { "none" }
+}
+
+test "amounts of a bank" {
+    let all = [
+        ("1,020.50", "1020.5 "), ("-$4.00", "-4 $"), ("$ -4", "-4 $"), ("(5.25)", "-5.25 "), ("5 EUR", "5 EUR"), ("", "none"),
+        ("()", "none"), ("(", "error"), ("1,00", "error"), ("1.000,5", "error"), ("1,0000", "error"), ("1234,567", "error"),
+        ("1'000.5", "1000.5 "), ("--5", "error"), ("5-", "error"), ("$5 EUR", "error"), ("1 2", "error"), (".50", "0.5 "),
+        ("+7", "7 "), ("-(7)", "error"), ("(-7)", "7 "), ("EUR", "error"), ("−3", "-3 "),
+    ]
+    for (s, is) in all { assert bank_text(s, false) == is }
+    assert bank_text("-1.020,50", true) == "-1020.5 "
+    assert bank_text("1.020", true) == "1020 "
+    assert bank_text("1.02", true) == "error"
+}
+
+test "an amount as the bank writes it is read as it is" {
+    let r = std.rand.seeded(22)
+    for _ in 0..2000 {
+        let n = any_num(mut r)
+        let .Some(places) = n.places() else { continue }
+        for comma in [false, true] {
+            let b = std.bytes.Bytes.new()
+            n.write(mut b, places, if comma { ',' } else { '.' }, if comma { '.' } else { ',' })
+            let k = Comms.new()
+            let a = bank_amount(b.to_str()?, comma, mut k)?
+            assert a is .Some(a) && a.n == n
+        }
+    }
+}
+
+test "a line can only be a payee" {
+    assert one_line(" (12) *Shop;  a|b\n c ") == "12) *Shop, a/b c"
+    assert one_line("* !(=[ x") == "x"
+    assert one_line(" \t") == ""
+    let r = std.rand.seeded(23)
+    let signs = ["(", "*", "!", ";", "|", " ", "\n", "\t", "a", "=", "[", "é"]
+    for _ in 0..2000 {
+        let s: str = ""
+        for _ in 0..r.below(9) { s.push(signs[r.below(12)]) }
+        let line = one_line(s)
+        assert one_line(line) == line
+        assert !line.contains(";") && !line.contains("|") && !line.contains("\n") && !line.contains("  ")
+        assert line == line.trim()
+    }
+}
+
+priv fn columns_shown(names: str, given: bool) -> str {
+    let out: str = ""
+    let kinds = bank_columns(names.split(","), given) catch { e => return "error" }
+    for k in kinds {
+        out.push(match k {
+            .Date => "d",
+            .Payee => "p",
+            .Credit => "+",
+            .Debit => "-",
+            .Code => "c",
+            .Note => "n",
+            .Unknown => "_",
+        })
+    }
+    out
+}
+
+test "columns by their headings" {
+    assert columns_shown("Date,Description,Amount", false) == "dp+"
+    assert columns_shown("Booking date,Title,Amount (USD),Balance", false) == "dp+_"
+    assert columns_shown("Date,Value date,Payee,Amount,Amount (USD)", false) == "d_p+_"
+    assert columns_shown("Date,Value date,Payee,Amount (EUR),Amount (USD)", false) == "error"
+    assert columns_shown("Datum,Wer,Betrag", false) == "error"
+    assert columns_shown("date,_,payee,amount,amount", true) == "d_p++"
+    assert columns_shown("date,payee,amount,amount,debit", true) == "error"
+    assert columns_shown("date,payee,credit,debit,,code", true) == "dp+-_c"
+    assert columns_shown("date,who,amount", true) == "error"
+}
+
+test "rules of a bank" {
+    let r = BankRules {}
+    for l in ["account  Assets:My Bank", "columns Date , PAYEE,,amount", "skip 2", "separator tab", "currency \"$\"", "invert", "decimal-comma"] {
+        assert take_bank_rule(mut r, l)
+    }
+    assert r.account == "Assets:My Bank" && std.text.join(r.columns, "|") == "date|payee||amount" && r.skip == 2
+    assert r.separator == "\t" && r.invert && r.decimal_comma
+    for l in ["skip x", "separator ab", "separator", "invert yes", "nothing", "Account x"] { assert !take_bank_rule(mut r, l) }
+}
+
+priv fn rows_shown(file: str, rules: BankRules) -> str {
+    let k = Comms.new()
+    let all = read_bank_rows("f", file, rules, mut k) catch { e => return e.message() }
+    let out: Vec<str> = []
+    for r in all { out.push("${iso(r.date)} ${r.payee} ${k.full(r.amount.n, r.amount.c)}") }
+    std.text.join(out, "|")
+}
+
+test "rows of a bank" {
+    let r = BankRules { account: "B" }
+    assert rows_shown("Date,Payee,Amount\n2024-03-02,b,1\n2024-03-02,a,2\n2024-03-01 10:00,c,3\n", r) == "2024-03-01 c 3|2024-03-02 a 2|2024-03-02 b 1"
+    assert rows_shown("Date,Payee,Credit,Debit\n2024/03/02,b,1,\n2024/03/03,b,0,2\n", r) == "2024-03-02 b 1|2024-03-03 b -2"
+    assert rows_shown("Date,Payee,Amount\n2024-03-02,b,1,004.50\n", r) == "f, line 2: It has 4 columns, but the heading has 3: a field with a \",\" in it has to be in quotes"
+    assert rows_shown("Date,Payee,Amount\n\n2024-03-02,b\n", r) == "f, line 3: It has only 2 columns, with \",\" between them. If it is another sign, put \"separator\" and the sign in the rules"
+    assert rows_shown("Date,Payee,Credit,Debit\n2024/03/02,b,1,2\n", r) == "f, line 2: It has both a credit and a debit"
+    let own = BankRules { account: "B", columns: ["date", "payee", "amount"], skip: 2, invert: true, currency: .Some("\"X\"") }
+    assert rows_shown("My \"bank\na,b,c\n2024-03-02,b,1.50\n2024-03-02,b,2 EUR", own) == "2024-03-02 b X-1.50|2024-03-02 b -2 EUR"
+    assert rows_shown("one line", own) == ""
+}
+
+test "an amount without a currency gets that of the account" {
+    let k = Comms.new()
+    let a = k.of("A")
+    let b = k.of("B")
+    assert in_currency(Amount { n: whole_num(1), c: PLAIN }, "x", [], mut k)?.c == PLAIN
+    assert in_currency(Amount { n: whole_num(1), c: PLAIN }, "x", [a], mut k)?.c == a
+    assert in_currency(Amount { n: whole_num(1), c: b }, "x", [a], mut k)?.c == b
+    assert (try in_currency(Amount { n: whole_num(1), c: PLAIN }, "x", [a, b], mut k)).is_err()
+    k.default_comm = .Some(b)
+    assert in_currency(Amount { n: whole_num(1), c: PLAIN }, "x", [a], mut k)?.c == b
+}

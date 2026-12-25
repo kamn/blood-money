@@ -1,10 +1,478 @@
-// Add what is new in the bank's file.
+// `import`: save what is new in a bank's CSV file. Not in ledger.
+//
+// Each posting to the bank account keeps an "Import" tag, made from what the bank said. Rows are
+// matched by it and counted, so that a late one is not missed, and two equal ones on a day are both kept.
 namespace money
 
 pub const IMPORT_TAG: str = "Import"
 
 /// How far apart the two sides of a transfer, or our date and the bank's, may be.
 pub const DAYS_APART: i32 = 5
+
+/// How to read a bank's file.
+@derive(Default)
+pub struct BankRules {
+    account: str = ""
+    columns: Vec<str> = []
+    skip: u64 = 0
+    date_format: Option<str> = .None
+    /// The sign between columns, if it is no comma.
+    separator: str = ","
+    currency: Option<str> = .None
+    decimal_comma: bool = false
+    invert: bool = false
+}
+
+priv fn read_bank_text(file: str) -> str needs { std.sys.Fs } fails { Fail } {
+    let b = std.sys.Fs.read_os(path_of(file)) catch {
+        std.sys.IoError { kind, .. } => fail failed("file", "Cannot read \"$file\": ${io_text(kind)}")
+    }
+    let s = text_of(move b)
+    let mark = std.text.from_scalar(0xFEFF)
+    let at: u64 = 0
+    while std.text.matches_at(s, at, mark) { at += mark.len() }
+    // Lines may end as on old Macs. Else all would be one line, and nothing in it.
+    let rest: view str = s[at..]
+    if rest.contains("\n") { rest.to_owned() } else { rest.to_owned().replace("\r", "\n") }
+}
+
+pub fn bank_rules(o: Options) -> BankRules needs { std.sys.Fs } fails { Fail } {
+    let out = BankRules {}
+    if o.get("rules") is .Some(file) {
+        let all = read_bank_text(file)?
+        let n: u64 = 0
+        for line in std.text.lines_views(all) {
+            n += 1
+            let l = trim_white(line)
+            if l.is_empty() || l.starts_with("#") || l.starts_with(";") { continue }
+            if !take_bank_rule(mut out, l) {
+                fail failed("other", "$file, line $n: cannot understand \"$l\". A line is account, columns, skip, date-format, separator, currency, decimal-comma or invert")
+            }
+        }
+    }
+    if o.get("account") is .Some(a) { out.account = a.clone() }
+    if o.has("invert") { out.invert = true }
+    if out.account.is_empty() {
+        fail failed("other", "Say which account the file is of: --account NAME, or \"account NAME\" in the rules")
+    }
+    out
+}
+
+/// Whether the line of a rules file was understood.
+priv fn take_bank_rule(mut r: BankRules, l: view str) -> bool {
+    let end = l.len()
+    let at: u64 = 0
+    for c in l.chars() {
+        if std.text.is_whitespace(c) {
+            end = at
+            break
+        }
+        at += std.text.from_scalar(c).len()
+    }
+    let key: view str = l[0..end]
+    let value = trim_white(l[end..])
+    match key {
+        "account" => { r.account = value.to_owned() },
+        "columns" => {
+            r.columns = []
+            for c in std.text.lower(value).split(",") { r.columns.push(trim_white(c).to_owned()) }
+        },
+        "skip" => {
+            r.skip = std.text.parse_u64(value) catch { _ => { return false } }
+        },
+        "date-format" => { r.date_format = .Some(value.to_owned()) },
+        "separator" => {
+            if value != "tab" && std.text.char_count(value) != 1 { return false }
+            r.separator = if value == "tab" { "\t" } else { value.to_owned() }
+        },
+        "currency" => { r.currency = .Some(value.to_owned()) },
+        "decimal-comma" => {
+            r.decimal_comma = true
+            return value.is_empty()
+        },
+        "invert" => {
+            r.invert = true
+            return value.is_empty()
+        },
+        _ => return false,
+    }
+    true
+}
+
+/// A line of a table, with where it starts.
+priv struct CsvRecord {
+    line: u64
+    fields: Vec<str>
+}
+
+/// The records of a CSV text. Quoted fields may span lines.
+priv fn csv_records(s: str, sep: str) -> Vec<CsvRecord> fails { Fail } {
+    let all: Vec<CsvRecord> = []
+    let b: [u8] = s
+    let mark: [u8] = sep
+    let line: u64 = 1
+    let start: u64 = 1
+    let fields: Vec<str> = []
+    let field = std.bytes.Bytes.new()
+    let in_quotes = false
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        i += 1
+        if c == '\n' { line += 1 }
+        if in_quotes {
+            if c != '"' {
+                field.push_byte(c)
+            } else if i < b.len() && b[i] == '"' {
+                field.push_byte('"')
+                i += 1
+            } else {
+                in_quotes = false
+            }
+        } else if c == '"' && csv_field(field).is_empty() {
+            field.clear()
+            in_quotes = true
+        } else if c == mark[0] && b[i - 1..].starts_with(mark) {
+            fields.push(csv_field(field))
+            field.clear()
+            i += mark.len() - 1
+        } else if c == '\n' {
+            fields.push(csv_field(field))
+            field.clear()
+            all.push(CsvRecord { line: start, fields: std.mem.take(mut fields) })
+            start = line
+        } else {
+            field.push_byte(c)
+        }
+    }
+    if in_quotes { fail failed("other", "Line $start: a quoted field has no end") }
+    if !field.is_empty() || !fields.is_empty() {
+        fields.push(csv_field(field))
+        all.push(CsvRecord { line: start, fields })
+    }
+    all.retain { r => r.fields.any({ f => !f.is_empty() }) }
+    all
+}
+
+priv fn csv_field(b: std.bytes.Bytes) -> str { trim_white(b.to_str() ?? "").to_owned() }
+
+@derive(Copy, Eq)
+priv enum BankColumn {
+    Date
+    Payee
+    Credit
+    Debit
+    Code
+    Note
+    Unknown
+}
+
+priv const HEADINGS: [(str, BankColumn); 9] = [
+    ("date", BankColumn.Date), ("code", BankColumn.Code), ("payee", BankColumn.Payee), ("desc", BankColumn.Payee),
+    ("title", BankColumn.Payee), ("amount", BankColumn.Credit), ("credit", BankColumn.Credit),
+    ("debit", BankColumn.Debit), ("note", BankColumn.Note),
+]
+
+/// Whether a heading is just what a column of this kind is called.
+priv fn is_exact_heading(name: str, kind: BankColumn) -> bool {
+    let s = std.text.lower(trim_white(name))
+    for h in HEADINGS {
+        if h.0 == s && h.1 == kind { return true }
+    }
+    false
+}
+
+priv fn headed_column(names: Vec<str>, name: str) -> BankColumn {
+    let s = std.text.lower(name)
+    for h in HEADINGS {
+        if !s.contains(h.0) { continue }
+        // "Amount (USD)" is one, too, unless there is an "Amount".
+        if is_exact_heading(name, h.1) || !names.any({ n => is_exact_heading(n, h.1) }) { return h.1 }
+        return .Unknown
+    }
+    .Unknown
+}
+
+priv fn named_column(name: str) -> BankColumn fails { Fail } {
+    match name {
+        "date" => .Date,
+        "payee" => .Payee,
+        "amount" | "credit" => .Credit,
+        "debit" => .Debit,
+        "code" => .Code,
+        "note" => .Note,
+        "_" | "" => .Unknown,
+        _ => fail failed("other", "Unknown column \"$name\": use date, payee, amount, credit, debit, code, note or _"),
+    }
+}
+
+priv fn bank_columns(names: Vec<str>, given: bool) -> Vec<BankColumn> fails { Fail } {
+    let out: Vec<BankColumn> = []
+    for n in names { out.push(if given { named_column(n)? } else { headed_column(names, n) }) }
+    let dates = out.count({ k => k is .Date })
+    let credits = out.count({ k => k is .Credit })
+    let debits = out.count({ k => k is .Debit })
+    // Two columns of amounts are for money in and out, both with their sign.
+    let most: u64 = if given && debits == 0 { 2 } else { 1 }
+    if dates != 1 || credits < 1 || credits > most || debits > 1 || !out.contains(.Payee) {
+        fail failed("other", "Cannot tell which columns to use from \"${std.text.join(names, ", ")}\": name each in the rules, such as \"columns date, _, payee, amount\", and then \"skip 1\" for a heading")
+    }
+    out
+}
+
+priv fn bank_date(s: str, format: Option<str>) -> Date fails { Fail } {
+    if format is .Some(f) {
+        if parse_date_as(s, f) is .Some(d) { return d }
+    } else {
+        // Without a time. Any other order of day and month would be a guess.
+        let end: u64 = 0
+        let b: [u8] = s
+        while end < b.len() && b[end] != ' ' && b[end] != 'T' { end += 1 }
+        if full_date(s[0..end]) is .Some(d) { return d }
+    }
+    fail failed("bad-date", "Cannot read the date \"$s\": put its format in the rules, such as \"date-format %d/%m/%Y\", or \"skip 1\" if this is the heading")
+}
+
+/// A currency beside a number, without its sign and quotes.
+priv fn beside_number(s: view str) -> view str {
+    let b: [u8] = s
+    let from: u64 = 0
+    let to = b.len()
+    while from < to && (b[from] == '-' || b[from] == '+' || b[from] == ' ' || b[from] == '"') { from += 1 }
+    while to > from && (b[to - 1] == '-' || b[to - 1] == '+' || b[to - 1] == ' ' || b[to - 1] == '"') { to -= 1 }
+    s[from..to]
+}
+
+/// None if there is nothing.
+priv fn bank_amount(s: str, decimal_comma: bool, mut k: Comms) -> Option<Amount> fails { Fail } {
+    let t = s.replace(std.text.from_scalar(0x2212), "-").replace(std.text.from_scalar(0xA0), "").replace("'", "")
+    let negative = false
+    let inner = trim_white(t)
+    if inner.len() > 1 && inner.starts_with("(") && inner.ends_with(")") {
+        negative = true
+        t = inner[1..inner.len() - 1].clone()
+    }
+    if trim_white(t).is_empty() { return .None }
+    let point: u8 = if decimal_comma { ',' } else { '.' }
+    let b: [u8] = t
+    let from = b.len()
+    let to: u64 = 0
+    // Digits, how many decimals of them, and how long each group before those is.
+    let digits: Vec<u8> = []
+    let decimals: u64 = 0
+    let pointed = false
+    let group: u64 = 0
+    let groups: u64 = 1
+    let fits = true
+    let marks: u64 = 0
+    for i in 0..b.len() {
+        let c = b[i]
+        let is_digit = c >= '0' && c <= '9'
+        if !is_digit && c != '.' && c != ',' { continue }
+        from = std.num.min(from, i)
+        to = i + 1
+        if is_digit {
+            digits.push(c)
+            if pointed { decimals += 1 } else { group += 1 }
+            continue
+        }
+        marks += 1
+        if pointed { fits = false }
+        // The first group may be shorter.
+        if c == point || !pointed { fits = fits && is_group(group, groups, c == point) }
+        if c == point {
+            pointed = true
+        } else {
+            groups += 1
+            group = 0
+        }
+    }
+    if !pointed { fits = fits && is_group(group, groups, true) }
+    if !fits || digits.len() + marks == 0 {
+        fail failed("bad-amount", "Cannot read the amount \"$s\": if a comma starts its decimals, put \"decimal-comma\" in the rules")
+    }
+    // The number in one piece, and around it a sign and a currency at most.
+    let before = trim_white(t[0..from])
+    let after = trim_white(t[to..])
+    let signs: u64 = 0
+    for part in [before, after] {
+        for c in std.bytes.of_str(part) {
+            if c == '-' || c == '+' { signs += 1 }
+            if c == '-' { negative = !negative }
+        }
+    }
+    let left = beside_number(before)
+    let right = beside_number(after)
+    let symbol = "$left$right"
+    if to - from != digits.len() + marks || signs > 1 || after.contains("-") || after.contains("+")
+        || !left.is_empty() && !right.is_empty() || !is_symbol(symbol) {
+        fail failed("bad-amount", "Cannot read the amount \"$s\"")
+    }
+    let c = k.of(symbol)
+    k.first_look(c, before.len() < after.len(), from > 0 && b[from - 1] == ' ' || to < b.len() && b[to] == ' ')
+    .Some(Amount { n: num_of_digits(digits, decimals, negative), c })
+}
+
+/// Whether digits before the decimals can be a group: three, or fewer in the first of several.
+priv fn is_group(len: u64, number: u64, is_last: bool) -> bool {
+    if number > 1 { return len == 3 }
+    is_last || len >= 1 && len <= 3
+}
+
+/// Without zeros at the end, so that 12.50 and 12.5 are the same row.
+priv fn short_number(n: Num) -> str {
+    let n = n.plain()
+    plain_text(n, n.places() ?? 0)
+}
+
+/// As one line that cannot turn into anything but a payee or a note.
+priv fn one_line(s: str) -> str {
+    let out: str = ""
+    let gap = false
+    for c in s.chars() {
+        if std.text.is_whitespace(c) {
+            gap = true
+            continue
+        }
+        let c: u32 = if c == ';' { ',' } else if c == '|' { '/' } else { c }
+        if out.is_empty() && (c == '(' || c == '*' || c == '!' || c == '[' || c == '=') { continue }
+        if gap && !out.is_empty() { out.push(" ") }
+        gap = false
+        out.push_scalar(c)
+    }
+    out
+}
+
+pub struct BankRow {
+    date: Date
+    payee: str
+    code: str
+    note: str
+    amount: Amount
+    /// What the bank says, so that the row is known again, and how that was noted at first.
+    id: str
+    old: str
+}
+
+/// An amount without a currency gets that of the account.
+pub fn in_currency(move a: Amount, account: str, used: Vec<Comm>, mut k: Comms) -> Amount fails { Fail } {
+    if a.c == PLAIN {
+        if k.default_comm is .Some(c) {
+            a.c = c
+        } else if used.len() == 1 {
+            a.c = used[0]
+        } else if used.len() > 1 {
+            fail failed("other", "$account has several currencies: say which one this is with \"currency\" in the rules")
+        }
+    }
+    if a.c != PLAIN { k.at_least(a.c, a.n) }
+    a
+}
+
+/// What stands in the columns of a kind.
+priv fn in_columns(kinds: Vec<BankColumn>, fields: Vec<str>, kind: BankColumn) -> str {
+    let out: str = ""
+    for i in 0..std.num.min(kinds.len(), fields.len()) {
+        if kinds[i] != kind || fields[i].is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(fields[i])
+    }
+    out
+}
+
+/// `width` is how many columns the heading has.
+priv fn bank_row(rules: BankRules, kinds: Vec<BankColumn>, width: u64, fields: Vec<str>, mut k: Comms) -> BankRow fails { Fail } {
+    let sep = rules.separator
+    let least: u64 = 1
+    for i in 0..kinds.len() {
+        if !(kinds[i] is .Unknown) { least = i + 1 }
+    }
+    if fields.len() < least {
+        fail failed("other", "It has only ${fields.len()} columns, with \"$sep\" between them. If it is another sign, put \"separator\" and the sign in the rules")
+    }
+    for i in 0..fields.len() {
+        if i >= width && !fields[i].is_empty() {
+            fail failed("other", "It has ${fields.len()} columns, but the heading has $width: a field with a \"$sep\" in it has to be in quotes")
+        }
+    }
+    let date = bank_date(in_columns(kinds, fields, .Date), rules.date_format)?
+    let credit = bank_amount(in_columns(kinds, fields, .Credit), rules.decimal_comma, mut k)?
+    let debit = bank_amount(in_columns(kinds, fields, .Debit), rules.decimal_comma, mut k)?
+    let amount = Amount { n: zero(), c: PLAIN }
+    if debit is .Some(d) {
+        if rules.columns.is_empty() && d.n.sign() < 0 {
+            fail failed("other", "The debit is below zero. Name the columns in the rules, with \"skip 1\" for the heading: as \"debit\" if this is money back, or both credit and debit as \"amount\" if it is money spent")
+        }
+        amount = Amount { n: d.n.neg(), c: d.c }
+        if credit is .Some(c) {
+            if d.n.is_zero() {
+                amount = c.clone()
+            } else if !c.n.is_zero() {
+                fail failed("other", "It has both a credit and a debit")
+            }
+        }
+    } else {
+        let .Some(c) = credit else { fail failed("other", "It has no amount") }
+        amount = c
+    }
+    if rules.invert { amount.n = amount.n.neg() }
+    if amount.c == PLAIN && rules.currency is .Some(c) { amount.c = k.of(std.text.trim_matches(c, "\"")) }
+    let payee = in_columns(kinds, fields, .Payee)
+    let code = in_columns(kinds, fields, .Code)
+    let n = short_number(amount.n)
+    // Not of a running balance or the like, which differs between downloads.
+    // ponytail: `old` is only for journals with such notes, drop it one day.
+    let old = sha1_hex("${rules.account}\n${iso(date)}\n$n\n$payee\n$code")
+    old = old[0..std.num.min(old.len(), 12)].clone()
+    if n.len() > 1 && n.byte(n.len() - 2) == '.' { n.push("0") }
+    let id = in_note(one_line("${iso(date)} $n $payee $code"))
+    BankRow { date, payee: one_line(payee), code, note: one_line(in_columns(kinds, fields, .Note)), amount, id, old }
+}
+
+/// The rows of a bank's file, the oldest first.
+pub fn bank_rows(file: str, rules: BankRules, mut k: Comms) -> Vec<BankRow> needs { std.sys.Fs } fails { Fail } {
+    read_bank_rows(file, read_bank_text(file)?, rules, mut k)?
+}
+
+priv fn read_bank_rows(file: str, whole: str, rules: BankRules, mut k: Comms) -> Vec<BankRow> fails { Fail } {
+    let given = !rules.columns.is_empty()
+    // Lines to skip need not be CSV.
+    let at: u64 = 0
+    let skipped = ""
+    for _ in 0..rules.skip {
+        if at == whole.len() {
+            skipped = ""
+            break
+        }
+        let end = std.bytes.find_byte(whole, at, whole.len(), '\n')
+        skipped = whole[at..end].clone()
+        at = std.num.min(end + 1, whole.len())
+    }
+    let records = csv_records(whole[at..], rules.separator)?
+    let first: u64 = if given || records.is_empty() { 0 } else { 1 }
+    let names = if given { rules.columns.clone() } else if first == 1 { records[0].fields.clone() } else { [] }
+    let kinds = bank_columns(names, given)?
+    // More columns than in the heading are a comma too many, as in 1,004.50.
+    let width = if given { std.text.count(skipped, rules.separator) + 1 } else { names.len() }
+    if width < kinds.len() { width = std.u64.MAX }
+    let out: Vec<BankRow> = []
+    for i in first..records.len() {
+        let row = bank_row(rules, kinds, width, records[i].fields, mut k) catch {
+            e => {
+                let problems: Vec<Problem> = []
+                for p in e.problems {
+                    problems.push(Problem { message: "$file, line ${records[i].line + rules.skip}: ${p.message}", ..p.clone() })
+                }
+                fail Fail { problems }
+            }
+        }
+        out.push(row)
+    }
+    // Most banks put the newest first.
+    if out.len() > 1 && out[0].date > out[out.len() - 1].date { out.reverse() }
+    out.sort_by { a, b => a.date.cmp(b.date) }
+    out
+}
 
 pub fn import_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host, std.os.Libc } fails { Fail } {
     fail failed("other", "not written yet")
