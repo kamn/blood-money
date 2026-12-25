@@ -26,3 +26,9 @@ pub fn say(mut out: std.bytes.Bytes, s: str) needs { std.sys.Stdio } {
 pub fn complain(mut out: std.bytes.Bytes, s: str) needs { std.sys.Stdio, std.sys.Env } {
     say(mut out, if json_asked() { "{\"note\":${quoted(s)}}" } else { s.clone() })
 }
+
+/// Warn on standard error, for people or as JSON.
+pub fn warn(mut out: std.bytes.Bytes, p: Problem) needs { std.sys.Stdio, std.sys.Env } {
+    let place = if p.file.is_empty() { "" } else { "\"${p.file}\", line ${p.line}: " }
+    say(mut out, if json_asked() { json_warning(p) } else { "Warning: $place${p.message}" })
+}

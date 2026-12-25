@@ -109,27 +109,6 @@ pub fn flush(mut out: std.bytes.Bytes) needs { std.sys.Stdio } fails { Fail } {
     if done is .Err(_) { fail Fail { problems: [] } }
 }
 
-/// Something to say on standard error, for people or as JSON, after what was written before it.
-pub fn complain(mut out: std.bytes.Bytes, s: str) needs { std.sys.Stdio, std.sys.Env } fails { Fail } {
-    say(mut out, if wants_json() { "{\"note\":${quoted(s)}}" } else { s.clone() })?
-}
-
-pub fn warn(mut out: std.bytes.Bytes, p: Problem) needs { std.sys.Stdio, std.sys.Env } fails { Fail } {
-    let place = if p.file.is_empty() { "" } else { "\"${p.file}\", line ${p.line}: " }
-    say(mut out, if wants_json() { json_warning(p) } else { "Warning: $place${p.message}" })?
-}
-
-/// Whether --json is on the command line, which is known before the options are read.
-pub fn wants_json() -> bool needs { std.sys.Env } { std.os.args().contains("--json") }
-
-pub fn say(mut out: std.bytes.Bytes, s: str) needs { std.sys.Stdio } fails { Fail } {
-    flush(mut out)?
-    let line = raw_bytes(s)
-    line.push('\n')
-    // Nobody may be listening.
-    let _ = try std.sys.Stdio.write_err_bytes(line)
-}
-
 // --- widths -------------------------------------------------------------------
 
 /// First and last of the marks that go onto the letter before.

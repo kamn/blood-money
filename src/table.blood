@@ -267,7 +267,7 @@ needs { std.sys.Stdio, std.sys.Env } fails { Fail } {
         warn(mut out, Problem {
             code: "other",
             message: "left out, as their names do not say whether they are assets, liabilities, equity, income or expenses: ${std.text.join(unknown, ", ")}. Say so in the journal with \"account NAME\" and below it \"    note type: income\".",
-        })?
+        })
     }
     let shown: Option<view Vec<Sum>> = if changes { .None } else { .Some(net) }
     if o.has("json") {
@@ -441,7 +441,7 @@ needs { std.sys.Stdio, std.sys.Env } fails { Fail } {
         }
     }
     if lines.is_empty() {
-        complain(mut out, "Nothing to close.")?
+        complain(mut out, "Nothing to close.")
         return
     }
     let day = written(end.add_days(-1))
