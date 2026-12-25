@@ -229,3 +229,11 @@ test "no text can stop the readers" {
         assert words.len() <= s.len()
     }
 }
+
+test "what does not go together is named" {
+    let k = Comms.new()
+    assert value_of("abs(2 - 5)", mut k) == "3"
+    assert fault_of("(1 > 2) =~ /a/") == "Cannot match true or false and a pattern"
+    assert fault_of("5 =~ 'a'") == "Cannot match an amount and text"
+    assert asked(one_entry("X", "A", "B", ""), "expr 'tag(\"none\") + 1 > 2'") == "Cannot calculate with nothing and an amount"
+}

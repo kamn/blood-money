@@ -59,3 +59,23 @@ test "lines of a note" {
         }
     }
 }
+
+test "an account has at most 100 parts" {
+    let j = Journal.new(Now { today: Date { days: 0 }, week_start: 0 }, false)
+    let name = "A:".repeat(99)
+    let _ = j.add_account("${name}A")?
+    assert j.accounts.len() == 100
+    assert (try j.add_account("$name:A:A")) is .Err(_)
+    assert j.accounts.len() == 100
+}
+
+test "a tag that is worked out is told as text" {
+    let j = read_text_of("2024/01/01 X\n    A  $$5\n    B\n    ; a:: 1 > 2\n    ; b:: abs(amount) * 2\n    ; c:: payee\n    ; d:: date\n    ; e:: /x y/\n    ; f:: tag('none')\n")?
+    for (name, want) in [("a", "false"), ("b", "$$10"), ("c", "X"), ("d", "2024/01/01"), ("e", "x y"), ("f", "")] {
+        let told = ""
+        for t in j.tags(j.xacts[0], .Some(j.posts[1])) {
+            if j.s(t.name) == name { told = j.tag_text(t, j.xacts[0], .Some(j.posts[1]))? ?? "" }
+        }
+        assert "$name $told" == "$name $want"
+    }
+}

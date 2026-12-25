@@ -1,0 +1,222 @@
+// coverage [STEPS] [SECONDS]: which lines of src/ do the tests run? First those of `blood test`, then together with
+// whole, saves (100 STEPS) and damage (10 SECONDS). Run it in the folder of the project, as it writes nothing there.
+// Build it with `blood build coverage.main -o coverage`. BLOOD= names another blood, LLVM= the folder of clang and llvm-cov.
+//
+// Blood has no such option, so clang is asked for the counters of gcov in its place: this program, under the name of clang,
+// gives each part of a program one file of counters, and hands it on. `blood test` has no debug lines to count by, so in a copy
+// the tests become functions of a program. A line that runs in part has run. What a process counted that was killed or
+// trapped is lost. The tests of saving_tests.blood are left out: they are of a model, and run none of our code.
+namespace coverage
+
+const SERVICES: [str; 2] = ["provide { std.sys.Host, std.os.Libc } {", "provide { std.sys.Host } {"]
+const CLANG: str = "/clang"
+const TEST: str = "() needs { std.test.Asserts, std.sys.Host, std.os.Libc } fails { Fail, std.json.Bad, std.Overflow, std.NotFound, std.sys.IoError, std.Malformed, std.os.Errno } "
+
+fn tool(name: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var("LLVM") is .Some(dir) { "$dir/$name" } else { name.clone() }
+}
+
+fn run(program: str, args: [str], dir: str, clang: str) needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command(program)
+    for a in args { c.args.push(a.clone()) }
+    c.cwd = dir.clone()
+    if !clang.is_empty() {
+        let env: Vec<str> = []
+        for (k, v) in std.sys.Env.vars() { if k != "BLOOD_CC" && k != "BLOOD_CACHE_DIR" { env.push("$k=$v") } }
+        env.push("BLOOD_CC=$clang")
+        env.push("BLOOD_CACHE_DIR=$clang.cache")
+        c.env = .Some(env)
+    }
+    let _ = std.sys.Process.run(c) catch {
+        std.sys.Nonzero { output } => {
+            std.sys.Stdio.eprintln("$program failed\n${output.stdout}${output.stderr}")
+            fail std.sys.Nonzero { output }
+        }
+        _ => ?
+    }
+}
+
+fn digits(s: str) -> u64 {
+    let n: u64 = 0
+    while n < s.len() && std.text.is_ascii_digit(s.byte(n)) { n += 1 }
+    n
+}
+
+/// All of it in one unit, as each would write a file named after its source, over that of another.
+fn with_counters(ir: str, name: str) -> str {
+    let start = "\n!llvm.dbg.cu = !{!"
+    let at = ir.find(start) catch { _ => return ir.clone() }
+    let rest = ir[at + start.len()..]
+    let unit = rest[..digits(rest)].clone()
+    let end = ir.find_from("}", at) ?? ir.len()
+    let one = "${ir[..at]}$start$unit}${ir[end + 1..]}"
+    let out = ""
+    let parts = one.split(" unit: !")
+    for i in 0..parts.len() { out.push(if i == 0 { parts[0].clone() } else { " unit: !$unit${parts[i][digits(parts[i])..]}" }) }
+    out.push("\n!llvm.gcov = !{!99999999}\n!99999999 = !{!\"$name.gcno\", !\"$name.gcda\", !$unit}\n")
+    out
+}
+
+fn as_clang(me: str) -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    for a in args {
+        if a.ends_with(".ll") {
+            let names = a.split("/")
+            std.sys.write_text(a, with_counters(std.sys.Fs.read_text(a)?, "${me[..me.len() - CLANG.len()]}/counts/${names[names.len() - 1]}"))?
+        }
+    }
+    let c = std.sys.command(tool("clang"))
+    c.args = ["--coverage"]
+    for a in args { c.args.push(a.clone()) }
+    let o = std.sys.Process.run_status(c)?
+    std.sys.Stdio.write_out("${o.stdout}")?
+    std.sys.Stdio.write_err_bytes("${o.stderr}")?
+    if o.status is .Code(n) { n } else { 1 }
+}
+
+/// Turn the tests in a copy of the project into the program covered.main.
+fn as_program(dir: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let calls = ""
+    let n: u64 = 0
+    for f in std.sys.Fs.list("$dir/src")? {
+        if !f.name.ends_with("_tests.blood") { continue }
+        let path = "$dir/src/${f.name}"
+        let text = std.sys.Fs.read_text(path)?
+        if !text.contains("\nnamespace money\n") && !text.starts_with("namespace money\n") {
+            std.sys.Fs.remove(path)?
+            continue
+        }
+        for s in SERVICES { text = text.replace(s, "if true {") }
+        let out = ""
+        for line in text.split("\n") {
+            if line.starts_with("@timeout") { continue }
+            if line.starts_with("test \"") && (try line.find("\" {")).ok() is .Some(end) {
+                n += 1
+                out.push("pub fn covered_$n$TEST${line[end + 2..]}\n")
+                calls.push("        money.covered_$n() catch { _ => { std.sys.Stdio.eprintln(\"${line[6..end]}: failed\"); return 1 } }\n")
+            } else {
+                out.push("$line\n")
+            }
+        }
+        std.sys.write_text(path, out)?
+    }
+    std.sys.write_text("$dir/src/covered.blood", "namespace covered\n\npub fn main() -> u8 {\n    provide { std.sys.Host, std.os.Libc, std.test.RecordAsserts } {\n$calls        0\n    }\n}\n")?
+    let package = std.sys.Fs.read_text("$dir/package.blood")?
+    let batches = package.find("    batches: [") ?? package.len()
+    std.sys.write_text("$dir/package.blood", "${package[..batches]}    batches: [Batch { name: \"all\", include: [\"*\"] }]\n}\n")?
+}
+
+/// A file, and for each line none if it holds no code, or whether it has run.
+struct Source {
+    name: str
+    lines: Vec<str>
+    ran: Vec<Option<bool>>
+}
+
+fn is_function(line: str) -> bool { line.starts_with("fn ") || line.starts_with("pub fn ") || line.starts_with("priv fn ") }
+
+fn sources(counts: str) -> Vec<Source> needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow } {
+    let all: Vec<Source> = []
+    let place: Map<str, u64> = Map.new()
+    for f in std.sys.Fs.list("src")? {
+        if f.name.ends_with("_tests.blood") || f.name == "guide.blood" { continue }
+        let lines = std.sys.Fs.read_text("src/${f.name}")?.split("\n")
+        let ran: Vec<Option<bool>> = []
+        for _ in 0..lines.len() + 1 { ran.push(.None) }
+        place.insert("src/${f.name}", all.len())
+        all.push(Source { name: f.name.clone(), lines, ran })
+    }
+    all.sort_by { a, b => a.name.cmp(b.name) }
+    for i in 0..all.len() { place.insert("src/${all[i].name}", i) }
+    let args: Vec<str> = ["gcov", "-i"]
+    for f in std.sys.Fs.list(counts)? { if f.name.ends_with(".gcno") { args.push("../${f.name}") } }
+    std.sys.Fs.make_dir_all("$counts/lines")?
+    run(tool("llvm-cov"), args, "$counts/lines", "")?
+    for f in std.sys.Fs.list("$counts/lines")? {
+        let of: Option<u64> = .None
+        for line in std.sys.Fs.read_text("$counts/lines/${f.name}")?.split("\n") {
+            if line.starts_with("file:") { of = place.lookup_str(line[5..]) }
+            if line.starts_with("lcount:") && of is .Some(i) {
+                let parts = line[7..].clone().split(",")
+                let at = std.num.parse_u64(parts[0])?
+                all[i].ran[at] = .Some(parts[1] != "0" || all[i].ran[at] == .Some(true))
+            }
+        }
+    }
+    // A function that nothing calls is in no program, so it has no counters.
+    for i in 0..all.len() {
+        let start: Option<u64> = .None
+        for l in 0..all[i].lines.len() {
+            if is_function(all[i].lines[l]) { start = .Some(l + 1) }
+            if all[i].ran[l + 1] is .Some(_) { start = .None }
+            if start is .Some(at) && all[i].lines[l].ends_with("}") && (at == l + 1 || all[i].lines[l] == "}") {
+                all[i].ran[at] = .Some(false)
+                start = .None
+            }
+        }
+    }
+    all
+}
+
+fn counted(s: Source) -> (u64, u64) {
+    let ran: u64 = 0
+    let all: u64 = 0
+    for r in s.ran {
+        if r is .Some(yes) {
+            all += 1
+            if yes { ran += 1 }
+        }
+    }
+    (ran, all)
+}
+
+fn share(ran: u64, all: u64) -> str {
+    let n = if all == 0 { 1000 } else { ran * 1000 / all }
+    "$ran of $all, ${n / 10}.${n % 10}%"
+}
+
+fn say(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$s\n")? }
+
+pub fn main() -> u8 fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let me = if std.os.argv0_bytes() is .Some(b) { b.to_str() ?? "" } else { "" }
+        if me.ends_with(CLANG) { return as_clang(me)? }
+        let args = std.os.args()
+        let steps = if args.len() > 0 { args[0].clone() } else { "100" }
+        let seconds = if args.len() > 1 { args[1].clone() } else { "10" }
+        let blood = std.sys.Env.var("BLOOD") ?? "blood"
+        let place = std.r#test.TempDir.with_prefix("coverage")?
+        defer std.r#test.TempDir.close_quiet(move place)
+        let dir = std.path.resolve(place.path())?
+        let clang = "$dir$CLANG"
+        run("cp", [me, clang.clone()], "", "")?
+        std.sys.Fs.make_dir_all("$dir/counts")?
+        std.sys.Fs.make_dir_all("$dir/copy")?
+        run("cp", ["-R", "package.blood", "package.lock", "docs", "src", "tests", "$dir/copy"], "", "")?
+        as_program("$dir/copy")?
+        let here = std.path.resolve(".")?
+        run(blood, ["build", "covered.main", "--dev", "--symbols", "-o", "$dir/covered"], "$dir/copy", clang)?
+        run(blood, ["build", "money.main", "--dev", "--symbols", "-o", "$dir/blood-money"], here, clang)?
+        run(blood, ["build", "damage.main", "--dev", "--symbols", "-o", "$dir/damage"], here, clang)?
+        run(blood, ["build", "whole.main", "-o", "$dir/whole"], here, "")?
+        run(blood, ["build", "saves.main", "-o", "$dir/saves"], here, "")?
+        run("$dir/covered", [], here, "")?
+        let first = sources("$dir/counts")?
+        run("$dir/whole", ["$dir/blood-money"], here, "")?
+        run("$dir/saves", ["$dir/blood-money", steps], here, "")?
+        run("$dir/damage", [seconds], here, "")?
+        let both = sources("$dir/counts")?
+        let total: [u64; 3] = [0, 0, 0]
+        for i in 0..both.len() {
+            let (a, _) = counted(first[i])
+            let (z, all) = counted(both[i])
+            total = [total[0] + a, total[1] + z, total[2] + all]
+            say("${both[i].name}: ${share(a, all)}; with the programs ${share(z, all)}")?
+        }
+        say("All: ${share(total[0], total[2])}; with the programs ${share(total[1], total[2])}\n\nNever run:")?
+        for s in both {
+            for l in 0..s.lines.len() { if s.ran[l + 1] == .Some(false) { say("src/${s.name}:${l + 1}: ${s.lines[l].trim()}")? } }
+        }
+        0
+    }
+}

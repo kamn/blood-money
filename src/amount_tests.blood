@@ -77,7 +77,7 @@ test "long and short sums add up the same" {
         let a = Sum.new()
         let b = Sum.new()
         let one_by_one = Sum.new()
-        for _ in 0..r.below(20) { a.add(whole_num(r.below(5).to_i64() - 2), Comm { id: r.below(15).to_u32() }) }
+        for _ in 0..r.below(20) { a.add(whole_num(r.below(5).to_i64() - 2), Comm { id: r.below(40).to_u32() }) }
         for _ in 0..r.below(40) { b.add(whole_num(r.below(5).to_i64() - 2), Comm { id: r.below(30).to_u32() }) }
         for x in a.all { one_by_one.add(x.n, x.c) }
         for x in b.all { one_by_one.add(x.n, x.c) }

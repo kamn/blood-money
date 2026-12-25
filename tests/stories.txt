@@ -2061,3 +2061,54 @@ $ add --sell oldest < next
 Nothing was added.
 Error: Assets:Broker gave away 3 of ACME before without saying which, on 2024-03-01, so it is not known which are left
 [exit 1]
+
+### a sale that cannot say which shares it takes
+>>> j
+2024/01/01 Buy
+    Broker  3 ACME {{$10}}
+    Bank
+2024/01/02 Buy
+    Broker  2 ACME {5 EUR}
+    Bank
+>>> next
+2024/03/02 Sell
+    Broker  -1 ACME @ $7
+    Bank
+$ add --sell cheapest < next
+Nothing was added.
+Error: What ACME cost is in several currencies, so none is the cheapest
+[exit 1]
+$ add --sell first < next
+Nothing was added.
+Error: --sell takes oldest, newest, cheapest or dearest, not "first"
+[exit 1]
+$ add --sell oldest < next
+Nothing was added.
+Error: What one ACME cost has no end in decimals: write this sale yourself, with {{TOTAL COST}}
+[exit 1]
+
+### what is to be saved comes from standard input
+>>> next
+2024/03/02 Shop
+    Food  $1
+    Bank
+$ add lunch < next
+Nothing was added.
+Error: add takes no arguments: give it entries, as they are to stand in the journal, on standard input
+[exit 1]
+$ correct < next
+Nothing was changed.
+Error: correct takes the line of the entry, as add and register --json show it, and what replaces it on standard input
+[exit 1]
+$ correct 1 2 < next
+Nothing was changed.
+Error: correct takes the line of the entry, as add and register --json show it, and what replaces it on standard input
+[exit 1]
+$ add < next
+Added 2024/03/02 Shop (line 1)
+New account: Food
+New account: Bank
+[j is now]
+2024/03/02 Shop
+    Food  $1
+    Bank

@@ -348,3 +348,21 @@ test "accounts that differ by brackets alone are one in a period" {
     let p = period_names(j)
     assert p.names == ["A", "Bank"] && p.of == [1, 0, 1, 1]
 }
+
+test "by amount is by what is in the account itself, and by total with those below it" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        let text = "2024/01/01 X\n    (A)  5\n    (A:B)  2\n    (C)  6\n"
+        assert [last_words(l) for l in report_of(text, "balance --flat -E --sort amount")?.lines()][..3] == ["A:B", "A", "C"]
+        assert [last_words(l) for l in report_of(text, "balance --flat -E --sort total")?.lines()][..3] == ["A:B", "C", "A"]
+        // What is equal goes by the next key.
+        let even = "2024/01/01 X\n    (B)  5\n    (A)  5\n    (C)  2\n"
+        assert [last_words(l) for l in report_of(even, "balance -E --sort amount,account")?.lines()][..3] == ["C", "A", "B"]
+        assert [last_words(l) for l in report_of(even, "balance -E --sort -amount,-account")?.lines()][..3] == ["B", "A", "C"]
+        // Without accounts below others it is the same.
+        let r = std.rand.seeded(8)
+        for _ in 0..40 {
+            let s = odd_entries(mut r).replace("s:", "s ").replace(":Out", " Out")
+            assert report_of(s, "balance --flat --sort amount")? == report_of(s, "balance --flat --sort total")?
+        }
+    }
+}

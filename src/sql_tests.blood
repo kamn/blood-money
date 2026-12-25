@@ -87,7 +87,7 @@ test "values mean what they mean in SQLite" {
         ("'a' < 1", "0"), ("line = '2'", "1"), ("month > 5", "0"), ("upper('aé')", "Aé"), ("lower('AÉ')", "aÉ"),
         ("substr('abcde', 2, 3)", "bcd"), ("substr('abcde', -2)", "de"), ("substr('abcde', 3, -2)", "ab"),
         ("substr('abcde', 0, 2)", "a"), ("substr('äöü', 2, 1)", "ö"), ("abs(-3)", "3"), ("- - 2", "2"), ("+'x'", "x"),
-        ("amount + 1", "$46.10"), ("amount / amount", "1"), ("amount * 2", "$90.20"), ("round(1.25, 1)", "1.3"),
+        ("amount + 1", "$46.10"), ("amount / amount", "1"), ("amount * 2", "$90.20"), ("2 * amount", "$90.20"), ("round(null)", "null"), ("round(1.25, 1)", "1.3"),
         ("null = null", "null"), ("'a' = 'A'", "0"), ("'a' like 'A'", "1"),
     ]
     for c in cases { assert "${c.0}: ${sql_value(j, c.0)}" == "${c.0}: ${c.1}" }
@@ -262,4 +262,32 @@ test "a part of a text is what its letters say" {
         assert sql_like(s, "%${sql_substr(s, at, len)}%")
         assert sql_like(s, std.text.repeat("_", n)) && !sql_like(s, std.text.repeat("_", n + 1))
     }
+}
+
+test "a name stands for what it was given to" {
+    let j = sql_journal()?
+    for (e, more) in [("payee", ""), ("quantity * -1", ""), ("lower(account)", ", 1"), ("tag('trip')", ", 1")] {
+        assert sql_said(j, "select $e as x from postings order by x$more") == sql_said(j, "select $e from postings order by $e$more")
+        assert sql_said(j, "select $e as x, count(*) from postings group by x order by 1")
+            == sql_said(j, "select $e, count(*) from postings group by $e order by 1")
+    }
+}
+
+test "a tag is a text, whatever it is compared with" {
+    let j = sql_journal()?
+    j.posts[0].note = j.keep("N: 10")
+    assert sql_value(j, "tag('n') < 9") == "1"
+    assert sql_value(j, "tag('n') = 10") == "1"
+    assert sql_value(j, "tag('n') = '10.0'") == "0"
+}
+
+test "what a query cannot do is said" {
+    let j = sql_journal()?
+    let cases = [
+        ("amount * amount from postings", "An amount cannot be multiplied"), ("5 / amount from postings", "An amount cannot be multiplied"),
+        ("payee from postings having payee = 'x'", "need \"group by\""), ("payee from postings order by count(*)", "need \"group by\""),
+        ("tag('trip'), count(*) from postings", "tag('trip') has many values in a group"),
+        ("payee, count(*) from postings", "\"payee\" has many values in a group"),
+    ]
+    for (q, why) in cases { assert sql_said(j, "select $q").contains(why) }
 }

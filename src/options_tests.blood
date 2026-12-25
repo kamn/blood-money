@@ -177,3 +177,12 @@ test "help knows each command and each of its options" {
         assert known
     }
 }
+
+test "an error of the system is told alike wherever it comes from" {
+    let cases: Vec<(std.sys.IoKind, i32)> = [
+        (.NotFound, std.os.ENOENT), (.Denied, std.os.EACCES), (.Exists, std.os.EEXIST), (.NotDir, std.os.ENOTDIR), (.IsDir, std.os.EISDIR),
+        (.NotEmpty, std.os.ENOTEMPTY), (.Invalid, std.os.EINVAL), (.TimedOut, std.os.ETIMEDOUT), (.BrokenPipe, std.os.EPIPE), (.WouldBlock, std.os.EAGAIN),
+        (.Other(std.os.EIO), std.os.EIO),
+    ]
+    for (kind, code) in cases { assert io_text(kind) == os_error(std.os.Errno { code }) }
+}

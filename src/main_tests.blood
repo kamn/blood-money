@@ -6,3 +6,37 @@ test "the lines of an error are shown as they are" {
     assert marked_lines("a\n\nb\n") == "> a\n> \n> b\n"
     assert marked_lines("a\r\r\n") == "> a\r\n"
 }
+
+/// The status and what is written.
+priv fn ran(words: Vec<str>) -> (u8, str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } {
+    let out = std.bytes.Bytes.new()
+    let status = run(words, mut out) catch { f => { return (99, f.message()) } }
+    (status, out.to_str() ?? "")
+}
+
+test "help and the version need no journal" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null, std.os.Libc } {
+        assert ran(["version"]) == (0, "blood-money $VERSION\n")
+        assert ran(["--version"]) == (0, "blood-money $VERSION\n")
+        let (status, all) = ran(["help"])
+        assert status == 0
+        for i in 0..HELP.len() { assert all.contains("  ${HELP[i].0} ") && all.contains(HELP[i].2) || HELP[i].0.is_empty() }
+        assert ran(["--help"]) == (0, all.clone())
+        assert ran(["help", "nothing"]) == (0, all.clone())
+        // Without a command it is a mistake.
+        assert ran([]) == (1, all.clone())
+        for c in 0..COMMANDS.len() {
+            let one = ran(["help", COMMANDS[c].0])
+            assert one.0 == 0 && one.1 != all
+            assert ran([COMMANDS[c].0, "--help"]) == one
+        }
+    }
+}
+
+test "a command says what it takes" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null, std.os.Libc } {
+        assert ran(["-f", "j", "add", "lunch"]).1.contains("add takes no arguments")
+        assert ran(["-f", "j", "correct"]).1.contains("correct takes the line of the entry")
+        assert ran(["-f", "j", "correct", "1", "2"]).1.contains("correct takes the line of the entry")
+    }
+}

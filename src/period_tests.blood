@@ -28,6 +28,7 @@ test "words of periods" {
     assert span_text("from 2023 - 2024/02") == "2023-01-01 2024-03-01"
     assert span_text("in\u{a0}2023-05") == "2023-05-01 2023-06-01"
     assert span_text("yesterday") == "2024-06-14 2024-06-15"
+    assert span_text("tomorrow") == "2024-06-16 2024-06-17"
     assert span_text("saturday") == "2024-06-15 2024-06-16"
     assert span_text("sun") == "2024-06-09 2024-06-10"
     assert span_text("0987") == "0987-01-01 0988-01-01"

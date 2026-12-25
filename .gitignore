@@ -3,6 +3,7 @@
 # Built from tests/
 /changes
 /compare
+/coverage
 /damage
 /mutate
 /saves
