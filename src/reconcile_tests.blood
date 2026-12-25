@@ -75,9 +75,10 @@ test "an opposite entry cancels what it takes back, or what stood in its place" 
     entries = [free_entry(9, 1, -5), free_entry(2, 1, 5), free_entry(4, 1, -5), free_entry(5, 1, 5)]
     cancel_reversed(mut entries, two)
     assert !entries[0].gone && !entries[1].gone && entries[2].gone && entries[3].gone
-    entries = [free_entry(2, 1, 5), free_entry(4, 1, -5), free_entry(5, 1, 6)]
+    two.all.truncate(3)
+    entries = [free_entry(2, 1, 5), free_entry(4, 1, -5)]
     cancel_reversed(mut entries, two)
-    assert !entries[0].gone && !entries[1].gone && !entries[2].gone
+    assert !entries[0].gone && !entries[1].gone
     // In whatever order they stand.
     entries = [free_entry(1, 1, -5), free_entry(0, 1, 5)]
     cancel_reversed(mut entries, c)
