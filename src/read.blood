@@ -263,8 +263,8 @@ priv fn is_over(b: [u8], t: Txt) -> bool {
 // --- files --------------------------------------------------------------------
 
 /// The full path of a file, as an error names it.
-pub fn full_path(s: str) -> str needs { std.sys.Fs } {
-    if s.starts_with("/") { return s.clone() }
+pub fn full_path(s: view str) -> str needs { std.sys.Fs } {
+    if s.starts_with("/") { return s.to_owned() }
     let dir = std.sys.Fs.resolve(".") ?? ""
     let name: view str = if s.starts_with("./") { s[2..] } else { s[0..] }
     if dir.ends_with("/") { "$dir$name" } else { "$dir/$name" }
