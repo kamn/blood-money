@@ -3,11 +3,13 @@ namespace money
 priv fn test_day() -> Now { Now { today: day_of(2024, 6, 15), week_start: 0 } }
 
 /// Read files that are in memory, each a name and what it says; the first is the journal.
-priv fn read_written(files: Vec<(str, str)>) -> Journal fails { Fail } {
+priv fn read_written(files: Vec<(str, str)>) -> Journal fails { Fail } { read_checked(files, Checks {})? }
+
+priv fn read_checked(files: Vec<(str, str)>, checks: Checks) -> Journal fails { Fail } {
     provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Stdio.Null } {
         std.sys.Fs.make_dir_all("/a/sub") ?? ()
         for f in files { std.sys.write_text(f.0, f.1) ?? () }
-        read_files([files[0].0.clone()], .None, test_day(), Checks {})?
+        read_files([files[0].0.clone()], .None, test_day(), checks)?
     }
 }
 
@@ -316,4 +318,479 @@ test "plans change no balance and no check of one" {
             if one is .Err(x) && other is .Err(y) { assert x.message() == y.message() }
         }
     }
+}
+
+/// What a journal comes to, one thing after another: its mistakes, or the day, account, amount
+/// and cost of each posting, then the prices and the warnings.
+priv fn told(s: str, strict: u8) -> str {
+    let done = try read_checked([("/j", s.clone())], Checks { strict })
+    let out: Vec<str> = []
+    match done {
+        .Err(f) => {
+            for p in f.problems { out.push("${p.line}: ${p.message}") }
+        },
+        .Ok(j) => {
+            for x in j.xacts {
+                for p in j.posts[x.first..x.end] {
+                    let c = p.cost()
+                    let cost = if p.has_cost() { " for ${j.comms.full(c.n, j.comms.base(c.c))}" } else { "" }
+                    out.push("${iso(j.date(x, p))} ${j.account(p)} ${j.comms.full(p.amount, p.comm)}$cost")
+                }
+            }
+            for p in j.prices { out.push("${iso(p.date)}+${p.seconds} ${j.comms.info(p.of).symbol} at ${j.comms.full(p.rate, p.is_in)}") }
+            for w in j.warnings { out.push("${w.line}: ${w.message}") }
+        },
+    }
+    std.text.join(out, "; ")
+}
+
+priv fn all_told(all: [(str, str)], strict: u8) {
+    for (s, want) in all { assert told(s, strict) == want }
+}
+
+test "costs, lots and exchanges" {
+    all_told([
+        ("2024/01/01 x\n  A  -10 X @ $$2.50\n  B",
+            "2024-01-01 A -10 X for $$-25.00; 2024-01-01 B $$25.00; 2024-01-01+0 X at $$2.50"),
+        ("2024/01/01 x\n  A  -10 X @@ $$25\n  B",
+            "2024-01-01 A -10 X for $$-25; 2024-01-01 B $$25; 2024-01-01+0 X at $$2.5"),
+        ("2024/01/01 x\n  A  4 X @@ $$10\n  B",
+            "2024-01-01 A 4 X for $$10; 2024-01-01 B $$-10; 2024-01-01+0 X at $$2.5"),
+        ("2024/01/01 x\n  A  4 X {$$2}\n  B  $$-8",
+            "2024-01-01 A 4 X for $$8; 2024-01-01 B $$-8; 2024-01-01+0 X at $$2"),
+        ("2024/01/01 x\n  A  4 X {{$$10}}\n  B  $$-10",
+            "2024-01-01 A 4 X for $$10.0; 2024-01-01 B $$-10; 2024-01-01+0 X at $$2.5"),
+        ("2024/01/01 x\n  A  4 X {=$$2}\n  B  $$-8",
+            "2024-01-01 A 4 X for $$8; 2024-01-01 B $$-8"),
+        ("2024/01/01 x\n  A  -4 X {$$2} @ $$3\n  B  $$12\n  G  $$-4",
+            "2024-01-01 A -4 X for $$-8; 2024-01-01 B $$12; 2024-01-01 G $$-4; 2024-01-01+0 X at $$3"),
+        ("2024/01/01 x\n  A  -4 X {$$2} [2023/01/02] (old) @ 3 EUR\n  B  12 EUR",
+            "2024-01-01 A -4 X for -12 EUR; 2024-01-01 B 12 EUR; 2024-01-01+0 X at 3 EUR"),
+        ("2024/01/01 x\n  A  4 X {$$2}\n  B  -4 X",
+            "2024-01-01 A 4 X; 2024-01-01 B -4 X"),
+        ("2024/01/01 x\n  A  10 X\n  B  $$-25",
+            "2024-01-01 A 10 X for $$25.0; 2024-01-01 B $$-25; 2024-01-01+0 X at $$2.5"),
+        ("2024/01/01 x\n  A  3 X\n  B  $$-10.00",
+            "2024-01-01 A 3 X for $$10.00; 2024-01-01 B $$-10.00; 2024-01-01+0 X at $$3.333333333333"),
+        ("2024/01/01 x\n  [A]  10 X\n  [B]  $$-25\n  A  1\n  B",
+            "2024-01-01 A 10 X for $$25.0; 2024-01-01 B $$-25; 2024-01-01 A 1; 2024-01-01 B -1; 2024-01-01+0 X at $$2.5"),
+        ("2024/01/01 x\n  A  10 X\n  B  $$25",
+            "3: The entry does not balance: its amounts add up to $$25, 10 X"),
+        ("2024/01/01 x\n  A  10\n  B  $$-25",
+            "3: The entry does not balance: its amounts add up to 10, $$-25"),
+        ("2024/01/01 x\n  A  $$1\n  B  2 EUR\n  C  -3 X",
+            "4: The entry does not balance: its amounts add up to $$1, 2 EUR, -3 X"),
+        ("2024/01/01 x\n  A  $$1.00\n  B  $$-1.001",
+            "3: The entry does not balance: its amounts add up to $$-0.001"),
+        ("2024/01/01 x\n  A  (1 + 2 * 3) X\n  B",
+            "2: Unexpected \"X\" in amount \"(1 + 2 * 3) X\""),
+        ("2024/01/01 x\n  A  ($$1 + $$2)\n  B",
+            "2024-01-01 A $$3; 2024-01-01 B $$-3"),
+        ("apply fixed X $$2\n2024/01/01 x\n  A  3 X\n  B  $$-6\nend apply fixed\n2024/01/01 x\n  A  3 X\n  B  $$-9",
+            "2024-01-01 A 3 X for $$6; 2024-01-01 B $$-6; 2024-01-01 A 3 X for $$9; 2024-01-01 B $$-9; 2024-01-01+0 X at $$3"),
+        ("apply fixed X $$2\napply rate X $$4\n2024/01/01 x\n  A  3 X\n  B  $$-12\nend fixed\n2024/01/01 x\n  A  3 X\n  B  $$-6",
+            "2024-01-01 A 3 X for $$12; 2024-01-01 B $$-12; 2024-01-01 A 3 X for $$6; 2024-01-01 B $$-6"),
+        ("2024/01/01 x\n  A  0 X @@ $$5\n  B",
+            "2024-01-01 A 0 X for $$5; 2024-01-01 B $$-5"),
+        ("2024/01/01 x\n  A  $$1\n  A  2 EUR\n  B  ; rest",
+            "2024-01-01 A $$1; 2024-01-01 A 2 EUR; 2024-01-01 B $$-1; 2024-01-01 B -2 EUR"),
+    ], 0)
+}
+
+test "costs and amounts that are wrong" {
+    all_told([
+        ("2024/01/01 x\n  A  1 X @ $$-2\n  B",
+            "2: A price below zero in \"@ $$-2\""),
+        ("2024/01/01 x\n  A  1 X @ 2 X\n  B",
+            "2: A price in the commodity itself in \"@ 2 X\""),
+        ("2024/01/01 x\n  A  1 X {2 X}\n  B",
+            "2: A price in the commodity itself in \"{2 X}\""),
+        ("2024/01/01 x\n  A  1 X {$$2} {$$3}\n  B",
+            "2: Two costs in \"{$$2} {$$3}\""),
+        ("2024/01/01 x\n  A  1 X {$$2\n  B",
+            "2: Missing \"}\" in \"{$$2\""),
+        ("2024/01/01 x\n  A  1 X {{$$2}\n  B",
+            "2: Missing \"}\" in \"{{$$2}\""),
+        ("2024/01/01 x\n  A  1 X [2024/01/02\n  B",
+            "2: Missing \"]\" in \"[2024/01/02\""),
+        ("2024/01/01 x\n  A  1 X [2024/13/02]\n  B",
+            "2: Invalid date \"2024/13/02\""),
+        ("2024/01/01 x\n  A  1 X (a (b)\n  B",
+            "2: Missing \")\" in \"(a (b)\""),
+        ("2024/01/01 x\n  A  1 {$$2}\n  B",
+            "2: A lot without a commodity in \"{$$2}\""),
+        ("2024/01/01 x\n  A  (1 + 2\n  B",
+            "2: Missing \")\" in amount \"(1 + 2\""),
+        ("2024/01/01 x\n  A  (account)\n  B",
+            "2: No quantity in amount \"(account)\""),
+        ("2024/01/01 x\n  A  1 X zz\n  B",
+            "2: Unexpected \"zz\" in amount \"1 X zz\""),
+        ("2024/01/01 x\n  A  = 5 zz yy\n  B",
+            "2: Unexpected \"yy\" in amount \"= 5 zz yy\""),
+        ("2024/01/01 x\n  * ; note\n  B",
+            "2: A posting needs an account"),
+        ("2024/01/01 x\n  (A)\n  B",
+            "2: An account in parentheses needs an amount"),
+        ("2024/01/01x\n  A  1\n  B",
+            "1: Invalid date \"2024/01/01x\""),
+        ("2024/01/01 x",
+            "1: This has a date but no postings below it, so it says nothing"),
+    ], 0)
+}
+
+test "words that begin a line" {
+    all_told([
+        ("~ monthly",
+            ""),
+        ("  A  1",
+            "1: An indented line has to follow an entry"),
+        ("comment\nnonsense\nend\nP 2024/01/01 X $$2",
+            "2024-01-01+0 X at $$2"),
+        ("comment\nnonsense\nend test\nend comment\nP 2024/01/01 X $$2",
+            "2024-01-01+0 X at $$2"),
+        ("test\nnonsense\n end test\nend test\nnonsense",
+            "5: Unknown directive \"nonsense\""),
+        ("comment\nnonsense",
+            ""),
+        ("apply account T\n2024/01/01 x\n  A  1\n  B\nend apply account\n2024/01/01 x\n  A  1\n  B",
+            "2024-01-01 T:A 1; 2024-01-01 T:B -1; 2024-01-01 A 1; 2024-01-01 B -1"),
+        ("apply account T\napply account U\n2024/01/01 x\n  A  1\n  B\nend apply\nend\nend",
+            "8: \"end\" ends nothing"),
+        ("apply tag x\nend apply account",
+            "2: \"end apply account\" ends nothing"),
+        ("apply",
+            "1: Unknown directive \"apply \""),
+        ("apply fixed X 2 X",
+            "1: The price of X is in X itself"),
+        ("D $$1,000.00\n2024/01/01 x\n  A  5\n  B",
+            "2024-01-01 A 5; 2024-01-01 B -5"),
+        ("D $$1 x",
+            "1: Unexpected \"x\" in amount \"$$1 x\""),
+        ("D",
+            "1: \"D\" needs an amount such as $$1,000.00"),
+        ("N $$",
+            ""),
+        ("define x=1",
+            "1: \"define\" is a feature of ledger that blood-money does not have"),
+        ("alias =b",
+            "1: \"alias\" needs a name and an account, as in \"alias food=Expenses:Food\""),
+        ("alias a=b=c\n2024/01/01 x\n  a  1\n  a:z",
+            "2024-01-01 b=c 1; 2024-01-01 b=c:z -1"),
+        ("!alias a=Q\n@alias b=R\n2024/01/01 x\n  a  1\n  b",
+            "2024-01-01 Q 1; 2024-01-01 R -1"),
+        ("include",
+            "1: \"include\" needs a file"),
+        ("include \"\"",
+            "1: \"include\" needs a file"),
+        ("include ~/none.dat",
+            "1: File to include was not found: Cannot read journal file \"/none.dat\": No such file or directory (os error 2)"),
+        ("  ; not stray",
+            ""),
+        ("; c\n# c\n% c\n| c\n* c",
+            ""),
+        ("account",
+            "1: \"account\" needs a name"),
+        ("commodity",
+            "1: \"commodity\" needs a name"),
+        ("payee",
+            "1: \"payee\" needs a name"),
+        ("tag",
+            "1: \"tag\" needs a name"),
+        ("commodity \"\"",
+            "1: \"commodity\" needs a name"),
+        ("apply account",
+            "1: \"apply account\" needs a value"),
+        ("apply fish x",
+            "1: Unknown directive \"apply fish\""),
+        ("nonsense",
+            "1: Unknown directive \"nonsense\""),
+        ("alias a",
+            "1: \"alias\" needs a name and an account, as in \"alias food=Expenses:Food\""),
+        ("  stray",
+            "1: An indented line has to follow an entry"),
+    ], 0)
+}
+
+test "dates of entries and postings" {
+    all_told([
+        ("1400/01/01 x\n  (A)  1",
+            "1400-01-01 A 1"),
+        ("1399/12/31 x\n  (A)  1",
+            "1: Invalid date \"1399/12/31\""),
+        ("9999/12/31 x\n  (A)  1",
+            "9999-12-31 A 1"),
+        ("Y 2023\n1/5 x\n  (A)  1",
+            "2023-01-05 A 1"),
+        ("Y2023\n1/5 x\n  (A)  1",
+            "2023-01-05 A 1"),
+        ("year 2023\n1/5=1/7 x\n  (A)  1",
+            "2023-01-05 A 1"),
+        ("Y +2022\n1/5 x\n  (A)  1",
+            "2022-01-05 A 1"),
+        ("Y 1399",
+            "1: \"1399\" is not a valid year"),
+        ("Y 10000",
+            "1: \"10000\" is not a valid year"),
+        ("Y 1400",
+            ""),
+        ("Y",
+            "1: \"\" is not a valid year"),
+        ("apply year 2020\n1/5 x\n  (A)  1\nend apply year\n1/5 x\n  (A)  1",
+            "2020-01-05 A 1; 2024-01-05 A 1"),
+        ("2024/01/01 x  ; [2024/01/05]\n  (A)  1",
+            "2024-01-05 A 1"),
+        ("2024/01/01 x\n  ; [=2024/01/05]\n  (A)  1 ; [2024/01/07=2024/01/08]\n  (B)  1\n  ; a\n  ; [1/9]",
+            "2024-01-07 A 1; 2024-01-09 B 1"),
+        ("2024/01/01 x\n  (A)  1 ; [12] [x] [2024/01/09",
+            "2024-01-09 A 1"),
+        ("2024/01/01 x\n  (A)  1 ; [2024/02/30]",
+            "2: Invalid date \"[2024/02/30]\""),
+        ("2024/01/01 x\n  (A)  1 ; [2024/01/02=x-y]",
+            "2: Invalid date \"[2024/01/02=x-y]\""),
+        ("2024/01/01 x\n  (A)  1 ; [2024/01/02] [2024/01/03]",
+            "2024-01-03 A 1"),
+    ], 0)
+}
+
+test "checks of balances, and the account for the rest" {
+    all_told([
+        ("2024/01/01 x\n  A  $$5\n  A  1 X\n  B\n\n2024/01/01 y\n  A  = 0\n  B",
+            "7: The account holds several commodities: name the one that is to be zero"),
+        ("2024/01/01 x\n  A  $$5\n  B\n\n2024/01/01 y\n  A  = 0\n  B",
+            "2024-01-01 A $$5; 2024-01-01 B $$-5; 2024-01-01 A $$-5; 2024-01-01 B $$5"),
+        ("2024/01/01 x\n  A  $$5 = 0\n  B",
+            "2: Balance assertion failed: A should have 0, but has $$5"),
+        ("2024/01/01 x\n  A  $$5\n  B\n\n2024/01/01 y\n  A  $$-5 = 0\n  B",
+            "2024-01-01 A $$5; 2024-01-01 B $$-5; 2024-01-01 A $$-5; 2024-01-01 B $$5"),
+        ("2024/01/01 x\n  A  $$5\n  (A)  $$3\n  B\n\n2024/01/01 y\n  A  $$0 = $$5\n  (A)  $$0 = $$8\n  B",
+            "2024-01-01 A $$5; 2024-01-01 A $$3; 2024-01-01 B $$-5; 2024-01-01 A $$0; 2024-01-01 A $$0; 2024-01-01 B 0"),
+        ("2024/01/01 x\n  A  2 X {$$3} = 2 X\n  B",
+            "2024-01-01 A 2 X; 2024-01-01 B -2 X"),
+        ("2024/01/01 x\n  A  $$1.004 = $$1.00\n  B",
+            "2: Balance assertion failed: A should have $$1.000, but has $$1.004"),
+        ("2024/01/01 x\n  A  $$5 = 5 EUR\n  B",
+            "2: Balance assertion failed: A should have 5 EUR, but has 0 EUR"),
+        ("2024/01/01 x\n  A  $$5\n  A  1 X = 0\n  B",
+            "3: Balance assertion failed: A should have 0, but has $$5, 1 X"),
+        ("A Bank\n2024/01/01 x\n  A  $$5",
+            "2024-01-01 A $$5; 2024-01-01 Bank $$-5"),
+        ("bucket Bank\n2024/01/01 x\n  A  $$5\n  B  $$-5",
+            "2024-01-01 A $$5; 2024-01-01 B $$-5"),
+        ("account Bank\n  default\n2024/01/01 x\n  (A)  $$5\n2024/01/01 x\n  [A]  $$5",
+            "6: The entry does not balance: its amounts add up to $$5"),
+    ], 0)
+}
+
+test "what rules add" {
+    all_told([
+        ("= A\n  T  0.1\n  U  -0.1\n2024/01/01 x\n  A  $$10\n  B",
+            "2024-01-01 A $$10; 2024-01-01 B $$-10; 2024-01-01 T $$1.0; 2024-01-01 U $$-1.0"),
+        ("= A\n  T  0.1\n2024/01/01 x\n  A  $$10\n  B",
+            "5: The entry does not balance with what the rule for A adds"),
+        ("= A\n  T\n2024/01/01 x\n  A  $$10\n  B",
+            "5: Each posting of a line with \"=\" needs an amount"),
+        ("= A\n  [T]  $$1\n  [U]  $$-1\n= T\n  (V)  1\n2024/01/01 x\n  A  $$10\n  B",
+            "2024-01-01 A $$10; 2024-01-01 B $$-10; 2024-01-01 T $$1; 2024-01-01 U $$-1"),
+        ("=\n  T  1",
+            "1: A line with \"=\" has to say which postings it is about"),
+        ("= A\n  T  $$1 @ 2 EUR\n  U  -2 EUR\n2024/01/01 x\n  A  $$10\n  B",
+            "2024-01-01 A $$10; 2024-01-01 B $$-10; 2024-01-01 T $$1 for 2 EUR; 2024-01-01 U -2 EUR"),
+    ], 0)
+}
+
+test "time from one line to another" {
+    all_told([
+        ("i 2024/01/02 10:00 Work\no 2024/01/02 12:15",
+            "2024-01-02 Work 2.25h"),
+        ("i 2024/01/02 10:00:00 Work  Client ; note\no 2024/01/03 9:00:36",
+            "2024-01-02 Work 23.01h"),
+        ("i 2024/01/02 10:00 Work\ni 2024/01/02 11:00 Play\no 2024/01/02 12:00 Work\no 2024/01/02 13:00 Play ; x",
+            "2024-01-02 Work 2.00h; 2024-01-02 Play 2.00h"),
+        ("i 2024/01/02 10:00 Work\ni 2024/01/02 11:00 Play\no 2024/01/02 12:00",
+            "3: Several times are running: name the account of the one that ends"),
+        ("i 2024/01/02 10:00 Work\ni 2024/01/02 11:00 Work\no 2024/01/02 12:00 Rest",
+            "2: The time for Work is running already: end it with \"o\" first; 3: No time is running for \"Rest\""),
+        ("i 2024/01/02 10:00 Work\no 2024/01/02 9:59",
+            "2: This ends before it begins, on line 1"),
+        ("i 2024/01/02 10:00 Work\no 2024/01/02 10:00",
+            "2024-01-02 Work 0.00h"),
+        ("i 2024/01/02 10:00 Work",
+            "1: The time for Work that began on 2024-01-02 is still running, so it does not count yet"),
+        ("i 2024/01/02 10:00 ; x",
+            "1: \"i\" needs an account for the time after the day and hour"),
+        ("i 2024/01/02 24:00 Work",
+            "1: Invalid date \"24:00\": a time is written as 10:30:00"),
+        ("i 2024/01/02 23:59:59 Work\no 2024/01/03 0:00:00",
+            "2024-01-02 Work 0.000277777778h"),
+        ("i 2024/01/02 10:60 Work",
+            "1: Invalid date \"10:60\": a time is written as 10:30:00"),
+        ("i 2024/01/02 10:5 Work",
+            "1: Invalid date \"10:5\": a time is written as 10:30:00"),
+        ("i 2024/01/02 010:05 Work",
+            "1: Invalid date \"010:05\": a time is written as 10:30:00"),
+        ("i 2024/01/02 10 Work",
+            "1: Invalid date \"10\": a time is written as 10:30:00"),
+        ("i 2024/01/02 10:00:00:00 Work",
+            "1: Invalid date \"10:00:00:00\": a time is written as 10:30:00"),
+        ("= Work\n  (Pay)  2\ni 2024/01/02 10:00 Work\no 2024/01/02 11:30",
+            "2024-01-02 Work 1.50h; 2024-01-02 Pay 3.00h"),
+    ], 0)
+}
+
+test "prices of a day" {
+    all_told([
+        ("P 2024/01/01 X $$2.50",
+            "2024-01-01+0 X at $$2.50"),
+        ("P 2024/01/01 10:30 X $$2.50 ; note",
+            "2024-01-01+37800 X at $$2.50"),
+        ("P 2024/01/01 10:30:05 \"X Y\" $$2.50",
+            "2024-01-01+37805 X Y at $$2.50"),
+        ("P 2024/01/01 \"X $$2.50",
+            "2024-01-01+0 \"X at $$2.50"),
+        ("P 2024/01/01 X 2 X",
+            "1: The price of X is in X itself"),
+        ("P 2024/01/01 X",
+            "1: No quantity specified: \"P\" needs a date, a commodity and its price"),
+        ("P 2024/01/01 X $$2 z",
+            "1: Unexpected \"z\" in amount \"$$2 z\""),
+        ("P 2024/01/01 \"\" $$2",
+            "1: No quantity specified: \"P\" needs a date, a commodity and its price"),
+    ], 0)
+}
+
+test "what stands below a word" {
+    all_told([
+        ("account A\n  alias x\n  alias\n  payee\n  fish 1\n  ; fine\n  note n\n2024/01/01 x\n  x  1\n  B",
+            "2024-01-01 A 1; 2024-01-01 B -1; 3: Ignoring account setting 'alias' without a value; 4: Ignoring account setting 'payee' without a value; 5: Ignoring unknown account setting 'fish'"),
+        ("account A\n  assert true",
+            "2: \"assert\" is a feature of ledger that blood-money does not have"),
+        ("account A\n  open soon",
+            "2: Invalid date \"soon\""),
+        ("account A\n  payee Sh.p\naccount C\n  payee Other\n2024/01/01 Shop\n  Unknown  1\n  Expenses:Unknown  -1\n2024/01/01 Nobody\n  Unknown  1\n  Unknown:x",
+            "2024-01-01 A 1; 2024-01-01 A -1; 2024-01-01 Unknown 1; 2024-01-01 Unknown:x -1"),
+        ("account A\n  open 2024/01/02\n  close 2024/01/04\n2024/01/01 x\n  A  1\n  B\n2024/01/02 x\n  A:b  1\n  B\n2024/01/04 x\n  A  1\n  B\n2024/01/05 x\n  A:b  1\n  B\n2024/01/05 x\n  A  1  ; [2024/01/03]\n  B",
+            "5: A was not open yet on 2024-01-01: it opens on 2024-01-02; 14: A:b was closed by 2024-01-05: its last day is 2024-01-04"),
+        ("account A\n  commodity X, \"EUR\"\n2024/01/01 x\n  A  1 X\n  A  1 EUR\n  A  1 X {$$2}\n  A  0 Z\n  B\n2024/01/01 x\n  A  $$1\n  B",
+            "10: A may only hold X, EUR, not $$1"),
+        ("commodity X\n  format 1.000,00 X\n  alias Y\n  note n\n  fish\n2024/01/01 x\n  A  5 Y\n  B",
+            "2024-01-01 A 5,00 X; 2024-01-01 B -5,00 X; 5: Ignoring unknown commodity setting 'fish'"),
+        ("commodity X\n  format 1.000,00 Y",
+            "2: The format \"1.000,00 Y\" is no amount of X"),
+        ("commodity X\n  format 1.000,00 X z",
+            "2: The format \"1.000,00 X z\" is no amount of X"),
+        ("commodity X\n  eval 1",
+            "2: \"eval\" is a feature of ledger that blood-money does not have"),
+        ("commodity X\n  default\n2024/01/01 x\n  A  5\n  B",
+            "2024-01-01 A 5; 2024-01-01 B -5"),
+        ("payee P\n  alias ^Q\n  note n\n  fish\npayee R\n  alias Q",
+            "4: Ignoring unknown payee setting 'fish'"),
+        ("payee P\n  uuid 1",
+            "2: \"uuid\" is a feature of ledger that blood-money does not have"),
+        ("tag t\n  note n\n  fish\n  check 1",
+            "4: \"check\" is a feature of ledger that blood-money does not have"),
+    ], 0)
+}
+
+test "names that are not declared, as warnings" {
+    all_told([
+        ("account A\n2024/01/01 x\n  A  $$1\n  B",
+            "2024-01-01 A $$1; 2024-01-01 B $$-1; 3: Unknown commodity '$$'; 4: Unknown account 'B'"),
+        ("commodity $$\naccount A\naccount B\npayee x\ntag t\n2024/01/01 x\n  ; :t:\n  A  $$1  ; u: v\n  B",
+            "2024-01-01 A $$1; 2024-01-01 B $$-1; 9: Unknown metadata tag 'u'"),
+        ("commodity $$\naccount A\naccount B\npayee x\ntag t\n2024/01/01 y\n  ; :u:t:\n  A  $$1\n  B",
+            "2024-01-01 A $$1; 2024-01-01 B $$-1; 9: Unknown payee 'y'; 9: Unknown metadata tag 'u'"),
+        ("account A\naccount T\n= A\n  (T)  1 ; :r:\n  (N)  1\ntag t\n2024/01/01 y\n  (A)  1\n~ monthly\n  Q  $$1\n  A",
+            "2024-01-01 A 1; 2024-01-01 T 1; 2024-01-01 N 1"),
+        ("i 2024/01/02 10:00 Work\no 2024/01/02 12:15",
+            "2024-01-02 Work 2.25h; 1: Unknown account 'Work'"),
+        ("D $$1\naccount A\naccount B\n2024/01/01 y\n  A  $$1 @ 2 EUR\n  B  1 X {$$2}\n  B",
+            "2024-01-01 A $$1 for 2 EUR; 2024-01-01 B 1 X; 2024-01-01 B -2 EUR; 2024-01-01 B -1 X; 2024-01-01+0 $$ at 2 EUR; 6: Unknown commodity 'X'"),
+    ], 1)
+}
+
+test "names that are not declared, as mistakes" {
+    all_told([
+        ("account A\n2024/01/01 x\n  A  $$1\n  B",
+            "3: Unknown commodity '$$'"),
+        ("commodity $$\naccount A\naccount B\npayee x\ntag t\n2024/01/01 x\n  ; :t:\n  A  $$1  ; u: v\n  B",
+            "9: Unknown metadata tag 'u'"),
+        ("commodity $$\naccount A\naccount B\npayee x\ntag t\n2024/01/01 y\n  ; :u:t:\n  A  $$1\n  B",
+            "9: Unknown payee 'y'"),
+        ("account A\naccount T\n= A\n  (T)  1 ; :r:\n  (N)  1\ntag t\n2024/01/01 y\n  (A)  1\n~ monthly\n  Q  $$1\n  A",
+            "2024-01-01 A 1; 2024-01-01 T 1; 2024-01-01 N 1"),
+        ("i 2024/01/02 10:00 Work\no 2024/01/02 12:15",
+            "1: Unknown account 'Work'"),
+        ("D $$1\naccount A\naccount B\n2024/01/01 y\n  A  $$1 @ 2 EUR\n  B  1 X {$$2}\n  B",
+            "6: Unknown commodity 'X'"),
+    ], 2)
+}
+
+test "other names of payees" {
+    let j = read_text_of("2024/01/01 Quux\n  (A)  1\npayee P\n  alias ^Q\npayee R\n  alias u\n2024/01/01 Quux\n  (A)  1\n2024/01/01 Buy\n  (A)  1\n2024/01/01 Any\n  (A)  1\npayee S\n  alias Any\n2024/01/01 Any\n  (A)  1\n")?
+    assert std.text.join([j.s(x.payee).to_owned() for x in j.xacts], " ") == "Quux P R Any S"
+}
+
+test "the first line of an entry" {
+    let all: Vec<str> = []
+    for s in ["* (12) Shop; a  ;b", "! Shop\t; b", "(1 2) Shop ; b", "()  ", "*Shop", "(1 Shop", "; b", " \t*  (a(b)) Shop  ", "* ! Shop"] {
+        let j = read_text_of("2024/01/01 $s\n  (A)  1\n")?
+        let x = j.xacts[0]
+        let state = match x.state { .None => "-", .Pending => "!", .Cleared => "*" }
+        all.push("$state|${j.s(x.code)}|${j.s(x.payee)}|${j.s(x.note)}|${x.inline_note}")
+    }
+    assert all == [
+        "*|12|Shop; a|b|true",
+        "!||Shop| b|true",
+        "-|1 2|Shop ; b||false",
+        "-||||false",
+        "*||Shop||false",
+        "-||(1 Shop||false",
+        "-||| b|true",
+        "*|a(b|) Shop||false",
+        "*||! Shop||false",
+    ]
+}
+
+test "notes are of what they stand below" {
+    let j = read_text_of("2024/01/01 x  ; one\n  ; two\n  (A)  1  ; three\n  ! B  1\n  ; four\n  ; five: 5\n  * C\n2024/01/02 y\n  ; six\n  (A)  1 ; seven\n")?
+    let all: Vec<str> = []
+    for x in j.xacts {
+        all.push("${j.s(x.note)}|${x.inline_note}")
+        for p in j.posts[x.first..x.end] { all.push("${j.s(p.note)}|${p.has(INLINE)}") }
+    }
+    assert all == [" one\n two|false", " three|true", " four\n five: 5|false", "|false", " six|false", " seven|true"]
+    assert j.posts[1].state == .Pending && j.posts[2].state == .Cleared && j.posts[0].state == .None
+}
+
+test "tags for all that follows" {
+    let j = read_text_of("apply tag a\napply tag :b:c:\n2024/01/01 x\n  (A)  1\nend apply tag\n2024/01/01 x\n  (A)  1\nend\n2024/01/01 x\n  (A)  1\n")?
+    let all: Vec<str> = []
+    for x in j.xacts { all.push(std.text.join([j.s(t).to_owned() for t in j.applied[x.applied]], "+")) }
+    assert all == [":a:+:b:c:", ":a:", ""]
+}
+
+test "a rule gives its note to what it is about" {
+    let j = read_text_of("= A\n  ; seen: yes\n  (T)  1\n2024/01/01 x\n  A  1  ; mine\n  B\n")?
+    assert j.s(j.posts[0].note) == " mine\n seen: yes" && !j.posts[0].has(INLINE) && j.posts[1].note.is_empty()
+    assert j.xacts[0].end == 3 && j.posts[2].line == 4
+}
+
+test "a mistake is shown with the lines up to it" {
+    let all: Vec<str> = []
+    for s in [
+        "2024/01/01 x\n  A  1 z z\n  B\n", "2024/01/01 x\n  A  1\n  B  2\n\n", "2024/01/01 x\n  A  1 ; [2024/13/01]\n  B\n  C\n",
+        "2024/01/01 x\n  ; [2024/13/01]\n  A  1\n  B\n", "account A\n  open x\n  note n\nP 1\n", "2024/01/01 x\n  A  1\n  B  2\r\n"
+    ] {
+        let done = try read_text_of(s)
+        if done is .Err(f) { for p in f.problems { all.push("${p.line} ${p.context}") } }
+    }
+    assert all == [
+        "2 2024/01/01 x\n  A  1 z z",
+        "3 2024/01/01 x\n  A  1\n  B  2",
+        "2 2024/01/01 x\n  A  1 ; [2024/13/01]\n  B",
+        "2 2024/01/01 x\n  ; [2024/13/01]\n  A  1",
+        "2 account A\n  open x",
+        "4 P 1",
+        "3 2024/01/01 x\n  A  1\n  B  2\r",
+    ]
 }
