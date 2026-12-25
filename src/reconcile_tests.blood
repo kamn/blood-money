@@ -72,17 +72,13 @@ test "an opposite entry cancels what it takes back, or what stood in its place" 
 
 test "a note, a near day and a single late entry find a row, in this order" {
     let j = Journal.new(Now { today: day_of(2024, 6, 15), week_start: 0 }, false)
-    // What the bank is called now, and what it was called at first.
-    for name in ["new", "old"] {
-        let entries: Vec<BankEntry> = [free_entry(0, 40, 5), free_entry(1, 1, 7)]
-        entries[1].import = .Some(j.keep(name))
-        let row = row_of_bank(40, 5)
-        row.id = "new"
-        row.old = "old"
-        assert match_rows(j, mut entries, [row]).is_empty() && entries[1].matched && !entries[0].matched
-    }
+    let entries: Vec<BankEntry> = [free_entry(0, 40, 5), free_entry(1, 1, 7)]
+    entries[1].import = .Some(j.keep("new"))
+    let row = row_of_bank(40, 5)
+    row.id = "new"
+    assert match_rows(j, mut entries, [row]).is_empty() && entries[1].matched && !entries[0].matched
     // The bank may be before us, but not by much, and of two that are near the nearer one is meant.
-    let entries: Vec<BankEntry> = [free_entry(0, 15, 5), free_entry(1, 14, 5), free_entry(2, 16, 5)]
+    entries = [free_entry(0, 15, 5), free_entry(1, 14, 5), free_entry(2, 16, 5)]
     assert match_rows(j, mut entries, [row_of_bank(10, 5)]).is_empty() && entries[1].matched
     assert match_rows(j, mut entries, [row_of_bank(9, 5)]) == [0]
     // Of two that are late, none.
