@@ -427,7 +427,7 @@ priv fn Reader.block_lines(mut r: Reader, mut l: Lines, line: Txt, what: Block) 
         if what == .Entry { fail failed("no-postings", "This has a date but no postings below it, so it says nothing") }
         return
     }
-    r.balance(x, r.line)?
+    r.balance(x, r.line, what)?
     x.end = r.j.posts.len().to_u32()
     if what == .Plan {
         let posts = r.take_posts(first)
@@ -908,7 +908,7 @@ priv fn Reader.check_balance(mut r: Reader, mut p: Post, number: Num, comm: Comm
 // --- adding up ----------------------------------------------------------------
 
 /// Fill in what was left out, or see that the entry adds up to zero.
-priv fn Reader.balance(mut r: Reader, x: Xact, last: u32) fails { Fail } {
+priv fn Reader.balance(mut r: Reader, x: Xact, last: u32, what: Block) fails { Fail } {
     let first = x.first.to_u64()
     let sums = std.mem.replace(mut r.sums, new_account_sums())
     sums.real.all.clear()
@@ -936,12 +936,18 @@ priv fn Reader.balance(mut r: Reader, x: Xact, last: u32) fails { Fail } {
         })
     }
     if left_out is .Some(i) {
+        let more = r.j.posts.len()
         if r.j.posts[i].has(BRACKET) {
             r.fill(i, sums.all)
             sums.all.all.clear()
         } else {
             r.fill(i, sums.real)
             sums.real.all.clear()
+        }
+        // A plan is nothing that happened.
+        if what == .Entry {
+            r.hold(i)
+            for k in more..r.j.posts.len() { r.hold(k) }
         }
     }
     r.end_at_zero(x, sums.real, false)?
@@ -969,11 +975,10 @@ priv fn Reader.fill(mut r: Reader, i: u64, missing: Sum) {
     if missing.all.len() == 1 {
         r.j.posts[i].amount = missing.all[0].n.neg()
         r.j.posts[i].comm = missing.all[0].c
-        return r.hold(i)
+        return
     }
     let all = missing.all.clone()
     all.sort_by { a, b => r.j.comms.order(a.c, b.c) }
-    let from = r.j.posts.len()
     for nth in 0..all.len() {
         let n = all[nth].n.neg()
         let c = all[nth].c
@@ -988,8 +993,6 @@ priv fn Reader.fill(mut r: Reader, i: u64, missing: Sum) {
             r.j.posts.push(more)
         }
     }
-    r.hold(i)
-    for k in from..r.j.posts.len() { r.hold(k) }
 }
 
 /// Whether amounts of this entry add up to nothing, with the decimals it is written in.
