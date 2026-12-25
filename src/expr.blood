@@ -95,7 +95,7 @@ priv const TOO_LARGE: str = "Compiled regex exceeds size limit of 4194304 bytes.
 priv const CUT_SHORT: str = "incomplete escape sequence, reached end of pattern prematurely"
 
 /// How the package begins to say what is wrong with a pattern, and how we say it.
-priv const PATTERN_FAULTS: [(str, str); 32] = [
+priv const PATTERN_FAULTS: [(str, str); 34] = [
     ("the pattern exceeds", TOO_LARGE),
     ("a pattern may", TOO_LARGE),
     ("a group needs", "unclosed group"),
@@ -125,6 +125,8 @@ priv const PATTERN_FAULTS: [(str, str); 32] = [
     ("invalid capture group name", "invalid capture group character"),
     ("duplicate capture group", "duplicate capture group name"),
     ("groups nest", "exceed the maximum number of nested parentheses/brackets (32)"),
+    ("character classes nest", "exceed the maximum number of nested parentheses/brackets (32)"),
+    ("repetitions nest", "exceed the maximum number of nested parentheses/brackets (250)"),
     ("lookbehind", LOOK_AROUND),
     ("`(?=", LOOK_AROUND),
     ("an assertion may", LOOK_AROUND),
@@ -176,6 +178,94 @@ priv fn pattern_fault(s: str, at: u64, why: str) -> str {
     why.clone()
 }
 
+/// How many steps a piece of a pattern has when its repetitions are written out, and how many of
+/// them can be left out. A search takes all of the latter for each letter.
+@derive(Copy, Default)
+priv struct Steps {
+    all: u64 = 0
+    free: u64 = 0
+}
+
+priv const MOST_STEPS: u64 = 1_000_000_000
+
+/// More than these are refused.
+priv const MOST_FREE: u64 = 2000
+
+priv const MOST_COPIES: u64 = 2_000_000
+
+priv fn Steps.plus(a: Steps, b: Steps) -> Steps {
+    Steps { all: std.num.min(a.all + b.all, MOST_STEPS), free: std.num.min(a.free + b.free, MOST_STEPS) }
+}
+
+/// From so many times up to so many more.
+priv fn Steps.times(a: Steps, least: u64, more: u64) -> Steps {
+    let least = std.num.min(least, MOST_STEPS)
+    let more = std.num.min(more, MOST_STEPS)
+    let all = std.num.max(a.all, 1)
+    Steps { all: 0, free: std.num.min((all + 1) * more, MOST_STEPS) }.plus(Steps {
+        all: std.num.min(all * (least + more), MOST_STEPS), free: std.num.min(a.free * least, MOST_STEPS)
+    })
+}
+
+/// Of a pattern that is written correctly.
+priv fn steps_of(s: str) -> Steps {
+    let outer: Vec<Steps> = []
+    let sum = Steps {}
+    let last = Steps {}
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        i += 1
+        if c == '*' || c == '+' || c == '?' {
+            last = last.times(if c == '+' { 1 } else { 0 }, 1)
+            continue
+        }
+        if c == '{' {
+            let end = std.text.find_byte_in(s, i, s.len(), '}')
+            let inside = s[i..end].clone()
+            let parts = inside.split(",")
+            let least = std.num.parse_u64(parts[0].trim()) ?? 0
+            let most = if parts.len() > 1 { std.num.parse_u64(parts[1].trim()) ?? least + 1 } else { least }
+            last = last.times(least, most.saturating_sub(least))
+            i = end + 1
+            continue
+        }
+        sum = sum.plus(last)
+        last = Steps { all: 1 }
+        if c == '(' {
+            outer.push(sum)
+            sum = Steps {}
+            last = Steps {}
+            if i < s.len() && s.byte(i) == '?' { i += 1 }
+        } else if c == ')' {
+            last = sum
+            sum = (try outer.pop()).ok() ?? Steps {}
+        } else if c == '\\' {
+            let brace = i < s.len() && "pPxuUb".contains(s[i..i + std.text.scalar_len(s.byte(i))]) && i + 1 < s.len() && s.byte(i + 1) == '{'
+            i += 1
+            if brace && !(s.byte(i - 1) == 'b' && starts_digit(s, i + 1)) { i = std.text.find_byte_in(s, i, s.len(), '}') + 1 }
+        } else if c == '[' {
+            i = class_end(s, i)
+        }
+    }
+    sum.plus(last)
+}
+
+/// Where a class of letters ends that starts before `from`.
+priv fn class_end(s: str, from: u64) -> u64 {
+    let i = from
+    if i < s.len() && s.byte(i) == '^' { i += 1 }
+    if i < s.len() && s.byte(i) == ']' { i += 1 }
+    let deep: u64 = 1
+    while i < s.len() && deep > 0 {
+        let c = s.byte(i)
+        i += if c == '\\' { 2 } else { 1 }
+        if c == '[' { deep += 1 }
+        if c == ']' { deep -= 1 }
+    }
+    std.num.min(i, s.len())
+}
+
 /// `\0` is no zero byte but a reference, as `\8` is.
 priv fn no_octal(s: view str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len())
@@ -196,6 +286,8 @@ pub fn pattern(s: view str) -> Pattern fails { Fail } {
     let why = try {
         let parsed = regex.parse_runtime("(?i)${no_octal(s)}")?
         if !parsed.info().has_lookaround {
+            let steps = steps_of(s)
+            if steps.free > MOST_FREE || steps.all > MOST_COPIES { fail wrong_pattern(s, TOO_LARGE) }
             let matcher = regex.Matcher.from_parsed(parsed, regex.CompileOptions { budget: .Runtime })?
             return Pattern { source: s.to_owned(), matcher: Box.new(matcher) }
         }
@@ -203,8 +295,13 @@ pub fn pattern(s: view str) -> Pattern fails { Fail } {
     } catch {
         // "(?i)" stands before it.
         regex.Refused { from, why, .. } => pattern_fault(s, from.saturating_sub(4), why),
+        _ => ?
     }
-    fail failed("bad-expression", "Cannot use the pattern \"${clip(s, 60)}\": $why")
+    fail wrong_pattern(s, why)
+}
+
+priv fn wrong_pattern(s: str, why: str) -> Fail {
+    failed("bad-expression", "Cannot use the pattern \"${clip(s, 60)}\": $why")
 }
 
 /// The pattern for a text itself.

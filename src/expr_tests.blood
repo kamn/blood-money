@@ -138,6 +138,15 @@ test "what is wrong with a pattern" {
     }
 }
 
+test "patterns that would take too long are refused" {
+    for s in ["(a{0,1000}){0,1000}b", std.text.repeat("a?", 5000), "((a{0,50}b?){0,50}c)*", "(.{0,99}[]\\]a{,]){0,99}", "((a*){9}){999}", "((?:){100000}){100000}"] {
+        assert (try pattern(s)) is .Err(_)
+    }
+    for s in ["a{40000}", "(a+)+$$", ".{0,400}x", "(?:a|b|ab){0,99}c", "\\p{L}{1,99} \\x{41}?", std.text.repeat("abc|", 9000)] {
+        assert (try pattern(s)) is .Ok(_)
+    }
+}
+
 /// Laws of logic hold for any two questions about any entry.
 test "logic of queries" {
     let r = std.rand.seeded(21)
