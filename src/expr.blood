@@ -418,11 +418,11 @@ priv struct ExprReader {
     depth: u64
 }
 
-pub fn parse_expr(s: str, mut k: Comms, now: Now) -> Expr fails { Fail } { parse_expr_as(s, mut k, now, .Nothing)? }
+pub fn parse_expr(s: view str, mut k: Comms, now: Now) -> Expr fails { Fail } { parse_expr_as(s, mut k, now, .Nothing)? }
 
 /// Where its amounts tell how their commodities look.
-pub fn parse_expr_as(s: str, mut k: Comms, now: Now, tells: Tells) -> Expr fails { Fail } {
-    let r = ExprReader { all: s.clone(), at: 0, now, tells, left: 2000, depth: 0 }
+pub fn parse_expr_as(s: view str, mut k: Comms, now: Now, tells: Tells) -> Expr fails { Fail } {
+    let r = ExprReader { all: s.to_owned(), at: 0, now, tells, left: 2000, depth: 0 }
     let e = r.any_of(mut k)?
     if r.at < r.all.len() { fail r.unexpected() }
     e
@@ -431,7 +431,7 @@ pub fn parse_expr_as(s: str, mut k: Comms, now: Now, tells: Tells) -> Expr fails
 priv fn is_name_byte(c: u8) -> bool { c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' }
 
 /// Where the name that starts here ends.
-priv fn name_stop(s: str, from: u64) -> u64 {
+priv fn name_run(s: str, from: u64) -> u64 {
     let i = from
     while i < s.len() && is_name_byte(s.byte(i)) { i += 1 }
     i
@@ -447,23 +447,12 @@ priv fn ExprReader.unexpected(r: ExprReader) -> Fail {
 }
 
 /// The expression for a message.
-priv fn ExprReader.shown(r: ExprReader) -> str {
-    let end = r.all.len()
-    let from = white_end(r.all, 0)
-    let to = from
-    let i = from
-    while i < end {
-        let c = std.text.decode_char(r.all, i)
-        i += c.len
-        if !std.text.is_whitespace(c.c) { to = i }
-    }
-    clip(r.all[from..to], 200).to_owned()
-}
+priv fn ExprReader.shown(r: ExprReader) -> view str { clip(trim_white(r.all), 200) }
 
 /// Take this if it is next. Words end where a name would.
 priv fn ExprReader.take(mut r: ExprReader, w: str) -> bool {
     r.at = white_end(r.all, r.at)
-    let there = std.text.matches_at(r.all, r.at, w) && (!is_name_byte(w.byte(0)) || name_stop(r.all, r.at) == r.at + w.len())
+    let there = std.text.matches_at(r.all, r.at, w) && (!is_name_byte(w.byte(0)) || name_run(r.all, r.at) == r.at + w.len())
     if there { r.at = white_end(r.all, r.at + w.len()) }
     there
 }
@@ -578,7 +567,7 @@ priv fn ExprReader.amount(mut r: ExprReader, mut k: Comms) -> Expr fails { Fail 
     let end = r.at
     while end < r.all.len() && (starts_digit(r.all, end) || r.all.byte(end) == ',' || r.all.byte(end) == '.') { end += 1 }
     let from = white_end(r.all, end)
-    let word: view str = r.all[from..name_stop(r.all, from)]
+    let word: view str = r.all[from..name_run(r.all, from)]
     if end == r.at || !(word == "and" || word == "or" || word == "not") { end = r.all.len() }
     let read = k.read(r.all[r.at..end], r.tells) catch { e => fail wrong_expr(e.message()) }
     r.at = white_end(r.all, r.at + read.end)
@@ -637,7 +626,7 @@ priv const FIELDS: [(str, Field); 14] = [
 ]
 
 priv fn ExprReader.named(mut r: ExprReader, mut k: Comms) -> Expr fails { Fail } {
-    let end = name_stop(r.all, r.at)
+    let end = name_run(r.all, r.at)
     // A symbol with its number.
     if starts_digit(r.all, white_end(r.all, end)) { return r.amount(mut k)? }
     let name = r.all[r.at..end]
