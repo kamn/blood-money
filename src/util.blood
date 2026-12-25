@@ -53,7 +53,7 @@ pub fn clip(s: str, most: u64) -> view str {
 priv const ODD: u32 = 0x10_FE00
 
 pub fn text_of(move b: Vec<u8>) -> str {
-    if std.bytes.is_valid_utf8(b) { return std.bytes.to_str(b) ?? "" }
+    if std.bytes.is_valid_utf8(b) { return std.bytes.Bytes.from_vec(move b).into_str() ?? "" }
     let out = std.bytes.Bytes.with_capacity(b.len() + 64)
     let i: u64 = 0
     while i < b.len() {
