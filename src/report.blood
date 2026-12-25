@@ -5,22 +5,64 @@ namespace money
 pub struct Amounts {
     worth: Worth
     expr: Option<Expr>
+    invert: bool
 }
 
-pub fn new_amounts(o: Options, mut j: Journal) -> Amounts fails { Fail } { fail failed("other", "not written yet") }
+pub fn new_amounts(o: Options, mut j: Journal) -> Amounts fails { Fail } {
+    let expr = amount_expr(o, mut j.comms, j.now)?
+    j.comms.unround = o.has("unround")
+    Amounts { worth: new_worth(o, mut j), expr, invert: o.has("invert") }
+}
 
 pub fn Amounts.of(mut a: Amounts, j: Journal, x: Xact, p: Post, on: Date) -> Raw fails { Fail } {
-    fail failed("other", "not written yet")
+    let raw = new_raw()
+    a.put(j, x, p, on, mut raw)?
+    raw
+}
+
+/// The same in place of what was in `raw`, whose memory is used again.
+pub fn Amounts.put(mut a: Amounts, j: Journal, x: Xact, p: Post, on: Date, mut raw: Raw) fails { Fail } {
+    if a.expr is .Some(e) {
+        let .Amount(n) = e.eval(j, .Some(x), .Some(p))? else {
+            fail failed("bad-expression", "--amount has to be an amount")
+        }
+        raw.sum.all.clear()
+        raw.sum.add(n.n, n.c)
+    } else if !a.worth.cost && (a.worth.mode is .Quantity || a.worth.mode is .Market(_) && !a.worth.then) {
+        raw.sum.all.clear()
+        raw.sum.add(p.amount, if a.worth.lots { p.comm } else { j.comms.shown(p.comm) })
+    } else {
+        raw = a.worth.of(j, p, on)
+    }
+    if a.invert { raw = Raw { sum: raw.sum.neg(), cost: raw.cost.neg() } }
 }
 
 /// The day at whose prices a report shows what all is worth.
-pub fn last_day(j: Journal, f: Filter) -> Date { j.now.today }
+pub fn last_day(j: Journal, f: Filter) -> Date { if f.end is .Some(e) { e.add_days(-1) } else { j.now.today } }
 
 /// For each account the one that stands for it in a report of so many levels.
-pub fn folded(j: Journal, depth: Option<u64>) -> Vec<u32> { [] }
+pub fn folded(j: Journal, depth: Option<u64>) -> Vec<u32> {
+    let to: Vec<u32> = []
+    for i in 0..j.accounts.len() {
+        // Those above come first.
+        let up = j.accounts[i].parent
+        let own = if depth is .Some(d) && up is .Some(_) { std.text.count(j.accounts[i].name, ":") < d } else { true }
+        to.push(if own { i.to_u32() } else { to[up ?? 0] })
+    }
+    to
+}
 
 /// The lot as it was written, for an entry that is to be read again.
-pub fn write_written_lot(mut out: std.bytes.Bytes, k: Comms, l: Lot, total: Option<view Amount>) {}
+pub fn write_written_lot(mut out: std.bytes.Bytes, k: Comms, l: Lot, total: Option<view Amount>) {
+    let fixed = if l.fixed { "=" } else { "" }
+    if total is .Some(t) {
+        out.push_str(" {{$fixed${k.full(t.n, t.c)}}}")
+    } else if l.price is .Some(p) {
+        out.push_str(" {$fixed${k.full(p.n, p.c)}}")
+    }
+    if l.date is .Some(d) { out.push_str(" [${written(d)}]") }
+    if l.note is .Some(n) { out.push_str(" ($n)") }
+}
 
 pub fn balance_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
     fail failed("other", "not written yet")

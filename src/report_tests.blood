@@ -1,0 +1,23 @@
+namespace money
+
+test "a lot is written as it was" {
+    let k = Comms.new()
+    let usd = k.of("$")
+    let five = Amount { n: num_of_digits("500", 2, false), c: usd }
+    let price: Option<Amount> = .Some(Amount { n: whole_num(5), c: usd })
+    let lot = Lot { price, fixed: true, date: .Some(day_of(2024, 3, 5)), note: .Some("gift") }
+    let out = std.bytes.Bytes.new()
+    write_written_lot(mut out, k, lot, .None)
+    write_written_lot(mut out, k, lot, .Some(five))
+    write_written_lot(mut out, k, Lot {}, .None)
+    assert out.to_str()? == " {=$5} [2024/03/05] (gift) {{=$5.00}} [2024/03/05] (gift)"
+}
+
+test "accounts stand for those below them" {
+    let j = Journal.new(Now { today: day_of(2024, 1, 1), week_start: 0 }, false)
+    j.add_account("A:B:C:D")?
+    j.add_account("B")?
+    assert folded(j, .None) == [0, 1, 2, 3, 4]
+    assert folded(j, .Some(2)) == [0, 1, 1, 1, 4]
+    assert folded(j, .Some(1)) == [0, 0, 0, 0, 4]
+}
