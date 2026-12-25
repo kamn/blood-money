@@ -24,3 +24,8 @@ test "names are cut to a width" {
         }
     }
 }
+
+test "a place is told once, and standard input is one, too" {
+    let f = failed("other", "x").at("", 3, "a").at("/b", 4, "c")
+    assert f.problems[0].file == "" && f.problems[0].line == 3 && f.problems[0].context == "a"
+}

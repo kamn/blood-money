@@ -176,6 +176,7 @@ pub fn json_error(p: Problem) -> str {
 }
 
 pub fn json_warning(p: Problem) -> str {
-    let line = if p.file.is_empty() { "null" } else { "${p.line}" }
-    "{\"warning\":{\"message\":${quoted(p.message)},\"file\":${quoted_if_any(p.file)},\"line\":$line}}"
+    let line = if p.line == 0 { "null" } else { "${p.line}" }
+    let file = if p.line == 0 { "null" } else { quoted(p.file) }
+    "{\"warning\":{\"message\":${quoted(p.message)},\"file\":$file,\"line\":$line}}"
 }

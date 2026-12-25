@@ -6,8 +6,9 @@ namespace money
 pub struct Problem {
     code: str
     message: str
-    /// Empty if it is about no file.
+    /// Empty for standard input, too.
     file: str = ""
+    /// 0 if it is about no file.
     line: u32 = 0
     /// The entry or the line it is about.
     context: str = ""
@@ -28,7 +29,7 @@ pub fn failed(code: str, message: str) -> Fail {
 /// The same, with where it is, unless that is known.
 pub fn Fail.at(move f: Fail, file: str, line: u32, context: str) -> Fail {
     for p in mut f.problems {
-        if p.file.is_empty() {
+        if p.line == 0 {
             p.file = file.clone()
             p.line = line
             p.context = clip(context, 2000).to_owned()
