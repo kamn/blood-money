@@ -68,6 +68,10 @@ test "an opposite entry cancels what it takes back, or what stood in its place" 
     entries = [free_entry(0, 1, 5), free_entry(1, 1, -5), free_entry(2, 1, 7)]
     cancel_reversed(mut entries, c)
     assert entries[0].gone && entries[1].gone && !entries[2].gone
+    // In whatever order they stand.
+    entries = [free_entry(1, 1, -5), free_entry(0, 1, 5)]
+    cancel_reversed(mut entries, c)
+    assert entries[0].gone && entries[1].gone
 }
 
 test "a note, a near day and a single late entry find a row, in this order" {
@@ -180,6 +184,7 @@ test "an account that nobody has compared yet" {
         assert bank_answer(BANK_JOURNAL, "2024-03-05,SHOP,$$-20\n2024-03-05,SHOP,-3 EUR\n", "47", [])? == "Error: The balance is in $$, but the file has EUR\nmarked"
         // One row that is not here is said, and no pairs are.
         let said = bank_answer(BANK_JOURNAL, csv, "38", [])?
+        assert said.starts_with("3 of 4 bank rows")
         assert said.contains("Only at the bank, so add or import them:\n  2024-03-10 X  $$-9\n") && !said.contains("has its pair")
     }
 }
@@ -215,6 +220,13 @@ test "a file before the journal, the bank second, and no end of the last line" {
         assert bank_answer(j, "", "-15", [])? == "Assets:Bank agrees with the bank: $$-15. 1 newly marked as cleared.\nmarked 4"
         let own = "2024/03/05 Shop\n    Expenses:Food  $$20\n    Assets:Bank\n"
         assert bank_answer(own, "", "-20", [])? == "Assets:Bank agrees with the bank: $$-20. 1 newly marked as cleared.\nmarked 3"
+    }
+}
+
+test "a later entry that is marked says nothing about the first time" {
+    provide { std.sys.Host, std.os.Libc } {
+        let j = "2024/03/01 Open\n    Assets:Bank  $$100\n    Equity\n2024/03/05 Shop\n    Assets:Bank  $$-20\n    Food\n2024/03/06 Card\n    * Assets:Bank  $$-4\n    Food\n"
+        assert bank_answer(j, "2024-03-05,SHOP,-20\n", "80", [])? == "1 of 1 bank rows are in the journal.\nNone before them is cleared yet, so all 1 count as being at the bank.\nOnly in the journal, so on their way to the bank, or wrong:\n  2024-03-06 Card  $$-4  (line 8, though marked as cleared)\nAssets:Bank agrees with the bank: $$80. 2 newly marked as cleared.\nmarked 2 5"
     }
 }
 
