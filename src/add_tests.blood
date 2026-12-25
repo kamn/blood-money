@@ -1,0 +1,139 @@
+namespace money
+
+priv fn random_line(mut r: std.rand.Rng) -> str {
+    let all: [str; 10] = [
+        "2024/01/02 Shop", "2024/01/02 * Café  ", "    Food  $5", "\tBank\t", "    ; a note \u{a0}", "", "  ", "comment", "; x", "9 y\r",
+    ]
+    all[r.below(all.len())].clone()
+}
+
+test "entries are found again in what they were written as" {
+    let r = std.rand.seeded(1)
+    for _ in 0..500 {
+        let text: str = ""
+        for _ in 0..r.below(12) { text.push("${random_line(mut r)}\n") }
+        let all = entries_in(text)
+        assert entries_in(std.text.join(all, "\n\n")) == all
+        assert entries_in("$text\n") == all && entries_in(text.replace("\n", "\r\n")) == all
+        let starts: u64 = 0
+        for l in text.lines() {
+            if starts_with_digit(l) { starts += 1 }
+        }
+        assert all.len() == starts
+        for e in all {
+            for l in e.lines() { assert !l.is_empty() && trim_tail(l) == l }
+        }
+    }
+}
+
+test "what an entry is" {
+    assert entries_in("2024/01/01 a \n  A  1\n\tB\u{3000}\n\n  C\n2024/01/02 b\nx\n  D") == ["2024/01/01 a\n  A  1\n\tB", "2024/01/02 b"]
+    assert entries_in("") == []
+}
+
+test "the line of an entry" {
+    assert line_number("45") == Option.Some(45) && line_number("+7") == Option.Some(7) && line_number("4294967295") is .Some(_)
+    for bad in ["", "+", "-1", "x", "4 ", "4294967296", "99999999999999999999999"] { assert line_number(bad) is .None }
+}
+
+test "brackets in a note" { assert in_note("[2024/01/01] a]b[") == "(2024/01/01) a)b(" }
+
+// --- saving -------------------------------------------------------------------
+
+/// A journal in a folder of its own, as it is on the disk.
+priv fn fresh_journal(dir: str, text: str, mode: u32) -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    std.sys.Fs.make_dir_all(dir)?
+    let name = std.path.join(dir, "j")
+    std.sys.write_text(name, text)?
+    let fd = std.os.open(name, std.os.O_RDONLY, 0)?
+    defer std.os.close_quiet(move fd)
+    std.os.fchmod(fd.borrow().raw_fd(), mode)?
+    name
+}
+
+priv fn mode_and_number(name: str) -> (u16, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let s = std.sys.Fs.stat_follow_os(path_of(name))?
+    (s.mode & 0o777, s.inode)
+}
+
+test "a save puts the new end after what stays, in whatever way it has to" {
+    provide { std.sys.Host, std.os.Libc } {
+        let root = std.r#test.TempDir.with_prefix("save")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let r = std.rand.seeded(2)
+        for n in 0..80 {
+            let dir = std.path.join(root.path(), "d$n")
+            let old = "é\n".repeat(r.below(3000))
+            let more = "new\n".repeat(1 + r.below(2000))
+            let from = r.below(old.len() + 1)
+            let modes: [u32; 3] = [0o600, 0o644, 0o664]
+            let mode = modes[r.below(3)]
+            let name = fresh_journal(dir, old, mode)?
+            let link = std.path.join(dir, "link")
+            let is_link = r.below(2) == 0
+            if is_link { std.sys.Fs.symlink("j", link)? }
+            let other = std.path.join(dir, "other")
+            let has_other = r.below(4) == 0
+            if has_other { std.sys.Fs.link_os(path_of(name), path_of(other))? }
+            // What a crash has left.
+            let left = r.below(2) == 0
+            if left {
+                std.sys.write_text(std.path.join(dir, ".j.blood-money"), "left")?
+                std.sys.Fs.link_os(path_of(name), path_of(std.path.join(dir, ".j.blood-money-old")))?
+            }
+            let before = mode_and_number(name)?
+            let t = open_target(if is_link { link } else { name })?
+            assert t.old == std.bytes.of_str(old)
+            // Where the folder cannot be locked.
+            let is_open = r.below(4) == 0
+            if is_open { t.folder = .None }
+            t.write(std.bytes.of_str(more), from) catch { f => { std.r#test.fail_msg(f.message()) } }
+
+            let want = std.bytes.of_str(old)[..from].to_vec()
+            want.append_copy(std.bytes.of_str(more))
+            assert std.sys.Fs.read(name)? == want
+            let after = mode_and_number(name)?
+            assert after.0 == before.0 && after.0 == mode.to_u16()
+            assert (after.1 == before.1) == (has_other || is_open)
+            if has_other { assert std.sys.Fs.read(other)? == want }
+            if is_link { assert std.sys.Fs.lstat(link)?.kind is .Symlink }
+            if !is_open { assert std.sys.Fs.list(dir)?.len() == 1 + (if is_link { 1 } else { 0 }) + (if has_other { 1 } else { 0 }) }
+        }
+    }
+}
+
+test "what an editor has written since is not lost" {
+    provide { std.sys.Host, std.os.Libc } {
+        let root = std.r#test.TempDir.with_prefix("editor")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        for n in 0..6 {
+            let name = fresh_journal(std.path.join(root.path(), "d$n"), "old text\n", 0o644)?
+            let t = open_target(name)?
+            if n >= 3 { t.folder = .None }
+            let kept = if n % 3 == 0 { "old text\nmore\n" } else { "old TEXT\n" }
+            if n % 3 == 2 {
+                // As most editors save: another file takes the name.
+                std.sys.Fs.write_atomic(name, std.bytes.of_str(kept))?
+            } else {
+                let fd = std.os.open(name, std.os.O_WRONLY | std.os.O_TRUNC, 0)?
+                defer std.os.close_quiet(move fd)
+                std.os.write_all(fd, std.bytes.of_str(kept))?
+            }
+            let done = try t.write(b"mine\n", 9)
+            assert done is .Err(_)
+            if done is .Err(f) { assert f.message().contains("changed by something else") }
+            assert std.sys.Fs.read_text(name)? == kept && std.sys.Fs.list(std.path.join(root.path(), "d$n"))?.len() == 1
+        }
+    }
+}
+
+test "a journal that is not there is not made" {
+    provide { std.sys.Host, std.os.Libc } {
+        let root = std.r#test.TempDir.with_prefix("none")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let done = try open_target(std.path.join(root.path(), "no"))
+        assert done is .Err(e) && e.code == std.os.ENOENT
+        assert std.sys.Fs.list(root.path())?.is_empty()
+        assert os_error(std.os.Errno { code: std.os.EACCES }) == "Permission denied (os error 13)"
+    }
+}

@@ -1,0 +1,418 @@
+// How `Target` in add.blood saves, one step for each call to the system, in every order that is
+// possible: two agents, a text editor, and a kill at any step with the same save tried again.
+// This is a model of the design. Whether the code does the same is for the tests that run the program.
+namespace saving
+
+// What can be in a text. HALF: written in part, or two texts mixed.
+const OLD: u8 = 1
+const EDIT: u8 = 8 // and 16 for a second one
+const EDITS: u8 = 24
+const HALF: u8 = 32
+/// Not in a text: an agent was told that its entry is not saved, and it was there.
+const REFUSED: u8 = 64
+
+// Moments in which what an editor saves can be lost, as known today.
+/// It opened the journal before a save took its place, and writes when that save has looked for the last time.
+const LATE: u8 = 1
+/// It puts a file of its own in place between `hard_link` and `rename`.
+const BETWEEN: u8 = 2
+/// It wrote between the check and `rename`, and the agent is killed before it can put that back.
+const KILLED: u8 = 4
+/// The same, and it saves once more before the agent puts the first one back.
+const TWICE: u8 = 8
+
+/// The design, and what can be left out of it.
+@derive(Copy)
+struct Saving {
+    /// The journal itself is locked.
+    lock: bool = true,
+    /// So is its folder, before the journal is opened.
+    folder: bool = true,
+    /// The two files change names in one step, in place of `hard_link` and `rename`. NOT IN THE CODE.
+    swap: bool = false,
+    /// After the lock: does the name still mean this file?
+    recheck: bool = true,
+    /// The old file is set aside, and looked at after the rename.
+    aside: bool = true,
+    /// What a crash has left goes before the names are counted.
+    clean_first: bool = true,
+    /// The file has another real name, so it is written in place.
+    twin: bool = false,
+    /// How often the editor saves, and whether it empties the file before it writes.
+    edits: u8 = 1,
+    empties: bool = false,
+    kills: u8 = 1,
+    /// The moments above that are not reported.
+    known: u8 = 0,
+    /// To look for one kind of failure alone.
+    only: Option<Wrong> = .None,
+}
+/// What must never be.
+@derive(Eq, Copy, std.Show)
+enum Wrong { HalfAText, OldTextLost, SavedEntryLost, BothFromTheSameText, InPlace, RefusedButThere, RefusedForNothing, EditorTextLost }
+
+@derive(Eq, Ord, Hash, Copy, std.Show)
+enum At {
+    Open, Lock, Stat, Read, CleanNew, CleanOld, Names, Copy, OpenNew, Half, Whole, Check, Link, Rename,
+    Look, PutBack, DropOld, Say, Quit, InPlace, Saved, Refused,
+}
+@derive(Eq, Ord, Hash, Copy)
+struct Agent {
+    at: At,
+    /// The files it has open, the one it locked and the one it writes. 0 is none.
+    file: u8, out: u8,
+    /// What it saw: how often the file was changed, and its text.
+    seen: u8, old: u8,
+    kept: bool, direct: bool,
+}
+@derive(Eq, Ord, Hash, Copy, std.Show)
+enum Editor { Starts, Loaded, Opened, Done }
+
+@derive(Eq, Ord, Hash, Copy)
+struct State {
+    // The three names in the folder, and the files: their text, how often changed, and who locked them.
+    path: u8, beside: u8, old: u8,
+    text: [u8; 8], changed: [u8; 8], locked: [u8; 8],
+    folder: u8,
+    agents: [Agent; 2],
+    editor: Editor, open: u8, buffer: u8, edits: u8,
+    kills: u8,
+    // To judge by: what agents and the editor were told is saved, and what the editor itself wrote over.
+    said: u8, over: u8,
+}
+@derive(Eq, Ord, Hash, Copy, std.Show)
+enum Move { A, B, KillA, KillB, EditorLoads, EditorOpens, EditorWrites, EditorRenames, End }
+
+fn fresh() -> Agent { Agent { at: .Open, file: 0, out: 0, seen: 0, old: 0, kept: false, direct: false } }
+fn entry(i: u64) -> u8 { if i == 0 { 2 } else { 4 } }
+fn over(a: Agent) -> bool { a.at is .Saved | .Refused }
+fn ended(s: State) -> bool { over(s.agents[0]) && over(s.agents[1]) }
+
+/// A new file. There are always enough numbers, or this stops with an error.
+fn create(mut s: State, text: u8) -> u8 {
+    for n in 1..8 {
+        let used = false
+        for a in s.agents { if a.file.to_u64() == n || a.out.to_u64() == n { used = true } }
+        if s.path.to_u64() == n || s.beside.to_u64() == n || s.old.to_u64() == n || s.open.to_u64() == n { used = true }
+        if !used { s.text[n] = text; s.changed[n] = 0; s.locked[n] = 0; return n.to_u8() }
+    }
+    assert false
+    0
+}
+/// Files without a name that nobody has open are gone.
+fn tidy(s: State) -> State {
+    let n = s
+    for i in 1..8 {
+        let used = n.path.to_u64() == i || n.beside.to_u64() == i || n.old.to_u64() == i || n.open.to_u64() == i
+        for a in s.agents { if a.file.to_u64() == i || a.out.to_u64() == i { used = true } }
+        if !used { n.text[i] = 0; n.changed[i] = 0; n.locked[i] = 0 }
+    }
+    n
+}
+/// The program ends, however it does: its files are closed and its locks are gone.
+fn close(mut s: State, i: u64) {
+    let me = i.to_u8() + 1
+    for n in 0..8 { if s.locked[n] == me { s.locked[n] = 0 } }
+    if s.folder == me { s.folder = 0 }
+    let old = s.agents[i].old
+    let at = s.agents[i].at
+    s.agents[i] = fresh()
+    s.agents[i].at = at
+    s.agents[i].old = old
+}
+
+fn same(s: State, a: Agent, file: u8) -> bool { file == a.file && s.changed[file.to_u64()] == a.seen }
+
+fn agent(m: Saving, s: State, i: u64) -> Option<State> {
+    let n = s
+    let a = s.agents[i]
+    let me = i.to_u8() + 1
+    match a.at {
+        .Open => {
+            if m.folder {
+                if s.folder != 0 && s.folder != me { return .None }
+                n.folder = me
+            }
+            n.agents[i].file = s.path
+            n.agents[i].at = if m.lock { At.Lock } else { At.Stat }
+        },
+        .Lock => {
+            if s.locked[a.file.to_u64()] != 0 { return .None }
+            n.locked[a.file.to_u64()] = me
+            n.agents[i].at = .Stat
+        },
+        .Stat => if m.recheck && s.path != a.file {
+            if m.lock { n.locked[a.file.to_u64()] = 0 }
+            n.agents[i].file = 0
+            n.agents[i].at = .Open
+        } else {
+            n.agents[i].seen = s.changed[a.file.to_u64()]
+            n.agents[i].at = .Read
+        },
+        .Read => {
+            let text = s.text[a.file.to_u64()]
+            n.agents[i].old = text
+            // "Already in the journal", if it was killed after the rename.
+            if text & entry(i) != 0 { n.agents[i].old = 0; n.agents[i].at = .Say }
+            else { n.over &= 255 - entry(i); n.agents[i].at = if m.clean_first { At.CleanNew } else { At.Names } }
+        },
+        .CleanNew => { n.beside = 0; n.agents[i].at = .CleanOld },
+        .CleanOld => { n.old = 0; n.agents[i].at = if m.clean_first { At.Names } else { At.Copy } },
+        .Names => if m.twin || s.path == s.beside || s.path == s.old {
+            n.agents[i].direct = true
+            n.agents[i].at = .Quit
+        } else { n.agents[i].at = if m.clean_first { At.Copy } else { At.CleanNew } },
+        .Copy => {
+            let text = s.text[s.path.to_u64()]
+            if s.beside == 0 { n.beside = create(mut n, text) } else { n.text[s.beside.to_u64()] = text }
+            n.agents[i].at = .OpenNew
+        },
+        .OpenNew => { n.agents[i].out = s.beside; n.agents[i].at = if s.beside == 0 { At.Quit } else { At.Half } },
+        .Half => {
+            n.text[a.out.to_u64()] |= HALF
+            n.changed[a.out.to_u64()] += 1
+            n.agents[i].at = .Whole
+        },
+        // Only what is new is written, after what is taken to be the old text.
+        .Whole => {
+            let there = s.text[a.out.to_u64()]
+            n.text[a.out.to_u64()] = if there == a.old | HALF { a.old | entry(i) } else { a.old | entry(i) | HALF }
+            n.agents[i].at = if a.direct { At.Say } else { At.Check }
+        },
+        .Check => n.agents[i].at = if same(s, a, s.path) { At.Link } else { At.Quit },
+        .Link => {
+            if m.swap { n.agents[i].kept = true } else if m.aside && s.old == 0 { n.old = s.path; n.agents[i].kept = true }
+            n.agents[i].at = .Rename
+        },
+        .Rename => if s.beside == 0 { n.agents[i].at = .Quit } else {
+            if m.swap { n.old = s.path }
+            n.path = s.beside
+            n.beside = 0
+            n.agents[i].at = if a.kept { At.Look } else { At.Say }
+        },
+        .Look => n.agents[i].at = if s.old == 0 { At.Quit } else if same(s, a, s.old) { At.DropOld } else { At.PutBack },
+        .PutBack => {
+            // To rename one name of a file to another does nothing.
+            if s.old != 0 && s.old != s.path {
+                if m.known & TWICE != 0 { n.said &= 255 - (EDITS & s.text[s.path.to_u64()] & (255 - s.text[s.old.to_u64()])) }
+                n.path = s.old
+                n.old = 0
+            }
+            n.agents[i].at = .Quit
+        },
+        .DropOld => { n.old = 0; n.agents[i].at = .Say },
+        .Say => { n.said |= entry(i); n.agents[i].at = .Saved; close(mut n, i) },
+        .Quit => {
+            n.beside = 0
+            if a.direct { n.agents[i].at = .InPlace } else {
+                if s.text[s.path.to_u64()] & entry(i) != 0 { n.said |= REFUSED }
+                n.agents[i].old = 0
+                n.agents[i].at = .Refused
+                close(mut n, i)
+            }
+        },
+        .InPlace => { n.agents[i].out = s.path; n.agents[i].at = .Half },
+        .Saved | .Refused => return .None,
+    }
+    .Some(n)
+}
+fn kill(m: Saving, s: State, i: u64) -> Option<State> {
+    let a = s.agents[i]
+    if s.kills == 0 || a.at is .Open | .Saved | .Refused { return .None }
+    let n = s
+    if a.at is .Look | .PutBack && m.known & KILLED != 0 { n.said &= 255 - (EDITS & s.text[s.old.to_u64()] & (255 - s.text[s.path.to_u64()])) }
+    close(mut n, i)
+    n.agents[i] = fresh()
+    n.kills -= 1
+    .Some(n)
+}
+fn edit(m: Saving, s: State, a: Move) -> Option<State> {
+    let n = s
+    let mark = EDIT << (m.edits - s.edits)
+    let whole = s.buffer | mark
+    // An agent has linked and not yet renamed: only what it linked is looked at again.
+    let between = false
+    for x in s.agents { if x.at is .Rename { between = m.known & BETWEEN != 0 } }
+    match a {
+        .EditorLoads => {
+            if !(s.editor is .Starts) { return .None }
+            n.buffer = s.text[s.path.to_u64()]
+            n.editor = .Loaded
+        },
+        .EditorOpens => {
+            if !(s.editor is .Loaded) { return .None }
+            n.open = s.path
+            n.editor = .Opened
+            if m.empties {
+                n.over |= s.text[s.path.to_u64()] & (255 - s.buffer)
+                n.text[s.path.to_u64()] = 0
+                n.changed[s.path.to_u64()] += 1
+            }
+        },
+        .EditorWrites => {
+            if !(s.editor is .Opened) { return .None }
+            let seen = s.open == s.path
+            for x in s.agents { if x.at is .Look | .PutBack && s.old == s.open { seen = true } }
+            if seen { n.over |= s.text[s.open.to_u64()] & (255 - whole) }
+            if (seen || m.known & LATE == 0) && !(between && s.open != s.old) { n.said |= mark }
+            n.text[s.open.to_u64()] = whole
+            n.changed[s.open.to_u64()] += 1
+        },
+        .EditorRenames => {
+            if !(s.editor is .Loaded) || m.empties { return .None }
+            n.over |= s.text[s.path.to_u64()] & (255 - whole)
+            if !between { n.said |= mark }
+            n.path = create(mut n, whole)
+        },
+        _ => return .None,
+    }
+    if a is .EditorWrites | .EditorRenames {
+        n.open = 0
+        n.buffer = 0
+        n.edits -= 1
+        n.editor = if n.edits == 0 { Editor.Done } else { Editor.Starts }
+    }
+    .Some(n)
+}
+
+impl verify.Named<Move> for Saving {
+    fn action_name(_m: Self, a: Move) -> str { "$a" }
+}
+impl verify.Model<State, Move> for Saving {
+    fn init(m: Self, mut out: Vec<State>) {
+        out.push(State {
+            path: 1, beside: 0, old: 0,
+            text: [0, OLD, 0, 0, 0, 0, 0, 0], changed: [0, 0, 0, 0, 0, 0, 0, 0], locked: [0, 0, 0, 0, 0, 0, 0, 0],
+            folder: 0, agents: [fresh(), fresh()],
+            editor: if m.edits > 0 { Editor.Starts } else { Editor.Done }, open: 0, buffer: 0, edits: m.edits,
+            kills: m.kills, said: 0, over: 0,
+        })
+    }
+    fn actions(m: Self, s: State, mut out: Vec<Move>) {
+        for a in [Move.A, Move.B, Move.KillA, Move.KillB, Move.EditorLoads, Move.EditorOpens, Move.EditorWrites, Move.EditorRenames] {
+            if next(m, s, a) is .Some(_) { out.push(a) }
+        }
+        if ended(s) { out.push(.End) }
+    }
+    fn step(m: Self, s: State, a: Move) -> Option<State> { next(m, s, a) }
+    fn check(m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        for w in [Wrong.HalfAText, Wrong.OldTextLost, Wrong.SavedEntryLost, Wrong.BothFromTheSameText, Wrong.InPlace, Wrong.RefusedButThere, Wrong.RefusedForNothing, Wrong.EditorTextLost] {
+            if (m.only ?? w) == w && is_wrong(m, s, w) { broken.push(verify.FailureId.invariant("journal", verify.FailureKind.Custom("$w"))) }
+        }
+    }
+}
+fn is_wrong(m: Saving, s: State, w: Wrong) -> bool {
+    let now = s.text[s.path.to_u64()]
+    let (a, b) = (s.agents[0], s.agents[1])
+    // While the editor has emptied the file, that is not our doing.
+    let emptied = m.empties && s.editor is .Opened && s.open == s.path
+    let lost = s.said & (255 - s.over) & (255 - now)
+    match w {
+        .HalfAText => now & HALF != 0,
+        .OldTextLost => now & OLD == 0 && !emptied,
+        .SavedEntryLost => lost & (entry(0) | entry(1)) != 0 && !emptied,
+        .BothFromTheSameText => a.at is .Saved && b.at is .Saved && a.old == b.old && a.old != 0,
+        .InPlace => !m.twin && (a.at is .InPlace || b.at is .InPlace),
+        // An editor that saves twice can have read the entry before it was taken out, and bring it back.
+        .RefusedButThere => m.edits < 2 && s.said & REFUSED != 0,
+        // With nobody else there, all are to be served.
+        .RefusedForNothing => m.edits == 0 && (a.at is .Refused || b.at is .Refused),
+        .EditorTextLost => s.editor is .Done && ended(s) && lost & EDITS != 0,
+    }
+}
+fn next(m: Saving, s: State, a: Move) -> Option<State> {
+    let n: Option<State> = match a {
+        .A => agent(m, s, 0), .B => agent(m, s, 1),
+        .KillA => kill(m, s, 0), .KillB => kill(m, s, 1),
+        .End => if ended(s) { .Some(s) } else { .None },
+        _ => edit(m, s, a),
+    }
+    if n is .Some(t) { .Some(tidy(t)) } else { .None }
+}
+
+// Does everyone come to an end, if an agent that can go on does so some time?
+impl verify.Temporal<State, Move, Ended, Move> for Saving {
+    fn holds(_m: Self, _p: Ended, s: State) -> bool { ended(s) }
+    fn law(_m: Self, a: Move) -> Option<Move> { if a is .A | .B { .Some(a) } else { .None } }
+    fn law_bit(_m: Self, law: Move) -> u8 { if law is .A { 0 } else { 1 } }
+    fn properties(_m: Self, mut props: Vec<verify.Property<Ended>>, mut fair: Vec<verify.Fairness<Move>>) {
+        props.push(.AlwaysEventually { pred: .Yes })
+        fair.push(.Weak { law: .A })
+        fair.push(.Weak { law: .B })
+    }
+}
+@derive(Eq, Ord, Hash, Copy)
+enum Ended { Yes }
+
+/// The steps that lead to a failure, as "A Rename".
+fn story(m: Saving, steps: Vec<Move>) -> str {
+    let first: Vec<State> = []
+    verify.Model.init(m, mut first)
+    let s = first[0]
+    let out = ""
+    for a in steps {
+        let at = match a { .A | .KillA => ".${s.agents[0].at}", .B | .KillB => ".${s.agents[1].at}", _ => "" }
+        out.push(" $a$at".replace("Move.", "").replace("At.", ""))
+        if next(m, s, a) is .Some(t) { s = t }
+    }
+    out
+}
+fn proved(name: str, m: Saving) {
+    let sp = verify.spec<Saving, State, Move>(m)
+    let all = sp.try_explore(.{ name: "saving", deadlock: true })
+    match all.verdict {
+        .Proved { stats: .Graph { states, edges, .. } } => { let _ = dbg("PROVED $name: $states states, $edges steps") },
+        .Violated { id, witness: .Trace { steps, .. }, .. } => { let _ = dbg("$name: ${id.text()}:${story(m, steps)}") },
+        _ => {},
+    }
+    assert all.verdict is .Proved { .. }
+    // And nobody waits for ever.
+    assert sp.try_liveness(all.space, .{ name: "saving" }) is .Proved { .. }
+}
+/// `m` goes wrong in this way, and `right`, which differs in one thing, does not.
+fn found(name: str, m: Saving, right: Saving, w: Wrong) {
+    let (bad, good) = (m, right)
+    bad.only = .Some(w)
+    good.only = .Some(w)
+    assert verify.spec<Saving, State, Move>(good).try_explore(.{ name: "saving" }).verdict is .Proved { .. }
+    let v = verify.spec<Saving, State, Move>(bad).try_explore(.{ name: "saving" }).verdict
+    if v is .Violated { witness: .Trace { steps, .. }, .. } { let _ = dbg("FOUND $name, $w:${story(bad, steps)}") }
+    assert v is .Violated { .. }
+}
+const ALL: u8 = 15
+
+@timeout(ms: 300000)
+test "all is well but for the moments named above" {
+    proved("two agents and a kill", Saving { edits: 0 })
+    proved("with an editor that saves once", Saving { known: ALL - TWICE })
+    proved("with an editor that saves twice, and two kills", Saving { known: ALL, edits: 2, kills: 2 })
+    proved("the same with no other lock", Saving { lock: false, recheck: false, known: ALL, edits: 2, kills: 2 })
+    proved("the same with a swap, and nothing lost BETWEEN", Saving { swap: true, known: ALL - BETWEEN, edits: 2, kills: 2 })
+}
+test "each of those moments is there" {
+    let m = Saving { known: ALL, edits: 2 }
+    found("LATE", Saving { known: ALL - LATE, edits: 2 }, m, .EditorTextLost)
+    found("BETWEEN", Saving { known: ALL - BETWEEN, edits: 2 }, m, .EditorTextLost)
+    found("KILLED", Saving { known: ALL - KILLED, edits: 2 }, m, .EditorTextLost)
+    found("TWICE", Saving { known: ALL - TWICE, edits: 2 }, m, .EditorTextLost)
+    let once = Saving { known: ALL }
+    // The code makes these two much rarer: it waits if the file is empty, and looks once more before it writes in place.
+    found("an editor that empties the file first", Saving { known: ALL, empties: true }, once, .OldTextLost)
+    found("a file with two names", Saving { known: ALL, twin: true }, once, .EditorTextLost)
+}
+test "every part of the design is needed" {
+    // The first version did not lock the folder. This found it, and then it was seen in the real program.
+    let two = Saving { edits: 0, kills: 0 }
+    found("no lock on the folder", Saving { edits: 0, kills: 0, folder: false }, two, .SavedEntryLost)
+    found("no lock on the folder", Saving { edits: 0, kills: 0, folder: false }, two, .RefusedButThere)
+    found("no lock on the folder, with an editor", Saving { kills: 0, known: ALL, folder: false }, Saving { kills: 0, known: ALL }, .HalfAText)
+    let once = Saving { known: ALL }
+    found("nothing set aside", Saving { known: ALL, aside: false }, once, .EditorTextLost)
+    found("names counted before the leftovers are gone", Saving { edits: 0, clean_first: false }, Saving { edits: 0 }, .InPlace)
+    // The lock of the file is for one with names in several folders. So without the lock of the folder, and without
+    // the old file set aside, as the fault above is only in that part.
+    let agents = Saving { edits: 0, aside: false, folder: false }
+    found("no lock", Saving { edits: 0, aside: false, folder: false, lock: false }, agents, .SavedEntryLost)
+    // This loses nothing, as the check before the rename finds it, too. But an agent is refused for no reason.
+    found("no look at the name after the lock", Saving { edits: 0, aside: false, folder: false, recheck: false }, agents, .RefusedForNothing)
+}
