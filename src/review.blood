@@ -637,7 +637,8 @@ pub fn is_locked(j: Journal, lock: Option<Date>, x: Xact) -> bool {
 }
 
 /// `lock [DATE]`: nothing up to that day is added or taken out any more.
-pub fn lock_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host, std.os.Libc } fails { Fail } {
+pub fn lock_command(o: Options, mut out: std.bytes.Bytes)
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fails { Fail } {
     let target = Target.open(o)?
     let today = o.now()?.today
     let now = lock_line(target.old)?

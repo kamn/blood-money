@@ -703,7 +703,8 @@ priv fn is_as_written(j: Journal, new: Vec<NewRow>, k: Journal, added: Vec<u32>)
     true
 }
 
-pub fn import_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host, std.os.Libc } fails { Fail } {
+pub fn import_command(o: Options, mut out: std.bytes.Bytes)
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fails { Fail } {
     if o.args.len() != 1 { fail failed("other", "import takes one CSV file") }
     let rules = bank_rules(o)?
     let target = Target.open(o)?

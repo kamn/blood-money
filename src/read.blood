@@ -949,7 +949,7 @@ priv fn Reader.balance(mut r: Reader, x: Xact, last: u32, what: Block) fails { F
 }
 
 priv fn Reader.end_at_zero(mut r: Reader, x: Xact, sum: Sum, bracket: bool) fails { Fail } {
-    if sum.is_zero() || r.settle(x, sum, bracket)? { return }
+    if sum.is_zero() || r.settle(x, sum, bracket) { return }
     let off = sum.all.clone()
     off.sort_by { a, b => r.j.comms.order(a.c, b.c) }
     let all: Vec<str> = []
@@ -1006,7 +1006,7 @@ priv fn Reader.is_settled(r: Reader, x: Xact, sum: Sum) -> bool {
 }
 
 /// Whether the sum of an entry is nothing in the end: with lots at their cost, or as an exchange.
-priv fn Reader.settle(mut r: Reader, x: Xact, sum: Sum, bracket: bool) -> bool fails { Fail } {
+priv fn Reader.settle(mut r: Reader, x: Xact, sum: Sum, bracket: bool) -> bool {
     if r.is_settled(x, sum) { return true }
     let at_cost = Sum.new()
     let plain = Sum.new()

@@ -68,7 +68,8 @@ priv fn given_entries() -> NewEntries needs { std.os.Libc } fails { Fail } {
     NewEntries { text: new, all }
 }
 
-pub fn add_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host, std.os.Libc } fails { Fail } {
+pub fn add_command(o: Options, mut out: std.bytes.Bytes)
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fails { Fail } {
     if !o.args.is_empty() || std.sys.Stdio.is_tty(0) {
         fail failed("other", "add takes no arguments: give it entries, as they are to stand in the journal, on standard input")
     }
@@ -245,7 +246,8 @@ priv fn line_number(s: str) -> Option<u32> {
 
 /// `correct LINE`: take back an entry with an opposite one, and add what is on
 /// standard input in its place. The old one stays, for all to see.
-pub fn correct_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host, std.os.Libc } fails { Fail } {
+pub fn correct_command(o: Options, mut out: std.bytes.Bytes)
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fails { Fail } {
     if o.has("sell") { fail failed("other", "--sell works with add, not with correct: name the shares in the entry") }
     if o.args.len() != 1 {
         fail failed("other", "correct takes the line of the entry, as add and register --json show it, and what replaces it on standard input")
@@ -253,7 +255,8 @@ pub fn correct_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Hos
     correct(o, if std.sys.Stdio.is_tty(0) { [] } else { given_entries()?.all }, mut out)?
 }
 
-priv fn correct(o: Options, wanted: Vec<str>, mut out: std.bytes.Bytes) needs { std.sys.Host, std.os.Libc } fails { Fail } {
+priv fn correct(o: Options, wanted: Vec<str>, mut out: std.bytes.Bytes)
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fails { Fail } {
     let at = o.args[0].clone()
     let target = Target.open(o)?
     let j = read_journal(o, .Some(target.old.clone()))?

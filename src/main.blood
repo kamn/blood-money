@@ -23,7 +23,8 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn run(words: Vec<str>, mut out: std.bytes.Bytes) -> u8 needs { std.sys.Host, std.os.Libc } fails { Fail } {
+priv fn run(words: Vec<str>, mut out: std.bytes.Bytes) -> u8
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fails { Fail } {
     let o = read_options(words)?
     if o.has("version") || o.command == "version" && !o.has("help") {
         out.push_str("blood-money $VERSION\n")
@@ -50,7 +51,7 @@ priv fn nothing_done(mut out: std.bytes.Bytes, move f: Fail, what: str) -> Fail 
     f
 }
 
-priv fn report(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+priv fn report(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Fail } {
     // What is wrong in the options does not depend on the journal.
     let _ = o.span(o.now()?)?
     let j = read_journal(o, .None)?
@@ -62,7 +63,8 @@ priv fn report(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host } fail
     if done is .Err(f) { fail Fail { problems: f.problems.clone() } }
 }
 
-priv fn one_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+priv fn one_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes)
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Fail } {
     match o.command {
         "balance" if o.is_plain_balance() => balance_report(o, mut j, mut out)?,
         "balance" => table_report(o, mut j, .Changes, mut out)?,

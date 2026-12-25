@@ -177,7 +177,8 @@ priv fn marks(old: [u8], wanted: Set<u32>) -> Vec<Edit> {
 
 priv fn is_before(d: Date, end: Option<Date>) -> bool { if end is .Some(e) { d < e } else { true } }
 
-pub fn reconcile_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host, std.os.Libc } fails { Fail } {
+pub fn reconcile_command(o: Options, mut out: std.bytes.Bytes)
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fails { Fail } {
     let .Some(given) = o.get("balance") else {
         fail failed("other", "Say what the bank has at the end: --balance 4210.00, negative for a debt")
     }

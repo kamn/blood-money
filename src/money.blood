@@ -35,7 +35,7 @@ priv fn budget_cells(k: Comms, c: Vec<Sum>) -> str {
 
 /// What the `~` entries planned for each account in a period, what it came to, and what is left.
 /// Unlike in `envelopes`, nothing goes on to the next period.
-pub fn budget_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+pub fn budget_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) fails { Fail } {
     let f = new_filter(o, mut j, [])?
     let amounts = new_amounts(o, mut j)?
     let wanted = patterns(o.args)?
@@ -229,7 +229,7 @@ priv fn sum_up_cells(mut cells: Vec<Sum>, n: u64) {
 }
 
 /// Where cash came from and went. The net is what all accounts of cash changed by.
-pub fn cashflow_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+pub fn cashflow_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) fails { Fail } {
     if !o.args.is_empty() { fail failed("other", "cashflow is about all cash, so it takes no accounts") }
     let cash: Vec<bool> = []
     let parts: Vec<u64> = []
@@ -503,7 +503,8 @@ priv fn spelled_out(j: Journal, x: Xact, p: Post, line: str, mut held: Vec<Held>
 }
 
 /// The new entries with the shares named that each sale takes, bought when and for how much: --sell.
-pub fn pick_lots(o: Options, old: [u8], new: [u8], how: str) -> Vec<u8> needs { std.sys.Host } fails { Fail } {
+pub fn pick_lots(o: Options, old: [u8], new: [u8], how: str) -> Vec<u8>
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Fail } {
     if !(how is "oldest" | "newest" | "cheapest" | "dearest") {
         fail failed("other", "--sell takes oldest, newest, cheapest or dearest, not \"${clip(how, 60)}\"")
     }
@@ -565,7 +566,7 @@ pub fn pick_lots(o: Options, old: [u8], new: [u8], how: str) -> Vec<u8> needs { 
 priv fn sum_or_null(k: Comms, s: Option<Sum>) -> str { if s is .Some(s) { json_sum(k, s) } else { "null" } }
 
 /// What was sold, when it was bought, and what that brought.
-pub fn gains_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+pub fn gains_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) fails { Fail } {
     let f = new_filter(o, mut j, o.args)?
     let json = o.has("json")
     let s = Section { name: "", rows: [], total: no_sums(3) }
