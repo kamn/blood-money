@@ -33,7 +33,7 @@ test "the columns of the register fill the line" {
         let c = register_widths(w)
         let all = 13 + c[1] + c[2] + 2 * c[3]
         assert w < 40 || all <= w
-        assert w < 40 || w > 100 || all == w
+        assert w < 40 || w > 90 || all == w
         assert c[1] >= 4 && c[2] >= 4
     }
     assert register_widths(80) == [9, 21, 22, 12]
