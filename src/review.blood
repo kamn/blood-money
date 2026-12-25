@@ -1,36 +1,647 @@
-// What looks odd in a journal, and the day up to which nothing may change.
+// What a careful bookkeeper would ask about: `check`, the warnings of `add` and the like, exchanges
+// without a rate, and `lock`. Not in ledger.
 namespace money
+
+/// This many times the largest amount before is worth a look, once there were so many with the
+/// same payee, or with any.
+priv const TIMES: i64 = 10
+
+priv const FROM_PAYEE: u64 = 3
+
+priv const FROM_ACCOUNT: u64 = 10
+
+/// Entries may be made this many days ahead.
+priv const AHEAD: i32 = 31
 
 /// Something to look at, which is no error.
 pub struct Warning {
     code: str
     message: str
+    file: str
     line: u32
-    other: Option<u32>
+    /// The date and payee.
+    of: str
 }
 
-pub fn Warning.json(w: Warning) -> str { "" }
+priv fn new_warning(j: Journal, x: Xact, code: str, message: str) -> Warning {
+    Warning {
+        code: code.clone(), message: message.clone(), file: j.files[x.file].path.clone(), line: x.line,
+        of: "${written(x.date)} ${j.s(x.payee)}"
+    }
+}
 
-pub fn Warning.text(w: Warning) -> str { "" }
+pub fn Warning.json(w: Warning) -> str {
+    "{\"code\":\"${w.code}\",\"message\":${quoted(w.message)},\"file\":${quoted(w.file)},\"line\":${w.line}}"
+}
 
-/// The first postings of entries that were reversed, and of what reverses them.
-pub fn taken_back(j: Journal) -> Set<u32> { [] }
+pub fn Warning.text(w: Warning) -> str { "line ${w.line}, ${w.of}: ${w.message}" }
 
-/// Each entry is given by its place in the journal. `fresh` are the accounts that are new.
-pub fn warnings_of(j: Journal, before: Vec<u32>, added: Vec<u32>, fresh: Vec<u32>) -> Vec<Warning> { [] }
+/// What an entry says that it takes back.
+priv fn taken_name(j: Journal, x: Xact) -> Option<Txt> {
+    if x.note.is_empty() && j.applied[x.applied].is_empty() { return .None }
+    j.tag(REVERSES, x, .None)
+}
 
-pub fn no_rate(j: Journal, x: Xact) -> Option<str> { .None }
+/// What an entry does to an account, whatever lots it names.
+@derive(Eq)
+pub struct Effect {
+    acct: u32
+    sum: Vec<Amount>
+}
 
+/// What an entry does to each account, in the order of their names.
+pub fn effect(j: Journal, x: Xact) -> Vec<Effect> { effect_as(j, x, false) }
+
+/// The same with every sign turned.
+pub fn opposite(j: Journal, x: Xact) -> Vec<Effect> { effect_as(j, x, true) }
+
+priv fn effect_as(j: Journal, x: Xact, turned: bool) -> Vec<Effect> {
+    let sums: Map<u32, Sum> = Map.new()
+    for p in j.posts[x.first..x.end] {
+        let at = sums.ensure(p.acct, Sum.new())
+        let all = sums.values_view_mut()
+        all[at].add(if turned { p.amount.neg() } else { p.amount.clone() }, j.comms.base(p.comm))
+    }
+    let out: Vec<Effect> = []
+    for e in move sums.into_entries() {
+        if e.1.is_zero() { continue }
+        // Commodities have other numbers in another reading, so in the order of their names.
+        let sum = e.1.all.clone()
+        sum.sort_by { a, b => j.comms.order(a.c, b.c) }
+        out.push(Effect { acct: e.0, sum })
+    }
+    out.sort_by { a, b => j.accounts[a.acct].name.cmp(j.accounts[b.acct].name) }
+    out
+}
+
+/// The entries that others take back, by their first posting.
+pub fn taken_back(j: Journal) -> Set<u32> {
+    let out: Set<u32> = []
+    let back: Vec<u32> = []
+    // The entries of each name that is looked for.
+    let named: Map<str, Vec<u32>> = Map.new()
+    let any_old = false
+    for i in 0..j.xacts.len() {
+        if taken_name(j, j.xacts[i]) is .Some(t) {
+            back.push(i.to_u32())
+            named.insert(j.s(t).to_owned(), [])
+            if t.to - t.from == 8 { any_old = true }
+        }
+    }
+    if back.is_empty() { return out }
+    for i in 0..j.xacts.len() {
+        if named.index_of_str_opt(entry_name(j, j.xacts[i])) is .Some(at) { named.push_at(at, i.to_u32()) }
+        if any_old && named.index_of_str_opt(old_name(j, j.xacts[i])) is .Some(at) { named.push_at(at, i.to_u32()) }
+    }
+    for i in back {
+        let was = opposite(j, j.xacts[i])
+        let .Some(t) = taken_name(j, j.xacts[i]) else { continue }
+        let .Some(all) = named.get_view_str(j.s(t)) else { continue }
+        for o in all.view_of() {
+            if o != i && !out.contains(j.xacts[o].first) && effect(j, j.xacts[o]) == was {
+                out.insert(j.xacts[o].first)
+                break
+            }
+        }
+    }
+    out
+}
+
+/// Whether a posting counts.
+priv fn is_counted(p: Post) -> bool { !p.has(VIRTUAL) && !p.amount.is_zero() }
+
+/// The words of some length, in small letters.
+priv fn long_words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word: str = ""
+    let n: u64 = 0
+    for c in std.text.lower(s).chars() {
+        if std.text.is_alphanumeric(c) {
+            word.push_scalar(c)
+            n += 1
+            continue
+        }
+        if n > 2 { out.push(word.clone()) }
+        word = ""
+        n = 0
+    }
+    if n > 2 { out.push(word) }
+    out
+}
+
+/// Whether one word of some length is in both.
+priv fn are_alike(a: str, b: str) -> bool {
+    if a == b { return true }
+    let others = long_words(b)
+    for w in long_words(a) {
+        if others.contains(w) { return true }
+    }
+    false
+}
+
+/// Whether all accounts that count in one are in the other.
+priv fn has_accounts_of(j: Journal, x: Xact, o: Xact) -> bool {
+    for p in j.posts[o.first..o.end] {
+        if !is_counted(p) { continue }
+        let found = false
+        for q in j.posts[x.first..x.end] {
+            if q.acct == p.acct && is_counted(q) { found = true }
+        }
+        if !found { return false }
+    }
+    true
+}
+
+priv fn is_imported(j: Journal, x: Xact) -> bool {
+    let tags: Vec<Tag> = []
+    for p in j.posts[x.first..x.end] {
+        if p.note.is_empty() { continue }
+        let lines: Vec<Txt> = []
+        j.lines_of(p.note, mut lines)
+        for l in lines { j.tags_in(l, mut tags) }
+    }
+    for t in tags {
+        if j.s(t.name) == IMPORT_TAG { return true }
+    }
+    false
+}
+
+/// An amount in an account.
+@derive(Eq, Hash)
+priv struct PaidKey {
+    acct: u32
+    comm: Comm
+    units: i64
+    places: u8
+    /// If it is none of the small ones.
+    big: str
+}
+
+priv fn paid_key(j: Journal, p: Post) -> PaidKey {
+    let comm = j.comms.base(p.comm)
+    match p.amount.plain() {
+        .Dec(units, places) => PaidKey { acct: p.acct, comm, units, places, big: "" },
+        .Big(_) => PaidKey { acct: p.acct, comm, units: 0, places: 0, big: p.amount.key() },
+    }
+}
+
+/// An entry, and how many were before it.
+@derive(Copy)
+priv struct PastEntry {
+    seen: u64
+    x: u32
+}
+
+/// A payee, or 0 for all, with an account and a commodity.
+@derive(Copy, Eq, Hash)
+priv struct SizeKey {
+    payee: u32
+    acct: u32
+    comm: Comm
+}
+
+priv struct Largest {
+    n: u64
+    most: Num
+}
+
+/// What came before, to compare the next entry with.
+priv struct Past {
+    newest: Option<Date>
+    /// What was paid on each day, to find repeats. Only days in `span` are kept.
+    days: Map<i32, Map<PaidKey, Vec<PastEntry>>>
+    /// First and last.
+    span: Option<(i32, i32)>
+    seen: u64
+    /// Numbers for payees in small letters, 0 for none, and the same for payees as they are.
+    folded: Map<str, u32>
+    payees: Map<str, u32>
+    largest: Map<SizeKey, Largest>
+}
+
+priv fn new_past(span: Option<(i32, i32)>) -> Past {
+    let p = Past {
+        newest: .None, days: Map.new(), span, seen: 0, folded: Map.new(), payees: Map.new(), largest: Map.new()
+    }
+    p.folded.insert("", 0)
+    p
+}
+
+priv fn past_payee(mut past: Past, payee: view str) -> u32 {
+    if past.payees.lookup_str(payee) is .Some(n) { return n }
+    let next = past.folded.len().to_u32()
+    let at = past.folded.ensure(std.text.lower(payee), next)
+    let n = past.folded.values_view()[at]
+    past.payees.insert(payee.to_owned(), n)
+    n
+}
+
+priv fn note_past(mut past: Past, j: Journal, i: u32) {
+    let x = j.xacts[i]
+    // One wrong year is not to make all others odd.
+    if x.date.days <= j.now.today.days + AHEAD {
+        past.newest = .Some(if past.newest is .Some(n) && n > x.date { n } else { x.date })
+    }
+    if taken_name(j, x) is .Some(_) { return }
+    past.seen += 1
+    let keep = if past.span is .Some(s) { x.date.days >= s.0 && x.date.days <= s.1 } else { true }
+    let payee = past_payee(mut past, j.s(x.payee))
+    let this = PastEntry { seen: past.seen, x: i }
+    let day = if keep { past.days.ensure(x.date.days, Map.new()) } else { 0 }
+    for p in j.posts[x.first..x.end] {
+        if !is_counted(p) { continue }
+        if keep {
+            let all = past.days.values_view_mut()
+            all[day].push_entry(paid_key(j, p), this)
+        }
+        let comm = j.comms.base(p.comm)
+        let size = p.amount.abs()
+        for who in [payee, 0] {
+            let at = past.largest.ensure(SizeKey { payee: who, acct: p.acct, comm }, Largest { n: 0, most: zero() })
+            let all = past.largest.values_view_mut()
+            all[at].n += 1
+            if size.cmp(all[at].most) is .Greater { all[at].most = size.clone() }
+        }
+    }
+}
+
+/// The first posting to income or expenses that is much more than any before.
+priv fn warn_of_size(mut past: Past, j: Journal, x: Xact, mut out: Vec<Warning>) {
+    let payee = past_payee(mut past, j.s(x.payee))
+    for p in j.posts[x.first..x.end] {
+        if !is_counted(p) || !(kind_of(j, p.acct) is .Some(.Income | .Expense)) { continue }
+        let comm = j.comms.base(p.comm)
+        for who in [payee, 0] {
+            let .Some(l) = past.largest.get_view(SizeKey { payee: who, acct: p.acct, comm }) else { continue }
+            if l.n < (if who == payee { FROM_PAYEE } else { FROM_ACCOUNT }) { continue }
+            if !(p.amount.abs().cmp(l.most.mul(whole_num(TIMES))) is .Greater) { continue }
+            let of = if who == 0 { "" } else { " with this payee" }
+            out.push(new_warning(j, x, "large-amount",
+                "${j.comms.text(p.amount, comm)} in ${j.account(p)} is more than $TIMES times the most before$of, ${j.comms.text(l.most, comm)}"))
+            return
+        }
+    }
+}
+
+priv fn is_twin(j: Journal, x: Xact, o: Xact) -> bool {
+    let a = j.s(o.payee)
+    let b = j.s(x.payee)
+    // The same shop on another day is a habit. Under another name it may be the same purchase.
+    let near = if o.date == x.date {
+        are_alike(a, b) || has_accounts_of(j, x, o) && has_accounts_of(j, o, x)
+    } else {
+        a != b && are_alike(a, b)
+    }
+    // The bank has both.
+    near && !(is_imported(j, x) && is_imported(j, o))
+}
+
+/// An entry with an amount in common, on the nearest day.
+priv fn find_twin(past: Past, j: Journal, x: Xact) -> Option<u32> {
+    let keys: Vec<PaidKey> = []
+    for p in j.posts[x.first..x.end] {
+        if is_counted(p) { keys.push(paid_key(j, p)) }
+    }
+    for d in 0..=DAYS_APART {
+        for day in [x.date.days - d, x.date.days + d] {
+            let .Some(paid) = past.days.get_view(day) else { continue }
+            let all: Vec<PastEntry> = []
+            for k in keys {
+                if paid.get_view(k) is .Some(some) {
+                    for e in some.view_of() { all.push(e) }
+                }
+            }
+            all.sort_by { a, b => a.seen.cmp(b.seen) }
+            let last: u64 = 0
+            for e in all {
+                if e.seen != last && is_twin(j, x, j.xacts[e.x]) { return .Some(e.x) }
+                last = e.seen
+            }
+        }
+    }
+    .None
+}
+
+priv fn look_at(mut past: Past, j: Journal, x: Xact, mut out: Vec<Warning>) {
+    let ahead = x.date.days - j.now.today.days
+    if ahead > AHEAD {
+        out.push(new_warning(j, x, "odd-date", "This is $ahead days ahead"))
+    } else if past.newest is .Some(n) && x.date.days < n.days - 366 {
+        out.push(new_warning(j, x, "odd-date", "This is more than a year before the newest entry, of ${written(n)}"))
+    }
+    if taken_name(j, x) is .Some(_) { return }
+    warn_of_size(mut past, j, x, mut out)
+    if find_twin(past, j, x) is .Some(i) {
+        let o = j.xacts[i]
+        out.push(new_warning(j, x, "possible-repeat",
+            "The same amount as in ${written(o.date)} ${j.s(o.payee)} (line ${o.line})"))
+    }
+}
+
+/// Small letters, without digits.
+priv fn letters_of(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in std.text.lower(s).chars() {
+        let n: u32 = c
+        if n < '0' || n > '9' { out.push(n) }
+    }
+    out
+}
+
+/// Whether one account may be a slip for the other: one part differs, by a letter or two.
+priv fn is_slip(a: str, b: str) -> bool {
+    let x = std.text.split_views(a, ":")
+    let y = std.text.split_views(b, ":")
+    if x.len() != y.len() { return false }
+    let at: Option<u64> = .None
+    for i in 0..x.len() {
+        if x[i] == y[i] { continue }
+        if at is .Some(_) { return false }
+        at = .Some(i)
+    }
+    let .Some(i) = at else { return false }
+    let p = letters_of(x[i])
+    let q = letters_of(y[i])
+    // Card1 and Card2 are two cards.
+    if p == q { return std.text.lower(x[i]) == std.text.lower(y[i]) }
+    let short = if p.len() < q.len() { p.len() } else { q.len() }
+    if short < 4 { return false }
+    let most: u64 = if short < 8 { 1 } else { 2 }
+    if p.len() > q.len() + most || q.len() > p.len() + most { return false }
+    // Letters to change, add, leave out or swap.
+    let before: Vec<u64> = []
+    let row: Vec<u64> = []
+    for k in 0..=q.len() { row.push(k) }
+    for i in 0..p.len() {
+        let next: Vec<u64> = [i + 1]
+        for k in 0..q.len() {
+            let n = row[k] + (if p[i] == q[k] { 0u64 } else { 1u64 })
+            n = std.num.min(n, std.num.min(row[k + 1], next[k]) + 1)
+            if i > 0 && k > 0 && p[i] == q[k - 1] && p[i - 1] == q[k] { n = std.num.min(n, before[k - 1] + 1) }
+            next.push(n)
+        }
+        before = row
+        row = next
+    }
+    row[q.len()] <= most
+}
+
+/// What is odd about new entries, given those before and which accounts are new. Each entry is given
+/// by its place in the journal.
+pub fn warnings_of(j: Journal, before: Vec<u32>, added: Vec<u32>, fresh: Vec<u32>) -> Vec<Warning> needs { std.sys.Fs } {
+    let out: Vec<Warning> = []
+    if added.is_empty() { return out }
+    let first = j.xacts[added[0]].date.days
+    let last = first
+    for i in added {
+        first = std.num.min(first, j.xacts[i].date.days)
+        last = std.num.max(last, j.xacts[i].date.days)
+    }
+    let past = new_past(.Some((first - DAYS_APART, last + DAYS_APART)))
+    for i in before { note_past(mut past, j, i) }
+    for i in added {
+        look_at(mut past, j, j.xacts[i], mut out)
+        note_past(mut past, j, i)
+    }
+    for i in added { missing_files(j, j.xacts[i], mut out) }
+    for i in added {
+        let x = j.xacts[i]
+        for p in j.posts[x.first..x.end] {
+            if sells_any(p) && held_before(j, before, p).sign() > 0 {
+                let name = j.comms.info(p.comm).name
+                out.push(new_warning(j, x, "which-shares",
+                    "It does not say which $name are sold, so there is no gain: use add --sell oldest, or name them"))
+            }
+        }
+    }
+    let known: Set<u32> = []
+    for i in before {
+        for p in j.posts[j.xacts[i].first..j.xacts[i].end] { known.insert(p.acct) }
+    }
+    for a in fresh {
+        let name = j.accounts[a].name
+        let like: Option<u32> = .None
+        for k in known.items_view() {
+            if like is .Some(l) && !(j.accounts[k].name.cmp(j.accounts[l].name) is .Less) { continue }
+            if is_slip(j.accounts[k].name, name) { like = .Some(k) }
+        }
+        let .Some(k) = like else { continue }
+        for i in added {
+            let x = j.xacts[i]
+            if j.posts[x.first..x.end].any({ p => p.acct == a }) {
+                out.push(new_warning(j, x, "similar-account", "$name is new, and nearly ${j.accounts[k].name}"))
+                break
+            }
+        }
+    }
+    out
+}
+
+/// How much of the shares of a posting was in its account.
+priv fn held_before(j: Journal, before: Vec<u32>, p: Post) -> Num {
+    let base = j.comms.base(p.comm)
+    let n = zero()
+    for i in before {
+        for q in j.posts[j.xacts[i].first..j.xacts[i].end] {
+            if q.acct == p.acct && is_counted(q) && j.comms.base(q.comm) == base { n = n.add(q.amount) }
+        }
+    }
+    n
+}
+
+/// Files named in "; File: receipts/march.pdf" that are not there. They are looked for next to the journal.
+priv fn missing_files(j: Journal, x: Xact, mut out: Vec<Warning>) needs { std.sys.Fs } {
+    let tags: Vec<Tag> = []
+    if !x.note.is_empty() || !j.applied[x.applied].is_empty() { tags = j.tags(x, .None) }
+    for p in j.posts[x.first..x.end] {
+        if p.note.is_empty() { continue }
+        let lines: Vec<Txt> = []
+        j.lines_of(p.note, mut lines)
+        for l in lines { j.tags_in(l, mut tags) }
+    }
+    for t in tags {
+        if !std.text.eq_ignore_ascii_case(j.s(t.name), "File") { continue }
+        let name = j.s(t.value ?? NO_TEXT)
+        let journal = j.files[x.file].path
+        let folder: view str = journal[0..if (try journal.rfind("/")).ok() is .Some(i) { i + 1 } else { 0 }]
+        let place = if name.starts_with("/") { name.to_owned() } else { "$folder$name" }
+        let is_file = if (try std.sys.Fs.stat_os(path_of(place))).ok() is .Some(s) { s.kind is .File } else { false }
+        if !is_file { out.push(new_warning(j, x, "missing-file", "There is no file \"$name\"")) }
+    }
+}
+
+/// Money or shares that change into another kind, with nothing that says at what rate.
+/// One is worked out, whatever the amounts are, or the shares themselves move.
+pub fn no_rate(j: Journal, x: Xact) -> Option<str> {
+    let k = j.comms
+    for p in j.posts[x.first..x.end] {
+        if !p.has(EXCHANGED | LEFT_OUT | FURTHER) || !p.balances() { continue }
+        let name = k.info(p.comm).name
+        if p.has(EXCHANGED) {
+            if taken_name(j, x) is .Some(_) { return .None }
+            return .Some("No rate for this exchange: write what one $name costs, as in \"100 $name @ $$1.10\", or all of it, as in \"100 $name @@ $$110.00\"")
+        }
+        let priced = if k.lot(p.comm) is .Some(l) { l.price is .Some(_) } else { false }
+        if !priced || taken_name(j, x) is .Some(_) { continue }
+        let side = kind_of(j, p.acct)
+        if side is .Some(.Income | .Expense) || p.amount.sign() < 0 && !(side is .Some(.Equity)) && !is_held(j, x, p) {
+            return .Some("No rate for this exchange: ${j.account(p)} would change by ${k.text(p.amount, k.base(p.comm))} itself. Write the price, as in \"10 $name @ $$5.00\"")
+        }
+    }
+    .None
+}
+
+/// Whether there were enough shares for what a posting takes.
+// ponytail: reads the whole journal for each share that moves without a price. Keep what is held while
+// reading if someone has tens of thousands of those.
+priv fn is_held(j: Journal, x: Xact, p: Post) -> bool {
+    let before: Vec<u32> = []
+    for i in 0..j.xacts.len() {
+        if j.xacts[i].first != x.first && j.xacts[i].date <= x.date { before.push(i.to_u32()) }
+    }
+    held_before(j, before, p).add(p.amount).sign() >= 0
+}
+
+/// How often an account is used, and where first.
+@derive(Copy)
+priv struct UsedAccount {
+    acct: u32
+    n: u64
+    x: u32
+}
+
+/// What looks odd in the whole journal.
+priv fn odd_things(j: Journal) -> Vec<Warning> needs { std.sys.Fs } {
+    let order: Vec<u32> = []
+    for i in 0..j.xacts.len() { order.push(i.to_u32()) }
+    order.sort_by { a, b => j.xacts[a].date.cmp(j.xacts[b].date) }
+    let past = new_past(.None)
+    let out: Vec<Warning> = []
+    let used: Vec<UsedAccount> = []
+    for a in 0..j.accounts.len() { used.push(UsedAccount { acct: a.to_u32(), n: 0, x: 0 }) }
+    let gone = taken_back(j)
+    let day = std.i32.MIN
+    for i in order {
+        let x = j.xacts[i]
+        if gone.contains(x.first) { continue }
+        if x.date.days != day {
+            day = x.date.days
+            // They are in the order of their dates.
+            past.days.retain { d, _ => d >= day - DAYS_APART }
+        }
+        if no_rate(j, x) is .Some(message) { out.push(new_warning(j, x, "no-rate", message)) }
+        missing_files(j, x, mut out)
+        look_at(mut past, j, x, mut out)
+        note_past(mut past, j, i)
+        for p in j.posts[x.first..x.end] {
+            if used[p.acct].n == 0 { used[p.acct].x = i }
+            used[p.acct].n += 1
+        }
+    }
+    used.retain { u => u.n > 0 }
+    // The most used first, so that the search for a name can stop early.
+    used.sort_by { a, b =>
+        let by_use = b.n.cmp(a.n)
+        if by_use is .Equal { j.accounts[b.acct].name.cmp(j.accounts[a.acct].name) } else { by_use }
+    }
+    for u in used {
+        if u.n > 3 || j.accounts[u.acct].declared { continue }
+        let name = j.accounts[u.acct].name
+        for o in used {
+            if o.n <= u.n { break }
+            let other = j.accounts[o.acct].name
+            if is_slip(other, name) {
+                let times = if u.n == 1 { "once" } else { "${u.n} times" }
+                out.push(new_warning(j, j.xacts[u.x], "similar-account", "$name is used $times, and is nearly $other, used ${o.n} times"))
+                break
+            }
+        }
+    }
+    out.sort_by { a, b =>
+        let c = a.line.cmp(b.line)
+        if c is .Equal { c = a.code.cmp(b.code) }
+        if c is .Equal { a.message.cmp(b.message) } else { c }
+    }
+    out
+}
+
+pub fn check_command(o: Options, j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Stdio } fails { Fail } {
+    if !o.args.is_empty() { fail failed("other", "check takes no arguments: it looks at the whole journal") }
+    let all = odd_things(j)
+    if o.has("json") {
+        let items: Vec<str> = []
+        for w in all { items.push(w.json()) }
+        out.push_str("{\"warnings\":${json_list(items)}}\n")
+        return
+    }
+    if all.is_empty() { out.push_str("Nothing looks odd.\n") }
+    for w in all {
+        out.push_str("${w.text()}\n")
+        spill(mut out)?
+    }
+}
+
+// --- lock ---------------------------------------------------------------------
+
+/// A comment, so that every other tool can read the journal.
 pub const LOCK: str = "; Lock:"
 
-pub fn locked_until(journal: [u8]) -> Option<Date> fails { Fail } { .None }
+/// With the day, as 2024/03 could mean its first or its last.
+priv fn full_date(s: str) -> Option<Date> {
+    if parse_date_as(s, "%Y/%m/%d") is .Some(d) { return .Some(d) }
+    parse_date_as(s, "%Y-%m-%d")
+}
 
-pub fn refuse_locked(j: Journal, lock: Option<Date>, xacts: Vec<u32>) fails { Fail } {}
+/// The last locked day, and the line that says so.
+priv struct LockLine {
+    day: Date
+    at: u64
+    old: Vec<u8>
+}
 
-pub fn is_locked(j: Journal, lock: Option<Date>, x: Xact) -> bool { false }
+priv fn lock_line(journal: [u8]) -> Option<LockLine> fails { Fail } {
+    let found: Option<LockLine> = .None
+    let mark: [u8] = LOCK
+    let at: u64 = 0
+    while at < journal.len() {
+        let end = std.num.min(std.bytes.find_byte(journal, at, journal.len(), '\n') + 1, journal.len())
+        let l = journal[at..end]
+        if l.len() >= mark.len() && l[..mark.len()].eq(mark) {
+            let s = text_of(l[mark.len()..].to_vec())
+            let .Some(day) = full_date(s.trim_view()) else {
+                fail failed("bad-date", "Cannot read the date of the lock, \"${s.trim_view()}\"")
+            }
+            let later = if found is .Some(f) { f.day < day } else { true }
+            if later { found = .Some(LockLine { day, at, old: l.to_vec() }) }
+        }
+        at = end
+    }
+    found
+}
 
-pub fn check_command(o: Options, j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
-    fail failed("other", "not written yet")
+pub fn locked_until(journal: [u8]) -> Option<Date> fails { Fail } {
+    if lock_line(journal)? is .Some(l) { .Some(l.day) } else { .None }
+}
+
+/// An error if one of these is of a locked day.
+pub fn refuse_locked(j: Journal, lock: Option<Date>, xacts: Vec<u32>) fails { Fail } {
+    let .Some(day) = lock else { return }
+    for i in xacts {
+        let x = j.xacts[i]
+        if is_locked(j, lock, x) {
+            fail failed("locked", "The books are locked through ${iso(day)}: ${iso(first_day(j, x))} ${j.s(x.payee)} cannot be added or taken out")
+        }
+    }
+}
+
+priv fn first_day(j: Journal, x: Xact) -> Date {
+    let day = x.date
+    for p in j.posts[x.first..x.end] { day = std.num.min(day, j.date(x, p)) }
+    day
+}
+
+pub fn is_locked(j: Journal, lock: Option<Date>, x: Xact) -> bool {
+    if lock is .Some(l) { first_day(j, x) <= l } else { false }
 }
 
 pub fn lock_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {

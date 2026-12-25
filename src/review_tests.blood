@@ -1,0 +1,132 @@
+namespace money
+
+test "a slip is one part that differs by a letter or two" {
+    assert is_slip("Expenses:Groceries", "Expenses:Grocery") == false
+    assert is_slip("Expenses:Groceries", "Expenses:Grocerys")
+    assert is_slip("Expenses:Food", "Expenses:Fodo")
+    assert is_slip("Expenses:Food", "expenses:Food")
+    assert !is_slip("Expenses:Food", "Expenses:Food")
+    assert !is_slip("Assets:Card1", "Assets:Card2")
+    assert !is_slip("Assets:Cash", "Assets:Cash:Home")
+    assert !is_slip("Assets:Cash", "Income:Cosh")
+    assert !is_slip("A:Bus", "A:Bun")
+    assert is_slip("A:Café de Flore", "A:Cafe de Flöre")
+}
+
+priv fn some_name(mut r: std.rand.Rng, least: u64) -> str {
+    let s: str = ""
+    for _ in 0..least + r.below(8) { s.push_scalar('a' + r.below(5).to_u32()) }
+    s
+}
+
+test "laws of slips" {
+    let r = std.rand.seeded(11)
+    for _ in 0..3000 {
+        let a = some_name(mut r, 4)
+        let b = some_name(mut r, 4)
+        assert is_slip(a, b) == is_slip(b, a)
+        assert is_slip("X:$a", "X:$b") == is_slip(a, b)
+        assert is_slip("$a:X", "$b:X") == is_slip(a, b)
+        assert !is_slip(a, a)
+        assert !is_slip("Y:$a", "$a:Y") || a == "y"
+        // One letter more is a slip.
+        let i = r.below(a.len() + 1)
+        assert is_slip(a, "${a[0..i]}z${a[i..]}")
+    }
+}
+
+test "words in common" {
+    assert are_alike("REWE Markt 12", "rewe sagt danke")
+    assert are_alike("a", "a")
+    assert !are_alike("ab", "ab c")
+    assert !are_alike("Shop one", "Store two")
+    assert are_alike("Müller", "MÜLLER GmbH")
+    let r = std.rand.seeded(12)
+    for _ in 0..500 {
+        let a = "${some_name(mut r, 1)} ${some_name(mut r, 1)}"
+        let b = "${some_name(mut r, 1)}-${some_name(mut r, 1)}"
+        assert are_alike(a, b) == are_alike(b, a)
+        assert are_alike(a, a)
+    }
+}
+
+/// An entry of these postings: account, amount, whether it is virtual.
+priv fn put_entry(mut j: Journal, day: i32, payee: str, posts: Vec<(str, i64, bool)>, comm: Comm) -> u32 fails { Fail } {
+    let first = j.posts.len().to_u32()
+    for p in posts {
+        let acct = j.add_account(p.0)?
+        j.posts.push(Post {
+            amount: whole_num(p.1), comm, acct, line: 1, flags: if p.2 { VIRTUAL } else { 0 }, state: .None, note: NO_TEXT, extra: .None
+        })
+    }
+    let payee = j.keep(payee)
+    j.xacts.push(Xact {
+        date: Date { days: day }, aux: .None, state: .None, inline_note: false, code: NO_TEXT, payee, note: NO_TEXT, file: 0,
+        line: 1, last_line: 1, text: NO_TEXT, first, end: j.posts.len().to_u32(), applied: 0
+    })
+    (j.xacts.len() - 1).to_u32()
+}
+
+priv fn review_journal() -> Journal {
+    let j = Journal.new(Now { today: day_of(2024, 6, 15), week_start: 0 }, false)
+    j.files.push(File { path: "/nowhere/a.ledger", text: NO_TEXT })
+    j
+}
+
+test "effects and their opposites" {
+    let r = std.rand.seeded(13)
+    let j = review_journal()
+    let k = j.comms.of("EUR")
+    for _ in 0..200 {
+        let posts: Vec<(str, i64, bool)> = []
+        let back: Vec<(str, i64, bool)> = []
+        for _ in 0..r.below(6) {
+            let name = some_name(mut r, 1)
+            let n = r.below(9).to_i64() - 4
+            posts.push((name.clone(), n, false))
+            back.push((name, 0 - n, false))
+        }
+        posts.push(("Always", 5, false))
+        back.reverse()
+        back.push(("Always", -5, false))
+        let x = put_entry(mut j, 0, "x", posts, k)?
+        let y = put_entry(mut j, 0, "x", back, k)?
+        // The order of the postings is of no matter.
+        assert effect(j, j.xacts[x]) == opposite(j, j.xacts[y])
+        assert opposite(j, j.xacts[x]) == effect(j, j.xacts[y])
+        assert effect(j, j.xacts[x]) != effect(j, j.xacts[y])
+    }
+}
+
+test "a repeat is found on the nearest day" {
+    let j = review_journal()
+    let k = j.comms.of("EUR")
+    let i = put_entry(mut j, 10, "Baker Smith", [("Food", 7, false), ("Cash", -7, false)], k)?
+    let same_day = put_entry(mut j, 12, "Baker", [("Food", 7, false), ("Cash", -7, false)], k)?
+    let habit = put_entry(mut j, 12, "Baker Smith", [("Food", 7, false), ("Cash", -7, false)], k)?
+    let far = put_entry(mut j, 16, "Baker Jones", [("Food", 7, false), ("Cash", -7, false)], k)?
+    let virtual_one = put_entry(mut j, 10, "Baker", [("Food", 7, true)], k)?
+    let past = new_past(.None)
+    note_past(mut past, j, i)
+    assert find_twin(past, j, j.xacts[same_day]) == .Some(i)
+    assert find_twin(past, j, j.xacts[habit]) is .None
+    assert find_twin(past, j, j.xacts[far]) is .None
+    assert find_twin(past, j, j.xacts[virtual_one]) is .None
+    note_past(mut past, j, same_day)
+    assert find_twin(past, j, j.xacts[far]) == .Some(same_day)
+}
+
+test "an entry is locked by its first day" {
+    let j = review_journal()
+    let x = put_entry(mut j, 10, "x", [("A", 1, false)], PLAIN)?
+    let r = std.rand.seeded(14)
+    for _ in 0..100 {
+        let own = r.below(30).to_i32()
+        let lock = r.below(30).to_i32()
+        j.posts[0].extra = .Some(Box.new(Extra { date: .Some(Date { days: own }) }))
+        let is = is_locked(j, .Some(Date { days: lock }), j.xacts[x])
+        assert is == (lock >= 10 || lock >= own)
+        assert (try refuse_locked(j, .Some(Date { days: lock }), [x])).is_err() == is
+    }
+    assert !is_locked(j, .None, j.xacts[x])
+}
