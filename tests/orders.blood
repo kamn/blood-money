@@ -102,7 +102,7 @@ fn follow(p: trial.Place, s: State) -> Vec<Step> needs { std.sys.Fs, std.sys.Pro
     out
 }
 
-fn orders(dir: str, program: str) -> trial.Score needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, std.sys.Env } fails { std.sys.IoError } {
+fn orders(dir: str, program: str) -> trial.Score needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, std.sys.Env } {
     let score = trial.Score { bad: [] }
     let seen: Map<str, bool> = Map.new()
     let known: Map<str, bool> = Map.new()

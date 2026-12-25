@@ -28,7 +28,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
                 "laws" => laws("$dir/laws", program)
                 "guide" => guide(p)?
                 "damage" | "banks" | "accounts" => many(program, dir, part)
-                "orders" => orders(dir, program)?
+                "orders" => orders(dir, program)
                 "pages" => pages("$dir/pages", program)?
                 _ => sql(dir, program)
             }

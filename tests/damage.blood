@@ -82,7 +82,7 @@ fn report(parts: [Part]) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError }
 
 // --- the damage -----------------------------------------------------------------
 
-fn examples_in(project: str, name: str) -> Vec<Example> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+fn examples_in(project: str, name: str) -> Vec<Example> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let out: Vec<Example> = []
     let cases = "\n${std.sys.Fs.read_text("$project/tests/$name.txt")?}".split("\n### ")
     for i in 1..cases.len() {
@@ -170,7 +170,7 @@ struct Maker {
     sql: Vec<trial.Command>
 }
 
-fn maker(project: str, seed: u64) -> Maker needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+fn maker(project: str, seed: u64) -> Maker needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let examples = examples_in(project, "cases")?
     let sound = examples.len()
     examples.append_move(examples_in(project, "errors")?)

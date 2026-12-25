@@ -25,7 +25,7 @@ test "tags of a line" {
 test "accounts in the order of a chart" {
     let j = Journal.new(Now { today: day_of(2024, 1, 1), week_start: 0 }, false)
     let a = j.add_account("A:B:C")?
-    let b = j.add_account("A B")?
+    let _ = j.add_account("A B")?
     let c = j.add_account("A:B")?
     assert (j.accounts[a].parent ?? 99) == c
     let out: Vec<str> = []
