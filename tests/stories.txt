@@ -1992,36 +1992,6 @@ This counts 4 corrections dated 2024-03-10 or later. Without them, balance -e 20
     Food  $6
     * Assets:Bank
 
-### rows noted with a code are still known
->>> j
-2024/03/04 * A
-    Assets:Bank  $-6.00  ; Import: 7b07f13fc9cb
-    Food
->>> rules
-account Assets:Bank
-columns date, payee, amount
-currency $
-skip 1
->>> f
-date,payee,amount
-2024-03-04,SHOP,-6.00
-2024-03-04,SHOP,-7.00
-$ import f --rules rules
-Added 2024/03/04 SHOP (line 5)
-New account: Expenses:Unknown
-1 new, 1 already imported, 0 held back.
-1 went to an Unknown account. To sort such payees by themselves, put "payee PATTERN" below "account NAME" in the journal.
-[j is now]
-2024/03/04 * A
-    Assets:Bank  $-6.00  ; Import: 7b07f13fc9cb
-    Food
-
-2024/03/04 * SHOP
-    Assets:Bank                                 $-7.00  ; Import: 2024-03-04 -7 SHOP
-    Expenses:Unknown
-$ import f --rules rules
-0 new, 2 already imported, 0 held back.
-
 ### receipts that are missing, and shares nobody named
 >>> receipts.pdf
 x

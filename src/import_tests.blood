@@ -192,7 +192,7 @@ test "each posting of the journal stands for one row at most" {
         }
         // Whatever comes, no more is found than there was.
         for i in 0..3 {
-            let row = BankRow { date: Date { days: 0 }, payee: "", code: "", note: "", amount: Amount { n: zero(), c: PLAIN }, id: ids[i].clone(), old: "x" }
+            let row = BankRow { date: Date { days: 0 }, payee: "", code: "", note: "", amount: Amount { n: zero(), c: PLAIN }, id: ids[i].clone() }
             let found: u64 = 0
             for _ in 0..5 {
                 if take_row(mut side, row) { found += 1 }

@@ -159,18 +159,6 @@ pub fn entry_name(j: Journal, x: Xact) -> str {
     trim_white_end(name).to_owned()
 }
 
-/// What they were called at first. ponytail: only for journals with such tags, drop it one day.
-pub fn old_name(j: Journal, x: Xact) -> str {
-    let s: str = ""
-    for c in j.s(x.text).chars() {
-        let n: u32 = c
-        if n == '*' || n == '!' || std.text.is_whitespace(c) { continue }
-        s.push_scalar(c)
-    }
-    let hex = sha1_hex(s)
-    clip(hex, 8).to_owned()
-}
-
 /// An account, and what it gets of each commodity.
 priv struct NamedEffect {
     account: str
@@ -278,7 +266,6 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fai
     let .Some(which) = found else { fail failed("other", "There is no entry on line $line of \"$file\"") }
     let x = j.xacts[which]
     let id = entry_name(j, x)
-    let old = old_name(j, x)
     let now = effect(j, x)
     let back = opposite(j, x)
     // There may be two of the same, and then both can be wrong.
@@ -286,9 +273,7 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fai
     let reversed: Vec<u32> = []
     for other in j.xacts {
         if other.date == x.date && j.s(other.payee) == j.s(x.payee) && effect(j, other) == now { same += 1 }
-        if j.tag(REVERSES, other, .None) is .Some(t) {
-            if (j.s(t) == id || j.s(t) == old) && effect(j, other) == back { reversed.push(other.line) }
-        }
+        if j.tag(REVERSES, other, .None) is .Some(t) && j.s(t) == id && effect(j, other) == back { reversed.push(other.line) }
     }
     if reversed.len() >= same { fail failed("already-corrected", "This entry was reversed before, on line ${reversed[0]}") }
 
@@ -412,7 +397,7 @@ pub fn Target.open(o: Options) -> Target needs { std.sys.Fs, std.sys.Clock, std.
 pub fn open_target(name: str) -> Target needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.os.Errno } {
     fill_standard_streams()?
     let to = path_of(name)
-    // ponytail: a link whose name or target is no UTF-8 is not followed, and what is behind it is written in place.
+    // A link whose name or target is no UTF-8 is not followed, and what is behind it is written in place.
     let is_link = !is_same_file(std.os.lstat_bytes(to.view_of())?, std.os.stat_bytes(to.view_of())?)
     if std.bytes.is_valid_utf8(to.view_of()) && (try std.sys.Fs.resolve(name)) is .Ok(real) {
         to = std.path.OsPath.from_str(real)
@@ -636,8 +621,8 @@ priv fn Target.copy_with(t: Target, beside: std.path.OsPath, more: [u8], from: u
     put_text(mut fd, more, from)?
 }
 
-/// ponytail: for a file with several names or another owner, or in a folder that takes no new file. If
-/// the computer crashes within this, what stands after `from` may be damaged.
+/// For a file with several names or another owner, or in a folder that takes no new file. If the
+/// computer crashes within this, what stands after `from` may be damaged.
 priv fn Target.write_in_place(t: Target, more: [u8], from: u64) needs { std.os.Libc } fails { std.os.Errno, Fail } {
     let fd = std.os.open_bytes(t.to.view_of(), std.os.O_WRONLY, 0)?
     defer std.os.close_quiet(move fd)

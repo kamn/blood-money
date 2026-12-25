@@ -51,7 +51,6 @@ priv fn corrections_in(j: Journal) -> Corrections {
     let names: Map<str, Vec<u32>> = Map.new()
     for i in 0..j.xacts.len() {
         names.push_entry(entry_name(j, j.xacts[i]), i.to_u32())
-        names.push_entry(old_name(j, j.xacts[i]), i.to_u32())
     }
     let latest: Map<str, u64> = Map.new()
     for i in tagged {
@@ -119,7 +118,7 @@ priv fn match_rows(j: Journal, mut entries: Vec<BankEntry>, rows: Vec<BankRow>) 
                 let days = row.date.days - e.date.days
                 let far = days.abs()
                 let fits = match pass {
-                    0 => e.import is .Some(t) && (j.s(t) == row.id || j.s(t) == row.old),
+                    0 => e.import is .Some(t) && j.s(t) == row.id,
                     1 => far <= DAYS_APART && e.amount.cmp(row.amount.n) is .Equal,
                     _ => !e.cleared && days >= 0 && days <= LATE_DAYS && e.amount.cmp(row.amount.n) is .Equal,
                 }

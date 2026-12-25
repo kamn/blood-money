@@ -18,7 +18,7 @@ priv fn free_entry(x: u32, day: i32, n: i64) -> BankEntry {
 priv fn row_of_bank(day: i32, n: i64) -> BankRow {
     BankRow {
         date: day_of(2024, 1, 1).add_days(day), payee: "", code: "", note: "", amount: Amount { n: Num.Dec(n, 0), c: PLAIN },
-        id: "", old: ""
+        id: ""
     }
 }
 

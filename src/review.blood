@@ -83,18 +83,15 @@ pub fn taken_back(j: Journal) -> Set<u32> {
     let back: Vec<u32> = []
     // The entries of each name that is looked for.
     let named: Map<str, Vec<u32>> = Map.new()
-    let any_old = false
     for i in 0..j.xacts.len() {
         if taken_name(j, j.xacts[i]) is .Some(t) {
             back.push(i.to_u32())
             named.insert(j.s(t).to_owned(), [])
-            if t.to - t.from == 8 { any_old = true }
         }
     }
     if back.is_empty() { return out }
     for i in 0..j.xacts.len() {
         if named.index_of_str_opt(entry_name(j, j.xacts[i])) is .Some(at) { named.push_at(at, i.to_u32()) }
-        if any_old && named.index_of_str_opt(old_name(j, j.xacts[i])) is .Some(at) { named.push_at(at, i.to_u32()) }
     }
     for i in back {
         let was = opposite(j, j.xacts[i])
@@ -484,8 +481,7 @@ pub fn no_rate(j: Journal, x: Xact) -> Option<str> {
 }
 
 /// Whether there were enough shares for what a posting takes.
-// ponytail: reads the whole journal for each share that moves without a price. Keep what is held while
-// reading if someone has tens of thousands of those.
+/// Reads the whole journal for each share that moves without a price, so tens of thousands of those are slow.
 priv fn is_held(j: Journal, x: Xact, p: Post) -> bool {
     let before: Vec<u32> = []
     for i in 0..j.xacts.len() {

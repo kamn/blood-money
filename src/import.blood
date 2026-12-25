@@ -333,9 +333,8 @@ pub struct BankRow {
     code: str
     note: str
     amount: Amount
-    /// What the bank says, so that the row is known again, and how that was noted at first.
+    /// What the bank says, so that the row is known again.
     id: str
-    old: str
 }
 
 /// An amount without a currency gets that of the account.
@@ -405,12 +404,9 @@ priv fn bank_row(rules: BankRules, kinds: Vec<BankColumn>, width: u64, fields: V
     let code = in_columns(kinds, fields, .Code)
     let n = short_number(amount.n)
     // Not of a running balance or the like, which differs between downloads.
-    // ponytail: `old` is only for journals with such notes, drop it one day.
-    let old = sha1_hex("${rules.account}\n${iso(date)}\n$n\n$payee\n$code")
-    old = old[0..std.num.min(old.len(), 12)].clone()
     if n.len() > 1 && n.byte(n.len() - 2) == '.' { n.push("0") }
     let id = in_note(one_line("${iso(date)} $n $payee $code"))
-    BankRow { date, payee: one_line(payee), code, note: one_line(in_columns(kinds, fields, .Note)), amount, id, old }
+    BankRow { date, payee: one_line(payee), code, note: one_line(in_columns(kinds, fields, .Note)), amount, id }
 }
 
 /// The rows of a bank's file, the oldest first.
@@ -605,17 +601,13 @@ priv fn bank_side(j: Journal, bank: u32) -> BankSide {
     out
 }
 
-priv fn take_import(mut b: BankSide, id: str) -> bool {
-    let .Some(at) = b.imported.index_of_str_opt(id) else { return false }
+/// Whether the journal has the row, which counts for one of those it has.
+priv fn take_row(mut b: BankSide, r: BankRow) -> bool {
+    let .Some(at) = b.imported.index_of_str_opt(r.id) else { return false }
     let counts = b.imported.values_view_mut()
     if counts[at] == 0 { return false }
     counts[at] -= 1
     true
-}
-
-/// Whether the journal has the row, which counts for one of those it has.
-priv fn take_row(mut b: BankSide, r: BankRow) -> bool {
-    take_import(mut b, r.id) || take_import(mut b, r.old)
 }
 
 /// The line of what was entered by hand for the same, on the nearest day. It is for no other row.
