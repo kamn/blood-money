@@ -32,6 +32,8 @@ test "expressions" {
     assert value_of("amount > 5 and payee =~ /x/", mut k) == "depends"
     assert value_of("true", mut k) == "true"
     assert value_of("false", mut k) == "false"
+    assert value_of("not true", mut k) == "false"
+    assert value_of("not 0", mut k) == "true"
     assert value_of("nothing > 1", mut k) == "bad-expression"
     for bad in ["(1", "", "1 2", "'a", "/a", "tag(1)", "abs('x')", "-'x'", "1 + 'x'", "[never]"] {
         assert value_of(bad, mut k) == "bad-expression"
@@ -42,6 +44,8 @@ test "long and deep ones are refused" {
     assert fault_of(std.text.repeat("(", 100_000)) == "The expression is nested too deeply"
     assert fault_of(std.text.repeat("1+", 100_000)) == "The expression is too long"
     assert fault_of("${std.text.repeat("amount+", 1900)}1") == ""
+    // Many beside each other are not deep.
+    assert fault_of("${std.text.repeat("(1)+", 100)}1") == ""
 }
 
 test "words of a query" {
@@ -111,11 +115,20 @@ test "queries" {
     assert asked(j, "expr 'code == \"\"'") == "00"
     assert asked(j, "expr 'depth == 2 && has_tag(/^c/)'") == "11"
     assert asked(j, "((food) or bank)") == "11"
+    assert asked(j, "((food or bank))") == "11"
+    assert asked(j, "(food|bank):(out|x)") == "10"
+    assert asked(j, "'\"food\"'") == "10"
     assert asked(j, "=rome") == "11"
     assert asked(j, "=paris") == "00"
     // An entry without a code has nothing there, which is less than any text.
     assert asked(j, "expr code") == "00"
     assert asked(j, "expr payee") == "11"
+    assert asked(j, "'#.*'") == "00"
+    assert asked(j, "expr 'not not not payee'") == "00"
+    assert asked(j, "expr 'not not payee'") == "11"
+    // What comes after the answer is not looked at.
+    assert asked(j, "expr 'payee or payee + 1'") == "11"
+    assert asked(j, "expr 'code and payee + 1'") == "00"
     assert asked(j, "expr 'code < \"a\"'") == "11"
     assert asked(j, "expr 'code >= \"a\"'") == "00"
     assert asked(j, "expr 'code != \"a\"'") == "11"
@@ -123,6 +136,11 @@ test "queries" {
     assert asked(j, "(food") == "A \")\" is missing in the query"
     assert asked(j, "food )") == "Unexpected \")\" in the query"
     assert asked(j, "@") == "The query ends where something should follow \"@\""
+}
+
+test "any tag of an entry can be the one" {
+    let j = one_entry("x", "A", "B", ":trip:home:")
+    assert asked(j, "%home") == "11" && asked(j, "%trip") == "11" && asked(j, "%hotel") == "00"
 }
 
 test "what is wrong with a pattern" {
@@ -137,6 +155,7 @@ test "what is wrong with a pattern" {
         ("(?", "unclosed group"), ("(?i", "expected flag but got end of regex"), ("(?y)", "unrecognized flag"),
         ("\\x{}", "hexadecimal literal empty"), ("\\xg", "invalid hexadecimal digit"),
         ("\\b{", "found either the beginning of a special word boundary or a bounded repetition on a \\b with an opening brace, but no closing brace"),
+        ("abc{st}", "repetition quantifier expects a valid decimal"), ("\\b{2,x", "repetition quantifier expects a valid decimal"),
         ("\\x4", "incomplete escape sequence, reached end of pattern prematurely"),
         ("\\b{start-foo}", "unrecognized special word boundary assertion, valid choices are: start, end, start-half or end-half"),
         ("\\b{start", "special word boundary assertion is either unclosed or contains an invalid character"),
@@ -153,7 +172,7 @@ test "what is wrong with a pattern" {
 }
 
 test "patterns that would take too long are refused" {
-    for s in ["(a{0,1000}){0,1000}b", std.text.repeat("a?", 5000), "((a{0,50}b?){0,50}c)*", "(.{0,99}[]\\]a{,]){0,99}", "((a*){9}){999}", "((?:){100000}){100000}", "(\\p{L}{1,99}){1,99}", "(\\x{41}{1,99}){1,99}", "(\\b{1,99}){1,99}", "(\\.{1,99}){1,99}", "([a-z]{1,99}){1,99}"] {
+    for s in ["(a{0,1000}){0,1000}b", std.text.repeat("a?", 5000), "((a{0,50}b?){0,50}c)*", "(.{0,99}[]\\]a{,]){0,99}", "((a*){9}){999}", "((?:){100000}){100000}", "(\\p{L}{1,99}){1,99}", "(\\x{41}{1,99}){1,99}", "(\\b{1,99}){1,99}", "(\\.{1,99}){1,99}", "([a-z]{1,99}){1,99}", "(\\pL{1,99}){1,99}", "(a{1,}){600}"] {
         assert (try pattern(s)) is .Err(_)
     }
     for s in ["a{40000}", "(a+)+$$", ".{0,400}x", "(?:a|b|ab){0,99}c", "\\p{L}{1,99} \\x{41}?", std.text.repeat("abc|", 9000)] {

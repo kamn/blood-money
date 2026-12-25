@@ -57,8 +57,8 @@ test "the last price up to a day counts" {
 }
 
 /// The balance of X with these options, on one line.
-priv fn worth_of_x(words: str) -> str fails { Fail } {
-    let text = "P 2024/01/10 A $$5\nP 2024/01/20 A $$7\nP 2024/01/30 A 3 EUR\nP 2024/02/05 EUR $$2\nP 2024/01/25 $$ 0.4 EUR\n"
+priv fn worth_of_x(words: str, before: str = "") -> str fails { Fail } {
+    let text = "${before}P 2024/01/10 A $$5\nP 2024/01/20 A $$7\nP 2024/01/30 A 3 EUR\nP 2024/02/05 EUR $$2\nP 2024/01/25 $$ 0.4 EUR\n"
     for (date, amount) in [("01/15", "2 A"), ("01/25", "1 A"), ("02/10", "$$10"), ("02/11", "1 A {$$4}"), ("01/01", "1 A")] {
         text.push("2024/$date x\n    X  $amount\n    Y\n")
     }
@@ -72,6 +72,10 @@ test "what is held is worth something else by each option" {
     assert worth_of_x(" --market")? == "$$10 15 EUR X"
     assert worth_of_x(" --market --end 2024/01/16")? == "$$15 X"
     assert worth_of_x(" --market --end 2024/01/26")? == "$$28 X"
+    // The day of a price has it already.
+    assert worth_of_x(" --market --end 2024/01/30")? == "$$28 X"
+    assert worth_of_x(" --market --end 2024/01/31")? == "12 EUR X"
+    assert worth_of_x(" --market", "commodity A\n    nomarket\n")? == "$$10 5 A X"
     assert worth_of_x(" --exchange $$")? == "$$45 X"
     assert worth_of_x(" --exchange EUR --end 2024/02/01")? == "12 EUR X"
     // The first one had no price on its day.

@@ -30,7 +30,6 @@ test "words of periods" {
     assert span_text("yesterday") == "2024-06-14 2024-06-15"
     assert span_text("saturday") == "2024-06-15 2024-06-16"
     assert span_text("sun") == "2024-06-09 2024-06-10"
-    assert span_text("2023 may monthly") == span_text("may 2023")
     assert span_text("0987") == "0987-01-01 0988-01-01"
 }
 
@@ -46,6 +45,7 @@ test "words that are no period" {
     assert span_text("every 2 x") == "Unexpected date \"x\" in \"every 2 x\""
     assert span_text("2024/1/1x") == "Invalid date \"2024/1/1x\""
     assert span_text("3/005") == "Invalid date \"3/005\""
+    assert span_text("003/5") == "Invalid date \"003/5\""
     assert span_text("9/99") == "Invalid date \"9/99\""
     assert span_text("0000") == "Invalid date \"0000\""
 }
@@ -57,6 +57,7 @@ test "parts of periods" {
     assert first_parts("weekly", first) == "2023-12-31 2024-01-07 2024-01-07 2024-01-14"
     assert first_parts("biweekly", first) == "2023-12-31 2024-01-14 2024-01-14 2024-01-28"
     assert first_parts("bimonthly in 2024", first) == "2024-01-01 2024-03-01 2024-03-01 2024-05-01"
+    assert first_parts("2024 may weekly", first) == "2024-05-01 2024-05-05 2024-05-05 2024-05-12"
 }
 
 test "the dates of a bank" {
@@ -64,6 +65,8 @@ test "the dates of a bank" {
     assert parse_date_as("05.03.2024", "%d.%m.%Y") == day
     assert parse_date_as(" 5 Mar 24", "%d %b %y") == day
     assert parse_date_as("2024-03-05 13:45", "%Y-%m-%d %H:%M") == day
+    assert parse_date_as("05.03.69", "%d.%m.%y") == Option.Some(day_of(2069, 3, 5))
+    assert parse_date_as("05.03.70", "%d.%m.%y") == Option.Some(day_of(1970, 3, 5))
     assert parse_date_as("05/13/2024", "%d/%m/%Y") is .None
     assert parse_date_as("05/03/2024x", "%d/%m/%Y") is .None
     assert parse_date_as("05/03/24", "%d/%m/%Y") is .None
@@ -134,5 +137,15 @@ test "no text of dates can stop the program" {
         }
         let _ = read_date(s, 2024)
         let _ = parse_date_as(s, "%d %b %y")
+    }
+}
+
+test "a weekday is the last one of that name, today included" {
+    for n in 0i32..7 {
+        let now = Now { today: TEST_NOW.today.add_days(n), week_start: 1 }
+        for d in 0..7u64 {
+            let from = (parse_period(DAYS[d], now)?).begin ?? Date { days: 0 }
+            assert from.weekday().to_u64() == d && from <= now.today && from > now.today.add_days(-7)
+        }
     }
 }

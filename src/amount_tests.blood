@@ -99,6 +99,8 @@ test "marks between thousands" {
     assert shown_amounts("1234,567 EUR | 1 EUR") == "1234,567 EUR | 1,000 EUR"
     assert shown_amounts("1234,567,890 EUR | 1,2345,678 EUR | 1.234,567.8 EUR | 1,234,56 EUR") == "error | error | error | error"
     assert shown_amounts("12345678901234567890 EUR | 1234567890123456789.25 X") == "12345678901234567890 EUR | 1234567890123456789.25 X"
+    assert shown_amounts("123,456 EUR | 1 EUR") == "123,456 EUR | 1 EUR"
+    assert shown_amounts("5EUR | 1 EUR | 0.123456789") == "5EUR | 1EUR | 0.12345679"
     assert shown_amounts("- $$5 | --5 EUR | -$$-5") == "$$-5 | error | error"
 }
 
@@ -138,4 +140,26 @@ test "decimals are at least those of a bank, unless a format says how many" {
     let c = k.read("1.0 C", .Format)?.c
     k.at_least(c, num_of_digits("125", 2, false))
     assert k.text(whole_num(1), c) == "1.0 C"
+}
+
+test "what is wrong with an amount" {
+    for (text, why) in [
+        ("\"ab", "Quote without an end in amount \"\"ab\"")
+        ("5 \"ab", "Quote without an end in amount \"5 \"ab\"")
+        ("\"\"5", "Empty symbol in amount \"\"\"5\"")
+        ("--5", "Unexpected \"-\" in amount \"--5\"")
+        ("5. X", "A mark without digits in amount \"5. X\"")
+    ] {
+        let k = Comms.new()
+        let .Err(f) = try k.read(text, .All) else { fail failed("other", "$text was read") }
+        assert f.message() == why
+    }
+}
+
+test "the first way to write a commodity stays" {
+    let k = Comms.new()
+    let a = k.of("A")
+    k.first_look(a, true, true)
+    k.first_look(a, false, false)
+    assert k.text(whole_num(1), a) == "1 A"
 }
