@@ -955,20 +955,26 @@ priv fn Reader.balance(mut r: Reader, x: Xact, last: u32) fails { Fail } {
         })
     }
     if left_out is .Some(i) {
-        let bracket = r.j.posts[i].has(BRACKET)
-        r.fill(i, if bracket { sums.all } else { sums.real })
-        if bracket { sums.all.all.clear() } else { sums.real.all.clear() }
+        if r.j.posts[i].has(BRACKET) {
+            r.fill(i, sums.all)
+            sums.all.all.clear()
+        } else {
+            r.fill(i, sums.real)
+            sums.real.all.clear()
+        }
     }
-    for bracket in [false, true] {
-        let sum = if bracket { sums.all } else { sums.real }
-        if sum.is_zero() || r.settle(x, sum, bracket)? { continue }
-        let off = sum.all.clone()
-        off.sort_by { a, b => r.j.comms.order(a.c, b.c) }
-        let all: Vec<str> = []
-        for a in off { all.push(r.j.comms.full(a.n, a.c)) }
-        fail failed("unbalanced", "The entry does not balance: its amounts add up to ${std.text.join(all, ", ")}")
-    }
+    r.end_at_zero(x, sums.real, false)?
+    r.end_at_zero(x, sums.all, true)?
     r.sums = sums
+}
+
+priv fn Reader.end_at_zero(mut r: Reader, x: Xact, sum: Sum, bracket: bool) fails { Fail } {
+    if sum.is_zero() || r.settle(x, sum, bracket)? { return }
+    let off = sum.all.clone()
+    off.sort_by { a, b => r.j.comms.order(a.c, b.c) }
+    let all: Vec<str> = []
+    for a in off { all.push(r.j.comms.full(a.n, a.c)) }
+    fail failed("unbalanced", "The entry does not balance: its amounts add up to ${std.text.join(all, ", ")}")
 }
 
 priv fn add_cost(mut s: Sum, p: Post) {
