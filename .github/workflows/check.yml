@@ -8,11 +8,16 @@ permissions:
 jobs:
   check:
     strategy:
+      fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+        os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/blood
       - run: blood check
       - run: blood test
+      - run: blood build money.main -o blood-money.exe
+      - run: blood build whole.main -o whole.exe
+      - run: ./whole.exe ./blood-money.exe
+        shell: bash
