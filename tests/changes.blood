@@ -94,7 +94,7 @@ fn folder(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 /// What a program says, with a dot for the folder.
-fn answer(program: str, dir: str, args: [str], input: Vec<u8>) -> trial.Answer needs { std.sys.Process } fails { std.sys.IoError } {
+fn answer(program: str, dir: str, args: [str], input: Vec<u8>) -> trial.Answer needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let all: Vec<str> = ["--args-only", "--now", "2024/06/15", "-f", "j"]
     for a in args { all.push(a.clone()) }
     let a = trial.ask(program, dir, all, .Some(input.clone()))?
@@ -145,7 +145,7 @@ fn one_session(task: Task, run: u64, mut part: Part) needs { std.sys.Process, st
 }
 
 /// What the entries in question make together, which is what the bank should have.
-fn held(program: str, dir: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+fn held(program: str, dir: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let all = args.clone()
     for a in ["--dry-run", "--json", "--balance", "987654321.01"] { all.push(a.clone()) }
     let said = std.text.from_utf8_lossy(answer(program, dir, all, [])?.out)
