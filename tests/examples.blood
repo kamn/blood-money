@@ -23,7 +23,7 @@ fn examples(p: trial.Place, file: str, update: bool) -> trial.Score needs { std.
         }
         now.push("\n")
     }
-    if update { std.sys.Fs.write(file, std.bytes.of_str(now))? }
+    if update { trial.put(file, std.bytes.of_str(now))? }
     score
 }
 

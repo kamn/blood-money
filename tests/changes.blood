@@ -72,7 +72,7 @@ fn fill(dir: str, files: Vec<trial.File>, kind: str) needs { std.sys.Process, st
     std.sys.Fs.make_dir_all(dir)?
     for f in files {
         if f.name == "in" { continue }
-        std.sys.Fs.write_atomic("$dir/${if kind == "link" && f.name == "j" { "real" } else { f.name.clone() }}", f.text)?
+        trial.put("$dir/${if kind == "link" && f.name == "j" { "real" } else { f.name.clone() }}", f.text)?
     }
     match kind {
         "" => {}
@@ -116,7 +116,7 @@ fn one_session(task: Task, run: u64, mut part: Part) needs { std.sys.Process, st
         let step = s.next(mut r, std.text.from_utf8_lossy(j), has_file)
         for f in step.files {
             has_file = true
-            for d in [new.clone(), old.clone()] { std.sys.Fs.write_atomic("$d/${f.name}", f.text)? }
+            for d in [new.clone(), old.clone()] { trial.put("$d/${f.name}", f.text)? }
         }
         if step.args[0] == "reconcile" {
             step.args.push("--balance")

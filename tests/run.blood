@@ -65,7 +65,7 @@ fn answer_of(c: std.sys.Command, input: Option<Vec<u8>>) -> Answer needs { std.s
     if input is .Some(text) {
         // From a file, so that the time limit holds and nobody waits for the other to read.
         let file = "${c.cwd}.in"
-        std.sys.Fs.write(file, text)?
+        put(file, text)?
         run.program = "/bin/sh"
         run.args = ["-c", "exec \"$$@\" < \"$$0\"", file, c.program.clone()]
         for a in c.args { run.args.push(a.clone()) }

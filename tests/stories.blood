@@ -31,6 +31,6 @@ fn stories(p: trial.Place, file: str, update: bool) -> trial.Score needs { std.s
             now.push("$$ $line\n$got\n")
         }
     }
-    if update { std.sys.Fs.write(file, std.bytes.of_str(now))? }
+    if update { trial.put(file, std.bytes.of_str(now))? }
     score
 }

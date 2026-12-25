@@ -475,6 +475,8 @@ fn rates_lead_to_every_currency(p: trial.Place, mut r: std.rand.Rng) needs { std
         }
         let until = if trial.once(mut r, 2) { "--now 2024/01/${trial.two(day)}" } else { "-e 2024/01/${trial.two(day + 1)}" }
         let said = answer(p, "-f j bal Q -X ${MONEY[to]} $until --json")?
+        let size = 0.0
+        for n in want { size += if n < 0.0 { - n } else { n } }
         let row = if trial.cut(said, "\"amounts\":[[") is .Some(c) { trial.before(c.1, "]").split("{\"commodity\":\"") } else { "".split(",") }
         for i in 1..row.len() {
             let n = std.num.parse_f64(trial.field(row[i], "quantity")) ?? 0.0
@@ -482,7 +484,7 @@ fn rates_lead_to_every_currency(p: trial.Place, mut r: std.rand.Rng) needs { std
         }
         for c in 0..5 {
             let off = if want[c] < 0.0 { - want[c] } else { want[c] }
-            if off > 0.0001 { fail Broken { why: "in ${MONEY[to]}, $until: ${MONEY[c]} is off by $off\n$text\n$said" } }
+            if off > 0.00000001 + size * 0.00000000001 { fail Broken { why: "in ${MONEY[to]}, $until: ${MONEY[c]} is off by $off\n$text\n$said" } }
         }
     }
 }
