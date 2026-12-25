@@ -88,3 +88,125 @@ test "columns end below one another" {
         assert full >= sections[0].rows.len() + 3
     }
 }
+
+/// Every day that is asked for is in one column, and no other day is.
+test "columns cover the days, each once" {
+    let r = std.rand.seeded(12)
+    let j = empty_journal()
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed } {
+        for _ in 0..200 {
+            let words: Vec<str> = ["bal", ["--daily", "--weekly", "--monthly", "--quarterly", "--yearly"][r.below(5)].clone()]
+            let first = day_of(2023, 6, 1).add_days(r.below(300).to_i32())
+            let last = first.add_days(r.below(300).to_i32())
+            let begin = first.add_days(r.below(100).to_i32() - 50)
+            let end = last.add_days(r.below(100).to_i32() - 50)
+            let cut_begin = r.below(2) == 0
+            let cut_end = r.below(2) == 0
+            if cut_begin { words.push("--begin=${iso(begin)}") }
+            if cut_end { words.push("--end=${iso(end)}") }
+            let cols = columns_of(read_options(words)?, j, first, last)?
+            let from = if cut_begin { begin } else { first }
+            let to = if cut_end { end.add_days(-1) } else { last }
+            assert cols.is_empty() == (to < from)
+            if cols.is_empty() { continue }
+            for i in 0..cols.len() {
+                assert cols[i].from <= cols[i].to
+                if i > 0 { assert cols[i].from == cols[i - 1].to.add_days(1) }
+            }
+            let end_col = cols[cols.len() - 1]
+            assert if cut_begin { cols[0].from == from } else { cols[0].from <= from && cols[0].to >= from }
+            assert if cut_end { end_col.to == to } else { end_col.to >= to && end_col.from <= to }
+        }
+    }
+}
+
+test "a plan happens from its first day to the last" {
+    let r = std.rand.seeded(13)
+    let j = empty_journal()
+    for (words, begins) in [("Monthly", false), ("every 2 weeks from 2024/01/10", true), ("Yearly", false), ("weekly from 2024/03/01", true)] {
+        let plan = Plan { file: 0, line: 1, period: j.keep(words), posts: [] }
+        for _ in 0..50 {
+            let first = day_of(2024, 1, 1).add_days(r.below(200).to_i32())
+            let last = first.add_days(r.below(300).to_i32() - 20)
+            let days = plan_days(j, plan, .Some(first), last)?
+            for i in 0..days.len() {
+                assert days[i] <= last
+                if i > 0 { assert days[i] > days[i - 1] }
+            }
+            // One day more adds that day or nothing.
+            let more = plan_days(j, plan, .Some(first), last.add_days(1))?
+            assert more.len() - days.len() <= 1
+            if more.len() > days.len() { assert more[more.len() - 1] == last.add_days(1) }
+            // Without a start of its own, it needs a first day.
+            assert plan_days(j, plan, .None, last)?.is_empty() == (!begins || days.is_empty())
+        }
+    }
+    let never = Plan { file: 0, line: 1, period: j.keep("in 2024"), posts: [] }
+    assert (try plan_days(j, never, .None, j.now.today)) is .Err(_)
+}
+
+/// What a command writes about a journal.
+priv fn table_of(text: str, words: Vec<str>) -> str
+needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Fail } {
+    let o = read_options(words)?
+    let j = read_files(["j"], .Some(std.bytes.of_str(text)), Now { today: day_of(2024, 6, 15), week_start: 0 }, o.checks())?
+    let out = std.bytes.Bytes.new()
+    match o.command {
+        "close" => close_report(o, mut j, mut out)?,
+        "envelopes" => envelopes_report(o, mut j, mut out)?,
+        "incomestatement" => table_report(o, mut j, .Income, mut out)?,
+        "balancesheet" => table_report(o, mut j, .Sheet, mut out)?,
+        _ => table_report(o, mut j, .Changes, mut out)?,
+    }
+    out.to_str() ?? ""
+}
+
+priv fn random_entries(mut r: std.rand.Rng) -> str {
+    let accounts = ["Expenses:Food", "Expenses:Food:Out", "Income:Pay", "Assets:Bank", "Liabilities:Card", "Equity:Open"]
+    let s = ""
+    for _ in 0..1 + r.below(20) {
+        s.push("2024/${1 + r.below(12)}/${1 + r.below(28)} p\n    ; Project: ${["a", "b", ""][r.below(3)]}\n")
+        s.push("    ${accounts[r.below(6)]}  $$${r.below(100_000).to_i64() - 50_000}.25\n    ${accounts[r.below(6)]}\n\n")
+    }
+    s
+}
+
+/// The last word of the last line, which is the total of all periods.
+priv fn last_words(s: str) -> str {
+    let lines = s.lines()
+    let words = lines[lines.len() - 1].split(" ")
+    words[words.len() - 1].clone()
+}
+
+test "laws of the tables" {
+    let r = std.rand.seeded(14)
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        for _ in 0..60 {
+            let s = random_entries(mut r)
+            let whole = last_words(table_of(s, ["is", "-p", "2024"])?)
+            for by in ["--monthly", "--weekly", "--quarterly"] {
+                assert last_words(table_of(s, ["is", "-p", "2024", by.clone()])?) == whole
+            }
+            // A balance sheet counts all that was before.
+            let sheet = last_words(table_of(s, ["bs", "-e", "2025"])?)
+            assert last_words(table_of(s, ["bs", "-e", "2025", "--monthly"])?) == sheet
+            // However it is laid out, all postings together make nothing.
+            for by in ["--monthly", "--pivot=Project", "--yearly"] { assert last_words(table_of(s, ["bal", by.clone()])?) == "0" }
+            // The books are closed once, and what they said of the year stays.
+            let closing = table_of(s, ["close", "-p", "2024"])?
+            if closing.is_empty() { continue }
+            let closed = "$s$closing"
+            assert last_words(table_of(closed, ["is", "-p", "2024"])?) == whole
+            assert last_words(table_of(closed, ["bal", "Income", "Expenses", "--monthly"])?) == "0"
+            assert table_of(closed, ["close", "-p", "2024"])? == ""
+        }
+    }
+}
+
+test "envelopes keep what is left" {
+    let s = "~ Monthly\n    Expenses:Food  $400\n    Assets:Bank\n\n2024/01/05 p\n    Expenses:Food:Out  $350\n    Assets:Bank\n\n2024/02/03 p\n    Expenses:Food  $420\n    Expenses:Fun  $7\n    Assets:Bank\n"
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        let shown = table_of(s, ["envelopes", "-e", "2024/03/01"])?
+        assert shown == "Envelopes, 2024-02\n               Before  Added  Spent  Left\nExpenses:Food     $50   $400   $420   $30\nTotal             $50   $400   $420   $30\nSpent without an envelope: $7\n"
+    }
+}
