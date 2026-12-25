@@ -441,6 +441,9 @@ pub fn open_target(name: str) -> Target needs { std.sys.Fs, std.sys.Clock, std.o
         is_link = false
     }
     let folder = if is_link { Option<i32>.None } else { locked_folder(to) }
+    errdefer {
+        if folder is .Some(fd) { std.os.close_quiet(std.os.from_raw(fd)) }
+    }
     let waited = false
     loop {
         let .Some(file) = read_locked(to)? else { continue }

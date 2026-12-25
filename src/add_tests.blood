@@ -162,6 +162,20 @@ test "a journal that was just emptied is looked at twice" {
     }
 }
 
+@timeout(ms: 20000)
+test "a journal that cannot be opened leaves its folder free" {
+    provide { std.sys.Host, std.os.Libc } {
+        let root = std.r#test.TempDir.with_prefix("free")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let name = fresh_journal(root.path(), "old\n", 0o644)?
+        let folder = std.path.join(root.path(), "folder")
+        std.sys.Fs.make_dir_all(folder)?
+        let done = try open_target(folder)
+        assert done is .Err(e) && e.code == std.os.EISDIR
+        assert open_target(name)?.old == b"old\n"
+    }
+}
+
 test "a journal that is not there is not made" {
     provide { std.sys.Host, std.os.Libc } {
         let root = std.r#test.TempDir.with_prefix("none")?
