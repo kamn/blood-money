@@ -1,0 +1,260 @@
+namespace money
+
+/// Three entries: food for $45.10 from the bank, travel for 100 EUR, and food for $30 with a tag.
+priv fn sql_journal() -> Journal fails { Fail } {
+    let j = Journal.new(Now { today: day_of(2024, 6, 15), week_start: 0 }, false)
+    j.files.push(File { path: "a.j", text: NO_TEXT })
+    let usd = j.comms.of("$")
+    let eur = j.comms.of("EUR")
+    let zero_look = j.comms.read("$1.00", .All)?
+    assert zero_look.c == usd
+    j.comms.read("1.00 EUR", .All)?
+    sql_entry(mut j, day_of(2024, 1, 5), "Grocer", "", 4510, usd, "Expenses:Food")?
+    sql_entry(mut j, day_of(2024, 2, 3), "Hotel", "12", 10_000, eur, "Expenses:Travel")?
+    sql_entry(mut j, day_of(2024, 2, 9), "Grocer", "", 3000, usd, "Expenses:Food")?
+    j.posts[4].note = j.keep("Trip: Rome")
+    j
+}
+
+priv fn sql_entry(mut j: Journal, date: Date, payee: str, code: str, cents: i64, comm: Comm, account: str) fails { Fail } {
+    let first = j.posts.len().to_u32()
+    let line = first * 2 + 1
+    let to = j.add_account(account)?
+    let bank = j.add_account("Assets:Bank")?
+    j.posts.push(Post {
+        amount: Num.Dec(cents, 2), comm, acct: to, line: line + 1, flags: 0, state: .None, note: NO_TEXT, extra: .None
+    })
+    j.posts.push(Post {
+        amount: Num.Dec(0 - cents, 2), comm, acct: bank, line: line + 2, flags: 0, state: .None, note: NO_TEXT, extra: .None
+    })
+    let payee = j.keep(payee)
+    let code = j.keep(code)
+    j.xacts.push(Xact {
+        date, aux: .None, state: .Cleared, inline_note: false, code, payee, note: NO_TEXT, file: 0, line, last_line: line + 2,
+        text: NO_TEXT, first, end: first + 2, applied: 0
+    })
+}
+
+priv fn sql_lines(j: Journal, q: SqlQuery) -> Vec<SqlLine> fails { Fail } {
+    let t = SqlTable { j, keys: q.keys }
+    let rows: Vec<SqlRow> = []
+    for x in 0..j.xacts.len() {
+        for p in j.xacts[x].first..j.xacts[x].end {
+            let c = j.posts[p].comm
+            t.take(q, SqlRow { at: SqlPlace { x: x.to_u32(), p }, n: j.posts[p].amount.clone(), c, base: c }, mut rows)?
+        }
+    }
+    t.answer(q, rows)?
+}
+
+/// The answer, with | between columns and / between lines, or the message of the failure.
+priv fn sql_said(j: Journal, q: str) -> str {
+    try {
+        let lines: Vec<str> = []
+        for l in sql_lines(j, parse_sql(q)?)? {
+            let cells = [if v is .Null { "null" } else { sql_text(j.comms, v) } for v in l.cells]
+            lines.push(std.text.join(cells, "|"))
+        }
+        std.text.join(lines, "/")
+    } catch { f => f.message() }
+}
+
+/// One value, which needs no column.
+priv fn sql_value(j: Journal, e: str) -> str { sql_said(j, "select $e from postings limit 1") }
+
+test "queries are answered" {
+    let j = sql_journal()?
+    assert sql_said(j, "select payee, sum(amount) from postings where account like 'Expenses:%' group by payee order by 2 desc limit 5")
+        == "Grocer|$75.10/Hotel|100.00 EUR"
+    assert sql_said(j, "select month, commodity, sum(quantity) as total, avg(quantity) from posts where quantity > 0 group by 1, 2")
+        == "2024-01|$|45.1|45.1/2024-02|$|30|30/2024-02|EUR|100|100"
+    assert sql_said(j, "SELECT DISTINCT payee, code, tag('trip') AS trip FROM postings ORDER BY payee DESC;")
+        == "Hotel|12|null/Grocer|null|null/Grocer|null|Rome"
+    assert sql_said(j, "select sum(quantity), count(*), max(line) from postings where payee = 'Nobody'") == "null|0|null"
+    assert sql_said(j, "select account from postings group by account having count(*) > 1 order by count(*) desc")
+        == "Assets:Bank/Expenses:Food"
+    assert sql_said(j, "select count(distinct payee), count(code), min(date), max(year) from postings") == "2|2|2024-01-05|2024"
+}
+
+test "values mean what they mean in SQLite" {
+    let j = sql_journal()?
+    let cases: Vec<(str, str)> = [
+        ("0.1 + 0.2 = 0.3", "1"), ("1/3*3", "1"), ("7/2", "3.5"), ("round(-2.5)", "-3"), ("1/0", "null"), ("1 + 2 * 3", "7"),
+        ("(1 + 2) * 3", "9"), ("2 - 1 - 1", "0"), ("not 0 and 0", "0"), ("not (0 and 0)", "1"), ("null and 0", "0"),
+        ("null or 1", "1"), ("null or 0", "null"), ("not null", "null"), ("null is null", "1"), ("1 is not null", "1"),
+        ("1 in (1, null)", "1"), ("2 in (1, null)", "null"), ("2 not in ()", "1"), ("null in ()", "0"),
+        ("2 between 1 and 3", "1"), ("2 not between 1 and 3", "0"), ("'it''s'", "it's"), ("'12ab' + 1", "13"),
+        ("'a' < 1", "0"), ("line = '2'", "1"), ("month > 5", "0"), ("upper('aé')", "Aé"), ("lower('AÉ')", "aÉ"),
+        ("substr('abcde', 2, 3)", "bcd"), ("substr('abcde', -2)", "de"), ("substr('abcde', 3, -2)", "ab"),
+        ("substr('abcde', 0, 2)", "a"), ("substr('äöü', 2, 1)", "ö"), ("abs(-3)", "3"), ("- - 2", "2"), ("+'x'", "x"),
+        ("amount + 1", "$46.10"), ("amount / amount", "1"), ("amount * 2", "$90.20"), ("round(1.25, 1)", "1.3"),
+        ("null = null", "null"), ("'a' = 'A'", "0"), ("'a' like 'A'", "1"),
+    ]
+    for c in cases { assert "${c.0}: ${sql_value(j, c.0)}" == "${c.0}: ${c.1}" }
+}
+
+test "queries that are not understood say why" {
+    let j = sql_journal()?
+    let where_from = "from postings"
+    let cases: Vec<(str, str)> = [
+        ("", "The query ends too early: \"select\" should stand here"),
+        ("insert into x", "Did not understand \"insert\" at character 1: \"select\" should stand here"),
+        ("select payee", "The query ends too early: \"from\" should stand here"),
+        ("select payee from x", "Did not understand \"x\" at character 19: the only table, \"postings\", should stand here"),
+        ("select 'x $where_from", "The ' at character 8 is never closed"),
+        ("select 1a $where_from", "\"1a\" at character 8 is not a number"),
+        ("select é ? $where_from", "Did not understand \"?\" at character 10"),
+        ("select 1 --x", "Did not understand \"--\" at character 10"),
+        ("select 1 not 2 $where_from", "Did not understand \"2\" at character 14: \"like\", \"in\" or \"between\" should stand here"),
+        ("select round(1, 2, 3) $where_from", "round at character 8 takes 1 to 2 values"),
+        ("select abs(1, 2) $where_from", "abs at character 8 takes 1 value"),
+        ("select sum(max(line)) $where_from", "sum at character 8 has another total inside"),
+        ("select payee, count(*) $where_from",
+            "\"payee\" has many values in a group: put it in \"group by\", or in sum, count, min, max or avg"),
+        ("select 1 $where_from order by 2", "There is no column 2 to order or group by at character 33"),
+        ("select 1 $where_from where sum(line) > 1",
+            "sum, count, min, max and avg cannot stand in \"where\" or \"group by\": use \"having\""),
+        ("select sum(quantity) $where_from",
+            "sum of quantities does not work over different commodities, here \"$$\" and \"EUR\""),
+        ("select max(amount) $where_from",
+            "max of amounts does not work over different commodities, here \"$$\" and \"EUR\""),
+    ]
+    for c in cases { assert sql_said(j, c.0) == c.1 }
+}
+
+test "deep queries end with a message" {
+    let j = sql_journal()?
+    let deep = "${std.text.repeat("(", 400)}1${std.text.repeat(")", 400)}"
+    assert sql_value(j, deep) == "1"
+    assert sql_value(j, "($deep)") == "The query is too long: it has more than 400 operators and parentheses"
+    assert sql_value(j, "${std.text.repeat("- ", 400)}1") == "1"
+}
+
+test "patterns of like" {
+    let cases: Vec<(str, str, bool)> = [
+        ("abc", "A%c", true), ("aXbXc", "a%x_", true), ("", "%", true), ("", "_", false), ("Ä", "ä", false), ("Ä", "_", true),
+        ("abab", "%ab", true), ("ÄÖ", "%_", true), ("ÄÖ", "___", false), ("Ö", "%_%_%", false),
+    ]
+    for c in cases { assert "${c.0} ${c.1} ${sql_like(c.0, c.1)}" == "${c.0} ${c.1} ${c.2}" }
+}
+
+test "halves are rounded away from zero" {
+    let cases: Vec<(str, u32, str)> = [
+        ("2.5", 0, "3"), ("-2.5", 0, "-3"), ("0.125", 2, "0.13"), ("0.124", 2, "0.12"), ("3.5", 0, "4"), ("-0.4", 0, "0"),
+    ]
+    for c in cases { assert sql_half_up(sql_number(c.0).n, c.1) == sql_number(c.2).n }
+}
+
+test "the table and the JSON" {
+    let j = sql_journal()?
+    let q = parse_sql("select payee, amount, code as \"c\nd\" from postings where amount > 0 or commodity = 'EUR' limit 3")?
+    let out = std.bytes.Bytes.new()
+    provide { std.sys.Stdio.Null } { sql_show(j.comms, q, sql_lines(j, q)?, false, mut out)? }
+    assert out.to_str()? == "payee        amount  c d\nGrocer       $45.10\nHotel    100.00 EUR  12\nHotel   -100.00 EUR  12\n"
+    let none = parse_sql("select 1, 1 from postings limit 0")?
+    assert none.select[1].name == "1:1"
+    out.clear()
+    provide { std.sys.Stdio.Null } { sql_show(j.comms, none, sql_lines(j, none)?, true, mut out)? }
+    assert out.to_str()? == "[]\n"
+}
+
+// --- laws -----------------------------------------------------------------------
+
+priv fn sql_pick(mut r: std.rand.Rng, all: [str]) -> str { all[r.below(all.len())].clone() }
+
+priv fn sql_some_value(mut r: std.rand.Rng, deep: u64) -> str {
+    if deep == 0 || r.below(4) == 0 {
+        return sql_pick(mut r, ["null", "0", "1", "2.5", "line", "year", "quantity", "payee", "code", "'12x'", "''", "date"])
+    }
+    let a = sql_some_value(mut r, deep - 1)
+    let b = sql_some_value(mut r, deep - 1)
+    let op = sql_pick(mut r, ["+", "-", "*", "/", "=", "!=", "<", "<=", ">", ">=", "and", "or", "like"])
+    match r.below(8) {
+        0 => "not ($a)",
+        1 => "abs($a)",
+        2 => "($a) is null",
+        3 => "($a) in ($b, 1)",
+        4 => "($a) between ($b) and 3",
+        _ => "($a) $op ($b)",
+    }
+}
+
+test "laws of values" {
+    let j = sql_journal()?
+    let r = std.rand.seeded(11)
+    for _ in 0..300 {
+        let a = sql_some_value(mut r, 2)
+        let b = sql_some_value(mut r, 2)
+        // What is not known stays so on both sides.
+        let same: Vec<(str, str)> = [
+            ("not (($a) and ($b))", "not ($a) or not ($b)"), ("($a) = ($b)", "($b) = ($a)"), ("($a) < ($b)", "($b) > ($a)"),
+            ("($a) != ($b)", "not (($a) = ($b))"), ("($a) <= ($b)", "not (($a) > ($b))"), ("($a) + ($b)", "($b) + ($a)"),
+            ("($a) - ($b)", "- (($b) - ($a))"), ("($a) in (($b), 1)", "($a) in (1, ($b))"), ("($a) is null", "not (($a) is not null)"),
+            ("($a) and ($b)", "($b) and ($a)"),
+        ]
+        for s in same {
+            let one = sql_said(j, "select ${s.0} from postings")
+            assert "${s.0}: $one" == "${s.0}: ${sql_said(j, "select ${s.1} from postings")}"
+        }
+    }
+}
+
+test "laws of rows" {
+    let j = sql_journal()?
+    let r = std.rand.seeded(12)
+    let k = j.comms
+    for _ in 0..200 {
+        let e = sql_some_value(mut r, 2)
+        let key = sql_some_value(mut r, 1)
+        // A condition, its opposite, and what is not known share out all rows.
+        let parts = [sql_lines(j, parse_sql("select 1 from postings where $w")?)?.len() for w in ["$e", "not ($e)", "($e) is null"]]
+        assert parts[0] + parts[1] + parts[2] == 6
+        // The groups share out all rows, and are what "distinct" finds.
+        let groups = sql_lines(j, parse_sql("select count(*) from postings group by abs($key)")?)?
+        let all: u64 = 0
+        for g in groups { all += std.text.parse_u64(sql_text(k, g.cells[0]))? }
+        assert all == 6
+        assert groups.len() == sql_lines(j, parse_sql("select distinct abs($key) from postings")?)?.len()
+        // Rows come in their order, and a limit takes the first of them.
+        let sorted = sql_lines(j, parse_sql("select $e from postings order by 1")?)?
+        for i in 1..sorted.len() { assert !(sql_order(k, sorted[i - 1].cells[0], sorted[i].cells[0]) is .Greater) }
+        let n = r.below(8)
+        let some = sql_said(j, "select $e from postings order by 1 limit $n")
+        assert n == 0 || sql_said(j, "select $e from postings order by 1").starts_with(some)
+    }
+}
+
+test "no text stops the reader of queries" {
+    let j = sql_journal()?
+    let r = std.rand.seeded(13)
+    let words = [
+        "select", "from", "postings", "where", "group", "by", "order", "having", "limit", "distinct", "as", "not", "in", "is", "null",
+        "like", "between", "and", "or", "(", ")", ",", "*", "-", "+", "/", "=", "<>", "'", "\"", "é", "1", "2.5", ".", ";", "payee", "line",
+        "sum", "count", "round", "substr", "tag", "'x'", "\"n\"", "asc", "desc", "\u{a0}", "%", "9999999999999999999999",
+    ]
+    for _ in 0..5000 {
+        let q: str = if r.below(2) == 0 { "select payee from postings" } else { "" }
+        for _ in 0..r.below(14) {
+            if r.below(5) > 0 { q.push(" ") }
+            q.push(sql_pick(mut r, words))
+        }
+        let done = try parse_sql(q)
+        assert done is .Ok(_) || !sql_said(j, q).is_empty()
+    }
+}
+
+test "a part of a text is what its letters say" {
+    let r = std.rand.seeded(14)
+    for _ in 0..2000 {
+        let s: str = ""
+        let n = r.below(7)
+        for _ in 0..n { s.push(sql_pick(mut r, ["a", "é", "漢", "😀"])) }
+        let at = r.range_i64(1, 9)
+        let len = r.range_i64(0, 9)
+        // Those before a place and those from there on are all.
+        assert "${sql_substr(s, 1, at - 1)}${sql_substr(s, at, 99)}" == s
+        assert sql_substr(s, at + len, 0 - len) == sql_substr(s, at, len)
+        assert sql_like(s, "%${sql_substr(s, at, len)}%")
+        assert sql_like(s, std.text.repeat("_", n)) && !sql_like(s, std.text.repeat("_", n + 1))
+    }
+}

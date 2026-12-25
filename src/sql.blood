@@ -1,6 +1,688 @@
-// One select over the table postings.
+// `sql`: one select over the postings, which means what it means in SQLite, but with exact numbers and
+// amounts that keep their commodity.
 namespace money
 
-pub fn sql_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
-    fail failed("other", "not written yet")
+pub enum SqlVal {
+    Null
+    /// The second says that it counts something, and is no quantity.
+    Num(Num, bool)
+    /// The commodity is for plain numbers that are added, as a sum of nothing has none.
+    Amount(Sum, Comm)
+    Text(str)
+}
+
+/// What a posting has of one commodity.
+@derive(Copy)
+pub struct SqlPlace {
+    x: u32
+    p: u32
+}
+
+pub struct SqlRow {
+    at: SqlPlace
+    n: Num
+    c: Comm
+    /// Without its lot.
+    base: Comm
+}
+
+/// Where a value is worked out: for a row, or for some of the rows, which are a group, with its keys.
+pub enum SqlAt {
+    Row(view SqlRow)
+    Group([SqlVal], [SqlRow], [u32])
+}
+
+pub struct SqlTable {
+    j: view Journal
+    keys: view Vec<SqlExpr>
+}
+
+/// What is shown, and what it is ordered by.
+pub struct SqlLine {
+    cells: Vec<SqlVal>
+    by: Vec<SqlVal>
+}
+
+priv fn sql_yes(b: bool) -> SqlVal { .Num(whole_num(if b { 1 } else { 0 }), true) }
+
+priv fn sql_known(b: Option<bool>) -> SqlVal { if b is .Some(b) { sql_yes(b) } else { .Null } }
+
+priv fn sql_count(n: u64) -> SqlVal { .Num(whole_num(n.to_i64()), true) }
+
+priv fn sql_text_or_null(s: view str) -> SqlVal { if s.is_empty() { .Null } else { .Text(s.to_owned()) } }
+
+priv fn sql_mixed(k: Comms, what: str, a: Comm, b: Comm) -> Fail {
+    failed(
+        "mixed-commodities",
+        "$what does not work over different commodities, here \"${k.info(a).symbol}\" and \"${k.info(b).symbol}\""
+    )
+}
+
+priv fn sql_digits(n: Num) -> str {
+    let n = n.plain()
+    plain_text(n, n.places() ?? 0)
+}
+
+/// Without the spaces before it, those that are not ASCII too.
+priv fn sql_trim_start(s: str) -> view str {
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if !std.text.is_whitespace(d.c) { break }
+        at += d.len
+    }
+    s[at..]
+}
+
+priv fn sql_trim_end(s: str) -> view str {
+    let end = s.len()
+    while end > 0 {
+        let at = std.text.char_start_before(s, end)
+        if !std.text.is_whitespace(std.text.decode_char(s, at).c) { break }
+        end = at
+    }
+    s[..end]
+}
+
+/// For arithmetic: a text counts for the number it starts with.
+priv fn sql_as_number(move v: SqlVal) -> SqlVal {
+    if v is .Text(s) {
+        let n = sql_number(sql_trim_start(s))
+        return .Num(n.n, n.whole)
+    }
+    v
+}
+
+/// Whether it counts as true, if that is known.
+priv fn sql_truth(v: SqlVal) -> Option<bool> {
+    match v {
+        .Null => .None,
+        .Num(n, _) => .Some(!n.is_zero()),
+        .Amount(s, _) => .Some(!s.is_zero()),
+        .Text(s) => .Some(!sql_number(sql_trim_start(s)).n.is_zero()),
+    }
+}
+
+/// The quantity of an amount of one commodity.
+priv fn sql_single(k: Comms, s: Sum, what: str) -> Num fails { Fail } {
+    if s.all.len() > 1 { fail sql_mixed(k, what, s.all[0].c, s.all[1].c) }
+    if s.all.is_empty() { zero() } else { s.all[0].n.clone() }
+}
+
+pub fn sql_text(k: Comms, v: SqlVal) -> str {
+    match v {
+        .Null => "",
+        .Num(n, _) => if n.places() is .Some(_) { sql_digits(n) } else { k.quantity(n, PLAIN) },
+        .Amount(s, _) => {
+            let all = [k.text(a.n, a.c) for a in s.sorted(k)]
+            if all.is_empty() { "0" } else { std.text.join(all, ", ") }
+        },
+        .Text(s) => s.clone(),
+    }
+}
+
+priv fn sql_rank(v: SqlVal) -> u64 {
+    match v {
+        .Null => 0,
+        .Num(_, _) | .Amount(_, _) => 1,
+        .Text(_) => 2,
+    }
+}
+
+priv fn sql_sum(v: SqlVal) -> Sum {
+    match v {
+        .Num(n, _) => sum_of(n, PLAIN),
+        .Amount(s, _) => s.clone(),
+        _ => Sum.new(),
+    }
+}
+
+/// The order of sorting: null, numbers, text. Amounts go by their first commodity that is not the same.
+pub fn sql_order(k: Comms, a: SqlVal, b: SqlVal) -> Ordering {
+    if a is .Text(s) && b is .Text(t) { return s.cmp(t) }
+    if a is .Num(m, _) && b is .Num(n, _) { return m.cmp(n) }
+    let rank = sql_rank(a)
+    if rank != 1 || sql_rank(b) != 1 { return rank.cmp(sql_rank(b)) }
+    let d = sql_sum(a)
+    d.minus(sql_sum(b))
+    if d.all.is_empty() { return .Equal }
+    let first: u64 = 0
+    for i in 1..d.all.len() {
+        if k.order(d.all[i].c, d.all[first].c) is .Less { first = i }
+    }
+    d.all[first].n.sign().cmp(0)
+}
+
+priv fn sql_order_all(k: Comms, a: Vec<SqlVal>, b: Vec<SqlVal>) -> Ordering {
+    for i in 0..a.len() {
+        let o = sql_order(k, a[i], b[i])
+        if !(o is .Equal) { return o }
+    }
+    .Equal
+}
+
+/// What a column does to what it is compared with: whether it makes a number of it, or a text.
+priv fn SqlTable.leans(t: SqlTable, e: SqlExpr) -> Option<bool> {
+    match e.kind {
+        .Column => .Some(e.word == "year" || e.word == "amount" || e.word == "quantity" || e.word == "line"),
+        .Tag => .Some(false),
+        .Key => t.leans(t.keys[e.key]),
+        _ => .None,
+    }
+}
+
+priv fn sql_lean(k: Comms, move v: SqlVal, own: Option<bool>, other: Option<bool>) -> SqlVal {
+    if v is .Text(s) && other is .Some(true) && !(own is .Some(true)) {
+        let s = sql_trim_start(s)
+        let n = sql_number(s)
+        if n.len > 0 && sql_trim_start(s[n.len..]).is_empty() { return .Num(n.n, n.whole) }
+    }
+    if v is .Num(_, _) && other is .Some(false) && own is .None { return .Text(sql_text(k, v)) }
+    v
+}
+
+/// None if one of them is null.
+priv fn sql_compare(k: Comms, move a: SqlVal, a_leans: Option<bool>, move b: SqlVal, b_leans: Option<bool>) -> Option<Ordering> fails { Fail } {
+    let x = sql_lean(k, move a, a_leans, b_leans)
+    let y = sql_lean(k, move b, b_leans, a_leans)
+    let what = "Comparing amounts"
+    if x is .Null || y is .Null { return .None }
+    if x is .Amount(s, _) {
+        if y is .Num(n, _) { return .Some(sql_single(k, s, what)?.cmp(n)) }
+        if y is .Amount(t, _) {
+            let d = s.clone()
+            d.minus(t)
+            return .Some(sql_single(k, d, what)?.sign().cmp(0))
+        }
+    }
+    if x is .Num(n, _) && y is .Amount(s, _) { return .Some(n.cmp(sql_single(k, s, what)?)) }
+    .Some(sql_order(k, x, y))
+}
+
+/// A plain number that is added is taken for one of the same commodity.
+priv fn sql_same(k: Comms, n: Num, s: Sum, c: Comm) -> Sum fails { Fail } {
+    sql_single(k, s, "Adding a plain number")?
+    sum_of(n, if s.all.is_empty() { c } else { s.all[0].c })
+}
+
+priv fn sql_scaled(s: Sum, n: Num, divide: bool) -> Sum {
+    let out = Sum.new()
+    for a in s.all { out.add(if divide { a.n.div(n) ?? zero() } else { a.n.mul(n) }, a.c) }
+    out
+}
+
+priv fn sql_arithmetic(k: Comms, op: SqlKind, move a: SqlVal, move b: SqlVal) -> SqlVal fails { Fail } {
+    let a = sql_as_number(move a)
+    let b = sql_as_number(move b)
+    if a is .Null || b is .Null { return .Null }
+    if a is .Num(m, x) && b is .Num(n, y) {
+        return match op {
+            .Add => .Num(m.add(n), x && y),
+            .Sub => .Num(m.sub(n), x && y),
+            .Mul => .Num(m.mul(n), x && y),
+            _ => if m.div(n) is .Some(q) { .Num(q, false) } else { .Null },
+        }
+    }
+    if op is .Add | .Sub {
+        let c = if a is .Amount(_, c) { c } else if b is .Amount(_, c) { c } else { PLAIN }
+        let left = if a is .Num(n, _) && b is .Amount(s, _) { sql_same(k, n, s, c)? } else { sql_moved_sum(move a) }
+        let right = if b is .Num(n, _) { sql_same(k, n, left, c)? } else { sql_moved_sum(move b) }
+        if op is .Add { left.plus(right) } else { left.minus(right) }
+        return .Amount(left, c)
+    }
+    if op is .Mul {
+        if a is .Amount(s, c) && b is .Num(n, _) { return .Amount(sql_scaled(s, n, false), c) }
+        if a is .Num(n, _) && b is .Amount(s, c) { return .Amount(sql_scaled(s, n, false), c) }
+    } else if a is .Amount(s, c) {
+        if b is .Num(n, _) { return if n.is_zero() { .Null } else { .Amount(sql_scaled(s, n, true), c) } }
+        if b is .Amount(o, _) {
+            let what = "Dividing amounts"
+            if !s.all.is_empty() && !o.all.is_empty() && s.all[0].c != o.all[0].c {
+                fail sql_mixed(k, what, s.all[0].c, o.all[0].c)
+            }
+            let m = sql_single(k, s, what)?
+            return if m.div(sql_single(k, o, what)?) is .Some(q) { .Num(q, false) } else { .Null }
+        }
+    }
+    fail failed("bad-query", "An amount cannot be multiplied with another, nor a number be divided by one: use quantity")
+}
+
+priv fn sql_moved_sum(move v: SqlVal) -> Sum {
+    match move v {
+        .Amount(s, _) => s,
+        _ => Sum.new(),
+    }
+}
+
+priv fn SqlTable.column(t: SqlTable, name: str, r: SqlRow) -> SqlVal fails { Fail } {
+    let j = t.j
+    let x = j.xacts[r.at.x]
+    let p = j.posts[r.at.p]
+    match name {
+        "date" => .Text(iso(j.date(x, p))),
+        "year" => sql_count(j.date(x, p).ymd().y.to_u64()),
+        "month" => .Text(iso(j.date(x, p))[..7].clone()),
+        "payee" => .Text(j.s(x.payee).to_owned()),
+        "code" => sql_text_or_null(j.s(x.code)),
+        "state" => .Text(state_name(state_of(x, p))),
+        "account" => .Text(j.account(p).to_owned()),
+        "amount" => .Amount(sum_of(r.n, r.c), r.base),
+        "quantity" => .Num(r.n.clone(), false),
+        "commodity" => sql_text_or_null(j.comms.info(r.base).symbol),
+        "note" => if note_and_tags(j, x, p)?.note is .Some(n) { .Text(n) } else { .Null },
+        "file" => sql_text_or_null(j.files[x.file].path),
+        _ => sql_count(p.line.to_u64()),
+    }
+}
+
+/// One without a value is there, too.
+priv fn SqlTable.tag(t: SqlTable, name: str, r: SqlRow) -> SqlVal fails { Fail } {
+    let x = t.j.xacts[r.at.x]
+    let p = t.j.posts[r.at.p]
+    let found: Option<Tag> = .None
+    for tag in t.j.tags(x, .Some(p)) {
+        if std.text.eq_ignore_ascii_case(t.j.s(tag.name), name) { found = .Some(tag) }
+    }
+    if found is .Some(tag) { .Text(t.j.tag_text(tag, x, .Some(p))? ?? "") } else { .Null }
+}
+
+priv fn SqlTable.eval(t: SqlTable, e: SqlExpr, at: SqlAt) -> SqlVal fails { Fail } {
+    let k = t.j.comms
+    match e.kind {
+        .Null => .Null,
+        .Num => .Num(e.n.clone(), e.whole),
+        .Text => .Text(e.word.clone()),
+        .Column => if at is .Row(r) { t.column(e.word, r)? } else { .Null },
+        .Tag => if at is .Row(r) { t.tag(e.word, r)? } else { .Null },
+        .Key => if at is .Group(keys, _, _) { keys[e.key].clone() } else { .Null },
+        .Minus => {
+            let v = sql_as_number(t.eval(e.of[0], at)?)
+            match v {
+                .Num(n, whole) => .Num(n.neg(), whole),
+                .Amount(s, c) => .Amount(s.neg(), c),
+                _ => .Null,
+            }
+        },
+        .Not => if sql_truth(t.eval(e.of[0], at)?) is .Some(b) { sql_yes(!b) } else { .Null },
+        .IsNull => {
+            let v = t.eval(e.of[0], at)?
+            sql_yes(v is .Null)
+        },
+        .And | .Or => {
+            // One that settles it is enough, even if the other is not known.
+            let settles = e.kind is .Or
+            let a = sql_truth(t.eval(e.of[0], at)?)
+            if a == Option<bool>.Some(settles) { return sql_yes(settles) }
+            let b = sql_truth(t.eval(e.of[1], at)?)
+            if b == Option<bool>.Some(settles) || a is .Some(_) { sql_known(b) } else { .Null }
+        },
+        .Add | .Sub | .Mul | .Div => {
+            let a = t.eval(e.of[0], at)?
+            let b = t.eval(e.of[1], at)?
+            sql_arithmetic(k, e.kind, move a, move b)?
+        },
+        .Like => {
+            let a = t.eval(e.of[0], at)?
+            let b = t.eval(e.of[1], at)?
+            if a is .Null || b is .Null { .Null } else { sql_yes(sql_like(sql_text(k, a), sql_text(k, b))) }
+        },
+        .Eq | .Ne | .Lt | .Le | .Gt | .Ge => {
+            let a = t.eval(e.of[0], at)?
+            let b = t.eval(e.of[1], at)?
+            let .Some(o) = sql_compare(k, move a, t.leans(e.of[0]), move b, t.leans(e.of[1]))? else { return .Null }
+            sql_yes(match e.kind {
+                .Eq => o is .Equal,
+                .Ne => !(o is .Equal),
+                .Lt => o is .Less,
+                .Le => !(o is .Greater),
+                .Gt => o is .Greater,
+                _ => !(o is .Less),
+            })
+        },
+        .Between => {
+            let v = t.eval(e.of[0], at)?
+            let own = t.leans(e.of[0])
+            let low = sql_compare(k, v.clone(), own, t.eval(e.of[1], at)?, t.leans(e.of[1]))?
+            let high = sql_compare(k, move v, own, t.eval(e.of[2], at)?, t.leans(e.of[2]))?
+            if low is .Some(.Less) || high is .Some(.Greater) { return sql_yes(false) }
+            if low is .None || high is .None { .Null } else { sql_yes(true) }
+        },
+        .In => {
+            let v = t.eval(e.of[0], at)?
+            let own = t.leans(e.of[0])
+            let found: Option<bool> = .Some(false)
+            for i in 1..e.of.len() {
+                let o = sql_compare(k, v.clone(), own, t.eval(e.of[i], at)?, .None)?
+                if o is .Some(.Equal) { return sql_yes(true) }
+                if o is .None { found = .None }
+            }
+            sql_known(found)
+        },
+        .Call => {
+            let all: Vec<SqlVal> = []
+            for a in e.of { all.push(t.eval(a, at)?) }
+            sql_call(k, e.word, all)?
+        },
+        .Total => if at is .Group(_, rows, some) { t.total(e, rows, some)? } else { .Null },
+    }
+}
+
+/// Far more than any text is long, and small enough to be added.
+const SQL_FAR: i64 = 2_305_843_009_213_693_952
+
+/// Cut to a whole one, which is enough for any text there is.
+priv fn sql_whole(name: str, v: SqlVal) -> i64 fails { Fail } {
+    let v = sql_as_number(v.clone())
+    let .Num(n, _) = v else { fail failed("bad-query", "$name needs a plain number there, not an amount") }
+    let s = sql_digits(n)
+    let end = std.text.find(s, ".") ?? s.len()
+    let far = if n.sign() < 0 { 0 - SQL_FAR } else { SQL_FAR }
+    std.num.clamp(std.text.parse_i64(s[..end]) ?? far, 0 - SQL_FAR, SQL_FAR)
+}
+
+priv fn sql_call(k: Comms, name: str, all: Vec<SqlVal>) -> SqlVal fails { Fail } {
+    for v in all {
+        if v is .Null { return .Null }
+    }
+    match name {
+        "lower" => .Text(std.text.ascii_lower_str(sql_text(k, all[0]))),
+        "upper" => .Text(std.text.ascii_upper_str(sql_text(k, all[0]))),
+        "substr" => {
+            let n = if all.len() > 2 { 2u64 } else { 0u64 }
+            let at = sql_whole(name, all[1])?
+            .Text(sql_substr(sql_text(k, all[0]), at, if n > 0 { sql_whole(name, all[n])? } else { SQL_FAR }))
+        },
+        _ => {
+            // None for abs.
+            let places: Option<u32> = .None
+            if name == "round" {
+                let n = if all.len() > 1 { sql_whole(name, all[1])? } else { 0i64 }
+                places = .Some(std.num.clamp(n, 0, 30).to_u32())
+            }
+            let v = sql_as_number(all[0].clone())
+            match v {
+                .Num(n, whole) => .Num(sql_rounded(n, places), whole),
+                .Amount(s, c) => {
+                    let out = Sum.new()
+                    for a in s.all { out.add(sql_rounded(a.n, places), a.c) }
+                    .Amount(out, c)
+                },
+                _ => .Null,
+            }
+        },
+    }
+}
+
+priv fn sql_rounded(n: Num, places: Option<u32>) -> Num { if places is .Some(p) { sql_half_up(n, p) } else { n.abs() } }
+
+/// The characters stand at 1 and after. A negative place counts from the end, a negative number asks
+/// for those before the place.
+pub fn sql_substr(s: str, at: i64, n: i64) -> str {
+    let at = if at < 0 { std.text.char_count(s).to_i64() + 1 + at } else { at }
+    let from = std.num.max(std.num.min(at, at + n), 1)
+    let to = std.num.max(at, at + n)
+    let out: str = ""
+    let i: i64 = 1
+    for c in s.chars() {
+        if i >= to { break }
+        if i >= from { out.push_scalar(c) }
+        i += 1
+    }
+    out
+}
+
+/// Rounded, half away from zero.
+pub fn sql_half_up(n: Num, places: u32) -> Num {
+    let r = n.round(places)
+    if n.abs().sub(r.abs()) != num_of_digits(b"5", places.to_u64() + 1, false) { return r }
+    r.add(num_of_digits(b"1", places.to_u64(), n.sign() < 0))
+}
+
+/// `%` stands for any text, `_` for any character. Only the letters of ASCII are alike in both cases.
+pub fn sql_like(s: [u8], p: [u8]) -> bool {
+    let i: u64 = 0
+    let k: u64 = 0
+    // Where to go on when the rest does not fit: after the last %, one character further.
+    let can_go_back = false
+    let at: u64 = 0
+    let after: u64 = 0
+    while i < s.len() {
+        if k < p.len() && p[k] == '%' {
+            k += 1
+            can_go_back = true
+            at = i
+            after = k
+        } else if k < p.len() && p[k] == '_' {
+            i += std.text.scalar_len(s[i])
+            k += 1
+        } else if k < p.len() && std.text.ascii_lower(p[k]) == std.text.ascii_lower(s[i]) {
+            i += 1
+            k += 1
+        } else if can_go_back {
+            at += std.text.scalar_len(s[at])
+            i = at
+            k = after
+        } else {
+            return false
+        }
+    }
+    while k < p.len() && p[k] == '%' { k += 1 }
+    k == p.len()
+}
+
+/// Fail unless this commodity is the one of all before.
+priv fn sql_only(k: Comms, e: SqlExpr, mut one: Option<Comm>, c: Comm) fails { Fail } {
+    if one is .Some(o) && o != c {
+        fail sql_mixed(k, "${e.word} of ${if e.quantities { "quantities" } else { "amounts" }}", o, c)
+    }
+    one = .Some(c)
+}
+
+priv fn SqlTable.total(t: SqlTable, e: SqlExpr, rows: [SqlRow], some: [u32]) -> SqlVal fails { Fail } {
+    if e.of.is_empty() { return sql_count(some.len()) }
+    let k = t.j.comms
+    let counts = e.word == "count"
+    let sums = e.word == "sum" || e.word == "avg"
+    let wanted: Ordering = if e.word == "min" { .Less } else { .Greater }
+    let one: Option<Comm> = .None
+    let all: Vec<SqlVal> = []
+    let n: u64 = 0
+    // The best of them, or their sum.
+    let result: SqlVal = .Null
+    for i in some {
+        let r = rows[i]
+        let v = t.eval(e.of[0], .Row(r))?
+        if v is .Null { continue }
+        n += 1
+        // Nothing is the same in every commodity.
+        if e.quantities && !r.n.is_zero() {
+            sql_only(k, e, mut one, r.base)?
+        } else if !counts && e.word != "sum" && v is .Amount(s, _) {
+            for a in s.all { sql_only(k, e, mut one, a.c)? }
+        }
+        if counts {
+            if e.distinct { all.push(v) }
+        } else if !sums {
+            if n == 1 || sql_order(k, v, result) == wanted { result = v }
+        } else if result is .Null {
+            result = sql_as_number(move v)
+        } else {
+            result = sql_arithmetic(k, .Add, move result, move v)?
+        }
+    }
+    if e.distinct {
+        all.sort_by { a, b => sql_order(k, a, b) }
+        n = 0
+        for i in 0..all.len() {
+            if i == 0 || !(sql_order(k, all[i], all[i - 1]) is .Equal) { n += 1 }
+        }
+    }
+    if counts { return sql_count(n) }
+    if e.word == "avg" { sql_arithmetic(k, .Div, move result, sql_count(n))? } else { result }
+}
+
+/// Keep a row if the query wants it.
+pub fn SqlTable.take(t: SqlTable, q: SqlQuery, move r: SqlRow, mut rows: Vec<SqlRow>) fails { Fail } {
+    if sql_truth(t.eval(q.filter, .Row(r))?) is .Some(true) { rows.push(r) }
+}
+
+priv fn SqlTable.add(t: SqlTable, q: SqlQuery, at: SqlAt, mut out: Vec<SqlLine>) fails { Fail } {
+    if !(sql_truth(t.eval(q.having, at)?) is .Some(true)) { return }
+    let cells: Vec<SqlVal> = Vec.with_capacity(q.select.len())
+    for s in q.select { cells.push(t.eval(s.e, at)?) }
+    let by: Vec<SqlVal> = Vec.with_capacity(q.order.len())
+    for o in q.order { by.push(t.eval(o.e, at)?) }
+    out.push(SqlLine { cells, by })
+}
+
+pub fn SqlTable.answer(t: SqlTable, q: SqlQuery, rows: Vec<SqlRow>) -> Vec<SqlLine> fails { Fail } {
+    let k = t.j.comms
+    let out: Vec<SqlLine> = []
+    if !q.grouped {
+        for r in rows { t.add(q, .Row(r), mut out)? }
+    } else {
+        let keys: Vec<Vec<SqlVal>> = Vec.with_capacity(rows.len())
+        let order: Vec<u32> = Vec.with_capacity(rows.len())
+        for r in rows {
+            let key: Vec<SqlVal> = Vec.with_capacity(q.keys.len())
+            for e in q.keys { key.push(t.eval(e, .Row(r))?) }
+            order.push(keys.len().to_u32())
+            keys.push(key)
+        }
+        if q.keys.is_empty() {
+            t.add(q, .Group([], rows, order), mut out)?
+        } else {
+            order.sort_by { a, b => sql_order_all(k, keys[a], keys[b]) }
+            let from: u64 = 0
+            while from < order.len() {
+                let to = from + 1
+                while to < order.len() && sql_order_all(k, keys[order[to]], keys[order[from]]) is .Equal { to += 1 }
+                t.add(q, .Group(keys[order[from]], rows, order.view_of()[from..to]), mut out)?
+                from = to
+            }
+        }
+    }
+    if q.distinct { out = sql_distinct(k, move out) }
+    if !q.order.is_empty() {
+        out.sort_by { a, b =>
+            let o: Ordering = .Equal
+            for i in 0..q.order.len() {
+                o = if q.order[i].down { sql_order(k, b.by[i], a.by[i]) } else { sql_order(k, a.by[i], b.by[i]) }
+                if !(o is .Equal) { break }
+            }
+            o
+        }
+    }
+    if q.limit < out.len() { out.truncate(q.limit) }
+    out
+}
+
+/// The first of those that are alike, where it stood.
+priv fn sql_distinct(k: Comms, move all: Vec<SqlLine>) -> Vec<SqlLine> {
+    let order = [i.to_u32() for i in 0..all.len()]
+    order.sort_by { a, b => sql_order_all(k, all[a].cells, all[b].cells) }
+    let keep: Vec<bool> = Vec.filled(all.len(), false)
+    let last: u64 = 0
+    for i in 0..order.len() {
+        if i == 0 || !(sql_order_all(k, all[order[i]].cells, all[order[last]].cells) is .Equal) {
+            keep[order[i]] = true
+            last = i
+        }
+    }
+    let out: Vec<SqlLine> = []
+    let i: u64 = 0
+    for l in move all {
+        if keep[i] { out.push(l) }
+        i += 1
+    }
+    out
+}
+
+/// Without what would break a line or colour the terminal.
+priv fn sql_cell(move s: str) -> str {
+    let out: str = ""
+    let odd = false
+    for c in s.chars() {
+        if c < 0x20 || c >= 0x7f && c < 0xa0 {
+            odd = true
+            out.push(" ")
+        } else {
+            out.push_scalar(c)
+        }
+    }
+    if odd { out } else { s }
+}
+
+pub fn sql_show(k: Comms, q: SqlQuery, all: Vec<SqlLine>, json: bool, mut out: std.bytes.Bytes) needs { std.sys.Stdio } fails { Fail } {
+    if json {
+        let names = [quoted(s.name) for s in q.select]
+        for i in 0..all.len() {
+            out.push_str(if i > 0 { ",\n{" } else { "[\n{" })
+            for c in 0..names.len() {
+                if c > 0 { out.push_byte(',') }
+                out.push_str(names[c])
+                out.push_byte(':')
+                let v = all[i].cells[c]
+                match v {
+                    .Null => out.push_str("null"),
+                    .Num(_, true) => out.push_str(sql_text(k, v)),
+                    .Amount(s, _) => out.push_str(json_sum(k, s)),
+                    _ => out.push_str(quoted(sql_text(k, v))),
+                }
+            }
+            out.push_byte('}')
+            spill(mut out)?
+        }
+        out.push_str(if all.is_empty() { "[]\n" } else { "\n]\n" })
+        return
+    }
+    let lines: Vec<Vec<str>> = Vec.with_capacity(all.len() + 1)
+    lines.push([sql_cell(s.name.clone()) for s in q.select])
+    for l in all { lines.push([sql_cell(sql_text(k, v)) for v in l.cells]) }
+    let widths: Vec<u64> = []
+    let right: Vec<bool> = []
+    for c in 0..q.select.len() {
+        let most: u64 = 0
+        for l in lines { most = std.num.max(most, width(l[c])) }
+        widths.push(most)
+        let numbers = false
+        let texts = false
+        for l in all {
+            numbers = numbers || sql_rank(l.cells[c]) == 1
+            texts = texts || l.cells[c] is .Text(_)
+        }
+        right.push(numbers && !texts)
+    }
+    let b = std.bytes.Bytes.new()
+    for l in lines {
+        b.clear()
+        for c in 0..l.len() {
+            if c > 0 { b.push_str("  ") }
+            justify(mut b, l[c], widths[c], right[c])
+        }
+        out.push_str(sql_trim_end(b.to_str() ?? ""))
+        out.push_byte('\n')
+        spill(mut out)?
+    }
+}
+
+pub fn sql_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Stdio } fails { Fail } {
+    let q = parse_sql(std.text.join(o.args, " "))?
+    let f = new_filter(o, mut j, [])?
+    let amounts = new_amounts(o, mut j)?
+    let t = SqlTable { j, keys: q.keys }
+    let rows: Vec<SqlRow> = []
+    for i in 0..j.xacts.len() {
+        let x = j.xacts[i]
+        for n in x.first..x.end {
+            let p = j.posts[n]
+            if !f.keeps(j, x, p)? { continue }
+            let on = j.date(x, p)
+            let sum = amounts.worth.show(j, amounts.of(j, x, p, on)?, on)
+            let at = SqlPlace { x: i.to_u32(), p: n }
+            if sum.all.is_empty() { t.take(q, SqlRow { at, n: zero(), c: PLAIN, base: j.comms.base(p.comm) }, mut rows)? }
+            for a in sum.all { t.take(q, SqlRow { at, n: a.n.clone(), c: a.c, base: j.comms.base(a.c) }, mut rows)? }
+        }
+    }
+    sql_show(j.comms, q, t.answer(q, rows)?, o.has("json"), mut out)?
 }

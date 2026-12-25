@@ -1,0 +1,627 @@
+// Reading a query: one select over the table postings.
+namespace money
+
+const SQL_COLUMNS: [str; 13] = [
+    "date", "year", "month", "payee", "code", "state", "account", "amount", "quantity", "commodity", "note", "file", "line",
+]
+
+const SQL_FUNCTIONS: [str; 5] = ["abs", "round", "lower", "upper", "substr"]
+
+const SQL_TOTALS: [str; 5] = ["sum", "count", "min", "max", "avg"]
+
+const SQL_SIGNS: [str; 16] = ["!=", "<>", "<=", ">=", "==", "=", "<", ">", "+", "-", "*", "/", "(", ")", ",", ";"]
+
+/// Words that are no names, whether we have what they are for or not.
+const SQL_RESERVED: [str; 45] = [
+    "select", "distinct", "all", "from", "where", "group", "by", "having", "order", "asc", "desc", "limit", "offset", "as",
+    "and", "or", "not", "in", "is", "null", "like", "between", "escape", "join", "inner", "left", "right", "full", "outer",
+    "cross", "natural", "on", "using", "union", "intersect", "except", "case", "when", "then", "else", "end", "exists",
+    "cast", "collate", "with",
+]
+
+/// Each operator and parenthesis can go one deeper, and nothing goes deeper otherwise.
+const SQL_DEEPEST: u64 = 400
+
+@derive(Copy, Eq)
+pub enum SqlKind {
+    Null
+    Num
+    Text
+    Column
+    Tag
+    Minus
+    Not
+    IsNull
+    And
+    Or
+    Eq
+    Ne
+    Lt
+    Le
+    Gt
+    Ge
+    Like
+    Add
+    Sub
+    Mul
+    Div
+    Between
+    /// The first is looked for among the others.
+    In
+    Call
+    /// `count(*)` has nothing in it.
+    Total
+    /// What the rows are grouped by, by its number.
+    Key
+}
+
+@derive(Eq)
+pub struct SqlExpr {
+    kind: SqlKind
+    /// The text, or the name of the column, the tag or the function.
+    word: str = ""
+    n: Num = Num.Dec(0, 0)
+    /// The number was written without a point.
+    whole: bool = false
+    key: u64 = 0
+    distinct: bool = false
+    /// Of quantities, which only add up in one commodity.
+    quantities: bool = false
+    of: Vec<SqlExpr> = []
+}
+
+/// Whether this is in it, of any name if that is empty.
+priv fn SqlExpr.has(e: SqlExpr, kind: SqlKind, word: str) -> bool {
+    if e.kind == kind && (word.is_empty() || e.word == word) { return true }
+    for k in e.of {
+        if k.has(kind, word) { return true }
+    }
+    false
+}
+
+priv fn SqlExpr.size(e: SqlExpr) -> u64 {
+    let n: u64 = 1
+    for k in e.of { n += k.size() }
+    n
+}
+
+/// Put the keys of the groups in place of what they are. No other column has one value in a group.
+priv fn SqlExpr.group(mut e: SqlExpr, keys: Vec<SqlExpr>) fails { Fail } {
+    for i in 0..keys.len() {
+        if keys[i] == e {
+            e = SqlExpr { kind: .Key, key: i }
+            return
+        }
+    }
+    match e.kind {
+        .Total => return,
+        .Column => fail failed(
+            "bad-query", "\"${e.word}\" has many values in a group: put it in \"group by\", or in sum, count, min, max or avg"
+        ),
+        .Tag => fail failed("bad-query", "tag('${clip(e.word, 60)}') has many values in a group: put it in \"group by\""),
+        _ => {},
+    }
+    for k in mut e.of { k.group(keys)? }
+}
+
+@derive(Copy, Eq)
+priv enum SqlTokenKind {
+    Word
+    /// "in quotes"
+    Name
+    Text
+    Num
+    Sign
+    End
+}
+
+priv struct SqlToken {
+    kind: SqlTokenKind
+    s: str = ""
+    n: Num = Num.Dec(0, 0)
+    whole: bool = false
+    from: u64
+    to: u64
+}
+
+/// The number at the start of a text, whether it is a whole one, and how long it is.
+pub struct SqlNumber {
+    n: Num
+    whole: bool
+    len: u64
+}
+
+pub fn sql_number(s: str) -> SqlNumber {
+    let digits: Vec<u8> = []
+    let places: u64 = 0
+    let whole = true
+    let i: u64 = 0
+    let b: [u8] = s
+    while i < b.len() {
+        let c = b[i]
+        if c >= '0' && c <= '9' {
+            digits.push(c)
+            if !whole { places += 1 }
+        } else if c == '.' && whole {
+            whole = false
+        } else if !(i == 0 && (c == '-' || c == '+')) {
+            break
+        }
+        i += 1
+    }
+    if digits.is_empty() { return SqlNumber { n: zero(), whole: true, len: 0 } }
+    SqlNumber { n: num_of_digits(digits, places, b[0] == '-'), whole, len: i }
+}
+
+priv fn sql_place(q: str, at: u64) -> str {
+    let before: view str = q[0..at]
+    "at character ${std.text.char_count(before) + 1}"
+}
+
+/// Where the letters, digits and underscores end, and periods if there can be any.
+priv fn sql_name_end(q: str, from: u64, periods: bool) -> u64 {
+    let at = from
+    while at < q.len() {
+        let d = std.text.decode_char(q, at)
+        if !(std.text.is_alphanumeric(d.c) || d.c == '_' || periods && d.c == '.') { break }
+        at += d.len
+    }
+    at
+}
+
+priv fn sql_tokens(q: str) -> Vec<SqlToken> fails { Fail } {
+    let b: [u8] = q
+    let all: Vec<SqlToken> = []
+    let at: u64 = 0
+    while at < b.len() {
+        let d = std.text.decode_char(q, at)
+        let c = b[at]
+        if std.text.is_whitespace(d.c) {
+            at += d.len
+            continue
+        }
+        let from = at
+        if c == '\'' || c == '"' {
+            let quote = std.text.from_scalar(d.c)
+            // Two of them stand for one.
+            loop {
+                at += 1
+                while at < b.len() && b[at] != c { at += 1 }
+                if at >= b.len() { fail failed("bad-query", "The $quote ${sql_place(q, from)} is never closed") }
+                at += 1
+                if at >= b.len() || b[at] != c { break }
+            }
+            let inside = q[from + 1..at - 1].clone()
+            all.push(SqlToken {
+                kind: if c == '"' { .Name } else { .Text }, s: inside.replace("$quote$quote", quote), from, to: at
+            })
+        } else if std.text.is_ascii_digit(c) || c == '.' && at + 1 < b.len() && std.text.is_ascii_digit(b[at + 1]) {
+            at = sql_name_end(q, from, true)
+            let word: view str = q[from..at]
+            let n = sql_number(word)
+            if n.len != word.len() { fail failed("bad-query", "\"${clip(word, 60)}\" ${sql_place(q, from)} is not a number") }
+            all.push(SqlToken { kind: .Num, n: n.n, whole: n.whole, from, to: at })
+        } else if std.text.is_alphanumeric(d.c) || c == '_' {
+            at = sql_name_end(q, from, false)
+            all.push(SqlToken { kind: .Word, s: q[from..at].clone(), from, to: at })
+        } else {
+            let dashes = std.text.matches_at(q, at, "--")
+            if !dashes {
+                for s in SQL_SIGNS {
+                    if std.text.matches_at(q, at, s) {
+                        at += s.len()
+                        all.push(SqlToken { kind: .Sign, s: s.clone(), from, to: at })
+                        break
+                    }
+                }
+            }
+            if at == from {
+                let odd = if dashes { "--" } else { std.text.from_scalar(d.c) }
+                fail failed("bad-query", "Did not understand \"$odd\" ${sql_place(q, from)}")
+            }
+        }
+    }
+    all.push(SqlToken { kind: .End, from: at, to: at })
+    all
+}
+
+/// An expression with its name.
+pub struct SqlItem {
+    e: SqlExpr
+    name: str
+}
+
+pub struct SqlOrder {
+    e: SqlExpr
+    /// From the last to the first.
+    down: bool
+}
+
+pub struct SqlQuery {
+    distinct: bool
+    select: Vec<SqlItem>
+    filter: SqlExpr
+    /// One group of everything, if there are totals but no keys.
+    grouped: bool
+    keys: Vec<SqlExpr>
+    having: SqlExpr
+    order: Vec<SqlOrder>
+    limit: u64
+}
+
+priv struct SqlParser {
+    q: str
+    toks: Vec<SqlToken>
+    at: u64
+    steps: u64
+    copied: u64
+    /// Names given with "as".
+    named: Vec<SqlItem>
+}
+
+/// What an operator does, and how much it binds: or 1, and 2, not 3, equality 4, order 5, sums 6,
+/// products 7. Null for those of several words, and 0 if it is none.
+@derive(Copy)
+priv struct SqlOperator {
+    kind: SqlKind
+    binds: u32
+}
+
+priv fn sql_true() -> SqlExpr { SqlExpr { kind: .Num, n: whole_num(1), whole: true } }
+
+/// The one of these names that a word is.
+priv fn sql_one_of(names: [str], word: str) -> Option<str> {
+    for n in names {
+        if std.text.eq_ignore_ascii_case(n, word) { return .Some(n.clone()) }
+    }
+    .None
+}
+
+priv fn SqlParser.is_word(p: SqlParser, w: str) -> bool {
+    let t = p.toks[p.at]
+    t.kind is .Word && std.text.eq_ignore_ascii_case(t.s, w)
+}
+
+priv fn SqlParser.word(mut p: SqlParser, w: str) -> bool {
+    let is_it = p.is_word(w)
+    if is_it { p.at += 1 }
+    is_it
+}
+
+priv fn SqlParser.sign(mut p: SqlParser, s: str) -> bool {
+    let is_it = p.toks[p.at].kind is .Sign && p.toks[p.at].s == s
+    if is_it { p.at += 1 }
+    is_it
+}
+
+priv fn SqlParser.wrong(p: SqlParser, wanted: str) -> Fail {
+    let t = p.toks[p.at]
+    let more = if wanted.is_empty() { "" } else { ": $wanted should stand here" }
+    if t.kind is .End { return failed("bad-query", "The query ends too early$more") }
+    let written: view str = p.q[t.from..t.to]
+    failed("bad-query", "Did not understand \"${clip(written, 60)}\" ${sql_place(p.q, t.from)}$more")
+}
+
+priv fn SqlParser.need_word(mut p: SqlParser, w: str) fails { Fail } {
+    if !p.word(w) { fail p.wrong("\"$w\"") }
+}
+
+priv fn SqlParser.need(mut p: SqlParser, s: str) fails { Fail } {
+    if !p.sign(s) { fail p.wrong("\"$s\"") }
+}
+
+priv fn SqlParser.deeper(mut p: SqlParser) fails { Fail } {
+    p.steps += 1
+    if p.steps > SQL_DEEPEST {
+        fail failed("bad-query", "The query is too long: it has more than $SQL_DEEPEST operators and parentheses")
+    }
+}
+
+priv fn SqlParser.list(mut p: SqlParser, mut all: Vec<SqlExpr>) fails { Fail } {
+    loop {
+        all.push(p.expr(1)?)
+        if !p.sign(",") { break }
+    }
+}
+
+priv fn SqlParser.operator(p: SqlParser) -> SqlOperator {
+    let t = p.toks[p.at]
+    if t.kind is .Sign {
+        return match t.s {
+            "=" | "==" => SqlOperator { kind: .Eq, binds: 4 },
+            "!=" | "<>" => SqlOperator { kind: .Ne, binds: 4 },
+            "<" => SqlOperator { kind: .Lt, binds: 5 },
+            "<=" => SqlOperator { kind: .Le, binds: 5 },
+            ">" => SqlOperator { kind: .Gt, binds: 5 },
+            ">=" => SqlOperator { kind: .Ge, binds: 5 },
+            "+" => SqlOperator { kind: .Add, binds: 6 },
+            "-" => SqlOperator { kind: .Sub, binds: 6 },
+            "*" => SqlOperator { kind: .Mul, binds: 7 },
+            "/" => SqlOperator { kind: .Div, binds: 7 },
+            _ => SqlOperator { kind: .Null, binds: 0 },
+        }
+    }
+    if !(t.kind is .Word) { return SqlOperator { kind: .Null, binds: 0 } }
+    match std.text.ascii_lower_str(t.s) {
+        "or" => SqlOperator { kind: .Or, binds: 1 },
+        "and" => SqlOperator { kind: .And, binds: 2 },
+        "is" => SqlOperator { kind: .IsNull, binds: 4 },
+        "like" | "in" | "between" | "not" => SqlOperator { kind: .Null, binds: 4 },
+        _ => SqlOperator { kind: .Null, binds: 0 },
+    }
+}
+
+/// An expression of operators that bind at least this much.
+priv fn SqlParser.expr(mut p: SqlParser, least: u32) -> SqlExpr fails { Fail } {
+    let left = SqlExpr { kind: .Null }
+    if least <= 3 && p.word("not") {
+        p.deeper()?
+        left = SqlExpr { kind: .Not, of: [p.expr(3)?] }
+    } else {
+        left = p.one()?
+    }
+    loop {
+        let op = p.operator()
+        if op.binds < least { return left }
+        p.deeper()?
+        let several = op.kind is .Null
+        if !several { p.at += 1 }
+        let no = (several || op.kind is .IsNull) && p.word("not")
+        if op.kind is .IsNull {
+            p.need_word("null")?
+            left = SqlExpr { kind: .IsNull, of: [left] }
+        } else if !several {
+            let right = p.expr(op.binds + 1)?
+            left = SqlExpr { kind: op.kind, of: [left, right] }
+        } else if p.word("like") {
+            let right = p.expr(5)?
+            left = SqlExpr { kind: .Like, of: [left, right] }
+        } else if p.word("between") {
+            let low = p.expr(5)?
+            p.need_word("and")?
+            let high = p.expr(5)?
+            left = SqlExpr { kind: .Between, of: [left, low, high] }
+        } else if p.word("in") {
+            p.need("(")?
+            let all: Vec<SqlExpr> = [left]
+            if !p.sign(")") {
+                p.list(mut all)?
+                p.need(")")?
+            }
+            left = SqlExpr { kind: .In, of: all }
+        } else {
+            fail p.wrong("\"like\", \"in\" or \"between\"")
+        }
+        if no { left = SqlExpr { kind: .Not, of: [left] } }
+    }
+}
+
+priv fn SqlParser.one(mut p: SqlParser) -> SqlExpr fails { Fail } {
+    let t = p.toks[p.at].clone()
+    match t.kind {
+        .Num => {
+            p.at += 1
+            return SqlExpr { kind: .Num, n: t.n, whole: t.whole }
+        },
+        .Text => {
+            p.at += 1
+            return SqlExpr { kind: .Text, word: t.s }
+        },
+        .Sign => {
+            if p.sign("(") {
+                p.deeper()?
+                let e = p.expr(1)?
+                p.need(")")?
+                return e
+            }
+            let minus = p.sign("-")
+            if !minus && !p.sign("+") { fail p.wrong("") }
+            p.deeper()?
+            let e = p.one()?
+            return if minus { SqlExpr { kind: .Minus, of: [e] } } else { e }
+        },
+        .End => fail p.wrong(""),
+        .Word => {
+            if p.word("null") { return SqlExpr { kind: .Null } }
+            if sql_one_of(SQL_RESERVED, t.s) is .Some(_) { fail p.wrong("") }
+        },
+        .Name => {},
+    }
+    p.at += 1
+    if t.kind is .Word && p.sign("(") {
+        p.deeper()?
+        return p.call(t.s, t.from)?
+    }
+    if sql_one_of(SQL_COLUMNS, t.s) is .Some(c) { return SqlExpr { kind: .Column, word: c } }
+    if p.name(t.s)? is .Some(e) { return e }
+    fail failed(
+        "bad-query",
+        "Unknown name \"${clip(t.s, 60)}\" ${sql_place(p.q, t.from)}: the columns are ${std.text.join(SQL_COLUMNS.to_vec(), ", ")}"
+    )
+}
+
+/// What was given this name.
+priv fn SqlParser.name(mut p: SqlParser, word: str) -> Option<SqlExpr> fails { Fail } {
+    for i in 0..p.named.len() {
+        if std.text.eq_ignore_ascii_case(p.named[i].name, word) {
+            let e = p.named[i].e.clone()
+            p.count_copy(e)?
+            return .Some(e)
+        }
+    }
+    .None
+}
+
+/// Copies of long expressions add up.
+priv fn SqlParser.count_copy(mut p: SqlParser, e: SqlExpr) fails { Fail } {
+    p.copied += e.size()
+    if p.copied > 100_000 { fail failed("bad-query", "The query is too long: it repeats too much by name or number") }
+}
+
+/// The values in the parentheses of a function.
+priv fn SqlParser.values(mut p: SqlParser, name: str, from: u64, least: u64, most: u64) -> Vec<SqlExpr> fails { Fail } {
+    let all: Vec<SqlExpr> = []
+    p.list(mut all)?
+    p.need(")")?
+    if all.len() < least || all.len() > most {
+        let many = if least == most { "$least value" } else { "$least to $most values" }
+        fail failed("bad-query", "$name ${sql_place(p.q, from)} takes $many")
+    }
+    all
+}
+
+priv fn SqlParser.call(mut p: SqlParser, word: str, from: u64) -> SqlExpr fails { Fail } {
+    if std.text.eq_ignore_ascii_case(word, "tag") {
+        if !(p.toks[p.at].kind is .Text) { fail p.wrong("a name as in tag('name')") }
+        let name = p.toks[p.at].s.clone()
+        p.at += 1
+        p.need(")")?
+        return SqlExpr { kind: .Tag, word: name }
+    }
+    if sql_one_of(SQL_FUNCTIONS, word) is .Some(f) {
+        let least: u64 = if f == "substr" { 2 } else { 1 }
+        let most: u64 = if f == "substr" { 3 } else if f == "round" { 2 } else { 1 }
+        let of = p.values(f, from, least, most)?
+        return SqlExpr { kind: .Call, word: f, of }
+    }
+    let .Some(f) = sql_one_of(SQL_TOTALS, word) else {
+        fail failed(
+            "bad-query",
+            "Unknown function \"${clip(word, 60)}\" ${sql_place(p.q, from)}: there are ${std.text.join(SQL_TOTALS.to_vec(), ", ")}, ${std.text.join(SQL_FUNCTIONS.to_vec(), ", ")} and tag"
+        )
+    }
+    let counts = f == "count"
+    if counts && p.sign("*") {
+        p.need(")")?
+        return SqlExpr { kind: .Total, word: f }
+    }
+    let distinct = counts && p.word("distinct")
+    let of = p.values(f, from, 1, 1)?
+    if of[0].has(.Total, "") { fail failed("bad-query", "$f ${sql_place(p.q, from)} has another total inside") }
+    let quantities = !counts && of[0].has(.Column, "quantity")
+    SqlExpr { kind: .Total, word: f, distinct, quantities, of }
+}
+
+/// What to order or group by: also the number of a column, or a name, which goes before a column if `first`.
+priv fn SqlParser.term(mut p: SqlParser, select: Vec<SqlItem>, first: bool) -> SqlExpr fails { Fail } {
+    let t = p.toks[p.at].clone()
+    if first && (t.kind is .Word || t.kind is .Name) && sql_ends_term(p.toks[p.at + 1]) {
+        if p.name(t.s)? is .Some(e) {
+            p.at += 1
+            return e
+        }
+    }
+    let e = p.expr(1)?
+    if !(e.kind is .Num && e.whole) { return e }
+    let written = plain_text(e.n, 0)
+    let n = std.text.parse_u64(written) ?? 0
+    if n == 0 || n > select.len() {
+        fail failed("bad-query", "There is no column ${clip(written, 60)} to order or group by ${sql_place(p.q, t.from)}")
+    }
+    let copy = select[n - 1].e.clone()
+    p.count_copy(copy)?
+    copy
+}
+
+priv fn sql_ends_term(t: SqlToken) -> bool {
+    match t.kind {
+        .Word => sql_one_of(["asc", "desc", "limit", "having", "order"], t.s) is .Some(_),
+        .Sign => t.s == "," || t.s == ";",
+        _ => true,
+    }
+}
+
+priv fn SqlParser.item(mut p: SqlParser, mut select: Vec<SqlItem>, mut named: Vec<SqlItem>) fails { Fail } {
+    if p.sign("*") {
+        for c in SQL_COLUMNS { select.push(SqlItem { e: SqlExpr { kind: .Column, word: c.clone() }, name: c.clone() }) }
+        return
+    }
+    let from = p.toks[p.at].from
+    let e = p.expr(1)?
+    let name = if e.kind is .Column { e.word.clone() } else { p.q[from..p.toks[p.at - 1].to].clone() }
+    if p.word("as") {
+        let t = p.toks[p.at].clone()
+        let is_name = t.kind is .Name || t.kind is .Word && sql_one_of(SQL_RESERVED, t.s) is .None
+        if !is_name { fail p.wrong("a name") }
+        p.at += 1
+        named.push(SqlItem { e: e.clone(), name: t.s.clone() })
+        name = t.s
+    }
+    select.push(SqlItem { e, name })
+}
+
+pub fn parse_sql(q: str) -> SqlQuery fails { Fail } {
+    let p = SqlParser { q: q.clone(), toks: sql_tokens(q)?, at: 0, steps: 0, copied: 0, named: [] }
+    p.need_word("select")?
+    let distinct = p.word("distinct")
+    let select: Vec<SqlItem> = []
+    let named: Vec<SqlItem> = []
+    loop {
+        p.item(mut select, mut named)?
+        if !p.sign(",") { break }
+    }
+    p.named = named
+    // In JSON, a second one of the same name would hide the first.
+    let seen: Set<str> = Set.new()
+    for s in mut select {
+        let first = s.name.clone()
+        let n: u64 = 0
+        while !seen.insert(s.name.clone()) {
+            n += 1
+            s.name = "$first:$n"
+        }
+    }
+    p.need_word("from")?
+    if !p.word("postings") && !p.word("posts") { fail p.wrong("the only table, \"postings\",") }
+    let filter = if p.word("where") { p.expr(1)? } else { sql_true() }
+    let keys: Vec<SqlExpr> = []
+    if p.word("group") {
+        p.need_word("by")?
+        loop {
+            keys.push(p.term(select, false)?)
+            if !p.sign(",") { break }
+        }
+    }
+    let has_having = p.word("having")
+    let having = if has_having { p.expr(1)? } else { sql_true() }
+    let order: Vec<SqlOrder> = []
+    if p.word("order") {
+        p.need_word("by")?
+        loop {
+            let e = p.term(select, true)?
+            let down = p.word("desc")
+            if !down { p.word("asc") }
+            order.push(SqlOrder { e, down })
+            if !p.sign(",") { break }
+        }
+    }
+    let limit = std.u64.MAX
+    if p.word("limit") {
+        if !(p.toks[p.at].kind is .Num && p.toks[p.at].whole) { fail p.wrong("a whole number") }
+        limit = std.text.parse_u64(plain_text(p.toks[p.at].n, 0)) ?? std.u64.MAX
+        p.at += 1
+    }
+    p.sign(";")
+    if !(p.toks[p.at].kind is .End) { fail p.wrong("") }
+    let misplaced = filter.has(.Total, "")
+    for k in keys { misplaced = misplaced || k.has(.Total, "") }
+    if misplaced {
+        fail failed("bad-query", "sum, count, min, max and avg cannot stand in \"where\" or \"group by\": use \"having\"")
+    }
+    let grouped = !keys.is_empty() || having.has(.Total, "")
+    for s in select { grouped = grouped || s.e.has(.Total, "") }
+    if grouped {
+        for s in mut select { s.e.group(keys)? }
+        having.group(keys)?
+        for o in mut order { o.e.group(keys)? }
+    } else {
+        let odd = has_having
+        for o in order { odd = odd || o.e.has(.Total, "") }
+        if odd {
+            fail failed(
+                "bad-query", "\"having\" and totals in \"order by\" need \"group by\", or a total in what is selected"
+            )
+        }
+    }
+    SqlQuery { distinct, select, filter, grouped, keys, having, order, limit }
+}
