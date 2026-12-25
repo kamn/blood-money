@@ -182,3 +182,56 @@ test "sales that do not say which shares" {
     p.extra = .Some(Box.new(extra))
     assert sells(p) && !sells_any(p)
 }
+
+/// Two accounts of cash, with entries that change it, that only pass through, and that do not touch it.
+test "where cash came from" {
+    let s = "account Assets:Bank\n    note type: cash\naccount Assets:Till\n    note type: cash\n2024/01/05 pay\n    (Assets:Bank)  $$1000\n    Assets:Bank  $$100\n    Income:Pay\n2024/02/03 food\n    Expenses:Food  $$30\n    Liabilities:Card  $$-10\n    Assets:Bank\n2024/02/04 there\n    Assets:Car  $$5\n    Assets:Bank\n2024/02/05 and back\n    Assets:Bank  $$5\n    Assets:Car\n2024/02/06 swap\n    Assets:Bank  10 EUR\n    Assets:Bank  $$-11\n2024/04/09 no cash\n    Expenses:Food  $$3\n    Liabilities:Card\n2024/05/09 not real\n    (Assets:Bank)  $$3\n"
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        assert table_of(s, ["cashflow"])? == "                              2024-01-05..2024-02-06\nIncome\n  Income:Pay                                    $$100\n  Total                                         $$100\nExpenses\n  Expenses:Food                                 $$-30\n  Total                                         $$-30\nLoans and equity\n  Liabilities:Card                               $$10\n  Total                                          $$10\nExchanged\n  Exchanged or on other days                    $$-11\n                                              10 EUR\n  Total                                         $$-11\n                                              10 EUR\nNet                                              $$69\n                                              10 EUR\n"
+        assert table_of(s, ["cashflow", "-M"])? == "                              2024-01  2024-02   Total\nIncome\n  Income:Pay                     $$100        0    $$100\n  Total                          $$100        0    $$100\nExpenses\n  Expenses:Food                     0     $$-30    $$-30\n  Total                             0     $$-30    $$-30\nLoans and equity\n  Liabilities:Card                  0      $$10     $$10\n  Total                             0      $$10     $$10\nExchanged\n  Exchanged or on other days        0     $$-11    $$-11\n                                        10 EUR  10 EUR\n  Total                             0     $$-11    $$-11\n                                        10 EUR  10 EUR\nNet                              $$100     $$-31     $$69\n                                        10 EUR  10 EUR\n"
+        assert table_of(s, ["cashflow", "-M", "--empty"])? == "                              2024-01  2024-02   Total\nIncome\n  Income:Pay                     $$100        0    $$100\n  Total                          $$100        0    $$100\nExpenses\n  Expenses:Food                     0     $$-30    $$-30\n  Total                             0     $$-30    $$-30\nOther assets\n  Assets:Car                        0        0       0\n  Total                             0        0       0\nLoans and equity\n  Liabilities:Card                  0      $$10     $$10\n  Total                             0      $$10     $$10\nExchanged\n  Exchanged or on other days        0     $$-11    $$-11\n                                        10 EUR  10 EUR\n  Total                             0     $$-11    $$-11\n                                        10 EUR  10 EUR\nNet                              $$100     $$-31     $$69\n                                        10 EUR  10 EUR\n"
+    }
+}
+
+test "gains count the sales whose cost is not known" {
+    let s = "2023/01/05 buy\n    Assets:Broker  10 ACME {$$5} [2023/01/05]\n    Assets:Bank\n2024/02/01 sell\n    Assets:Broker  -4 ACME {$$5} [2023/01/05] @ $$9\n    Assets:Bank  $$36\n    Income:Gains  $$-16\n2024/02/02 sell some\n    Assets:Broker  -1 ACME @ $$9\n    Assets:Bank\n2024/02/03 sell nothing\n    Assets:Broker  0 ACME @ $$9\n    Assets:Bank  $$0\n"
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        assert table_of(s, ["gains"])? == "                                                          Cost  Proceeds  Gain\n2024/02/01  4 ACME bought 2023/01/05, over a year before   $$20       $$36   $$16\nTotal                                                      $$20       $$36   $$16\nLeft out, as they do not say which shares were sold: 1. See them with --json.\n"
+    }
+}
+
+/// Plans count from the first entry, also when it is still to come, and go on after the last.
+test "a forecast goes on from the last entry" {
+    let s = "~ every 2 months\n    Expenses:Rent  $$5\n    B\n2024/07/03 p\n    A  $$5\n    B\n"
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        let j = read_files(["j"], .Some(std.bytes.of_str(s)), Now { today: day_of(2024, 6, 15), week_start: 0 }, read_options(["reg"])?.checks())?
+        forecast(mut j, "2025/02/01", mut std.bytes.Bytes.new())?
+        assert [iso(x.date) for x in j.xacts] == ["2024-07-03", "2024-09-01", "2024-11-01", "2025-01-01"]
+    }
+}
+
+/// A lot without a price is no reason to pass over those that follow.
+test "lots without a price are not for sale" {
+    let k = Comms.new()
+    let acme = k.of("ACME")
+    let bare = k.with_lot(acme, Lot { date: .Some(day_of(2024, 1, 1)) })
+    let known = k.with_lot(acme, Lot { price: .Some(Amount { n: Num.Dec(5, 0), c: k.of("$$") }) })
+    let from = lots_for_sale(k, [Held { c: bare, n: Num.Dec(1, 0) }, Held { c: known, n: Num.Dec(2, 0) }], acme, day_of(2024, 2, 1), "oldest")?
+    assert from.len() == 1 && from[0].c == known
+}
+
+test "nothing sold is no sale" {
+    let k = Comms.new()
+    assert !sells(sale_of(0, k.of("ACME"), 100, false, k.of("$$")))
+}
+
+/// The second sale takes what the first has left, and the first was there before.
+test "shares are picked for each new sale" {
+    let old = "2024/01/02 buy\n    A:Broker  10 ACME {$$5} [2024/01/02]\n    A:Bank\n2024/01/03 buy\n    A:Broker  10 ACME {$$6} [2024/01/03]\n    A:Bank\n2024/02/01 first\n    A:Broker  -4 ACME {$$5} [2024/01/02] @ $$9\n    A:Bank  $$36\n    Gains  $$-16\n"
+    let new = "2024/01/31 other\n    Expenses:Food  $$1\n    A:Bank\n\n2024/02/01 first\n    A:Broker  -4 ACME @ $$9\n    A:Bank  $$36\n    Gains\n\n2024/02/02 second\n    A:Broker  -8 ACME @ $$9\n    A:Bank  $$72\n    Gains\n"
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        let o = read_options(["add", "-f", "j"])?
+        assert text_of(pick_lots(o, std.bytes.of_str(old), std.bytes.of_str(new), "oldest")?) == "2024/01/31 other\n    Expenses:Food  $$1\n    A:Bank\n\n2024/02/01 first\n    A:Broker  -4 ACME {$$5} [2024/01/02] @ $$9\n    A:Bank  $$36\n    Gains  $$-16\n\n\n\n\n2024/02/02 second\n    A:Broker  -6 ACME {$$5} [2024/01/02] @ $$9\n    A:Broker  -2 ACME {$$6} [2024/01/03] @ $$9\n    A:Bank  $$72\n    Gains\n"
+        assert text_of(pick_lots(o, std.bytes.of_str(old), std.bytes.of_str(new), "newest")?) == "2024/01/31 other\n    Expenses:Food  $$1\n    A:Bank\n\n2024/02/01 first\n    A:Broker  -4 ACME {$$5} [2024/01/02] @ $$9\n    A:Bank  $$36\n    Gains  $$-16\n\n\n\n\n2024/02/02 second\n    A:Broker  -8 ACME {$$6} [2024/01/03] @ $$9\n    A:Bank  $$72\n    Gains\n"
+    }
+}

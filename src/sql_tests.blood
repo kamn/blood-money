@@ -156,6 +156,11 @@ test "the table and the JSON" {
     out.clear()
     provide { std.sys.Stdio.Null } { sql_show(j.comms, none, sql_lines(j, none)?, true, mut out)? }
     assert out.to_str()? == "[]\n"
+    // A column of nothing takes no room.
+    let blank = parse_sql("select code as \"\", 2 from postings limit 1")?
+    out.clear()
+    provide { std.sys.Stdio.Null } { sql_show(j.comms, blank, sql_lines(j, blank)?, false, mut out)? }
+    assert out.to_str()? == "  2\n  2\n"
 }
 
 // --- laws -----------------------------------------------------------------------

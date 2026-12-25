@@ -154,6 +154,9 @@ needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { Fail } {
     match o.command {
         "close" => close_report(o, mut j, mut out)?,
         "envelopes" => envelopes_report(o, mut j, mut out)?,
+        "budget" => budget_report(o, mut j, mut out)?,
+        "cashflow" => cashflow_report(o, mut j, mut out)?,
+        "gains" => gains_report(o, mut j, mut out)?,
         "incomestatement" => table_report(o, mut j, .Income, mut out)?,
         "balancesheet" => table_report(o, mut j, .Sheet, mut out)?,
         _ => table_report(o, mut j, .Changes, mut out)?,
@@ -217,5 +220,30 @@ test "what is owned and owed, earned and spent" {
         assert table_of(s, ["bs", "-M"])? == "                    2024-01-31  2024-02-29\nAssets\n  Assets:Bank             $100         $90\n  Total                   $100         $90\nLiabilities\n  Liabilities:Card           0         $20\n  Total                      0         $20\nNet                       $100         $70\n"
         assert table_of(s, ["is", "-M"])? == "                 2024-01  2024-02  Total\nIncome\n  Income:Pay        $100        0   $100\n  Total             $100        0   $100\nExpenses\n  Expenses:Food        0      $30    $30\n  Total                0      $30    $30\nNet                 $100     $-30    $70\n"
         assert table_of(s, ["is", "-p", "2024", "--json"])? == "{\"report\":\"incomestatement\",\n\"periods\":[{\"first_day\":\"2024-01-01\",\"last_day\":\"2024-12-31\"}],\n\"sections\":[\n{\"name\":\"Income\",\"accounts\":[\n  {\"account\":\"Income:Pay\",\"amounts\":[[{\"commodity\":\"$\",\"quantity\":\"100\"}]]}],\n \"sum\":{\"amounts\":[[{\"commodity\":\"$\",\"quantity\":\"100\"}]]}},\n{\"name\":\"Expenses\",\"accounts\":[\n  {\"account\":\"Expenses:Food\",\"amounts\":[[{\"commodity\":\"$\",\"quantity\":\"30\"}]]}],\n \"sum\":{\"amounts\":[[{\"commodity\":\"$\",\"quantity\":\"30\"}]]}}],\n\"net\":{\"amounts\":[[{\"commodity\":\"$\",\"quantity\":\"70\"}]]},\n\"left_out\":[]}\n"
+    }
+}
+
+/// The last day of the month counts and the day after does not, and what is saved has an envelope, too.
+test "envelopes and budgets of a month" {
+    let s = "~ Monthly\n    Expenses:Food  $$400\n    Assets:Savings  $$50\n    Expenses:Rent  $$500\n    Assets:Bank\n\n~ Monthly\n    Assets:Holiday  $$20\n    Expenses:Fun\n\n2024/06/01 p\n    Expenses:Food:Out  $$350\n    Assets:Bank\n\n2024/06/30 last day\n    Expenses:Food  $$30\n    Expenses:Other  $$7\n    Assets:Bank\n\n2024/07/01 after\n    Expenses:Food  $$1\n    Assets:Bank\n"
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        assert table_of(s, ["envelopes"])? == "Envelopes, 2024-06\n                Before  Added  Spent  Left\nAssets:Holiday       0    $$20      0   $$20\nAssets:Savings       0    $$50      0   $$50\nExpenses:Food        0   $$400   $$380   $$20\nExpenses:Rent        0   $$500      0  $$500\nTotal                0   $$970   $$380  $$590\nSpent without an envelope: $$7\n"
+        assert table_of(s, ["budget"])? == "Budget, 2024-06\n                  Planned  Actual  Left\nExpenses\n  Expenses:Food      $$400    $$380   $$20\n  Expenses:Fun       $$-20       0  $$-20\n  Expenses:Rent      $$500       0  $$500\n  Total              $$880    $$380  $$500\nOther\n  Assets:Holiday      $$20       0   $$20\n  Assets:Savings      $$50       0   $$50\n  Total               $$70       0   $$70\nNot planned\n  Expenses:Other        0      $$7   $$-7\n"
+    }
+}
+
+test "a table of one posting" {
+    let s = "2024/01/05 p\n    (A)  $$5\n"
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        assert table_of(s, ["bal", "-M"])? == "       2024-01  Total\nA           $$5     $$5\nTotal       $$5     $$5\n"
+    }
+}
+
+/// What cancels out over all periods was still left out of each.
+test "accounts of no known kind are named" {
+    let s = "2024/01/05 p\n    A  $$5\n    Assets:B\n2024/02/05 p\n    A  $$-5\n    Assets:B\n"
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        assert table_of(s, ["is", "-M"])? == "          2024-01  2024-02  Total\nIncome\n  Total         0        0      0\nExpenses\n  Total         0        0      0\nNet             0        0      0\n"
+        assert table_of(s, ["is", "-M", "--json"])?.ends_with("\"left_out\":[\"A\"]}\n")
     }
 }
