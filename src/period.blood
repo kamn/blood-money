@@ -42,9 +42,6 @@ pub struct DateRead {
     whole: bool
 }
 
-/// The place in a list of names of this one, or of its first three letters.
-pub fn name_index(names: [str], s: str) -> Option<u64> { .None }
-
 pub const MONTHS: [str; 12] = [
     "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
     "december",
@@ -52,29 +49,384 @@ pub const MONTHS: [str; 12] = [
 
 pub const DAYS: [str; 7] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
 
+/// The place in a list of names of this one, or of its first three letters.
+pub fn name_index(names: [str], s: str) -> Option<u64> {
+    for i in 0..names.len() {
+        if names[i] == s || s.len() == 3 && names[i].starts_with(s) { return .Some(i) }
+    }
+    .None
+}
+
+/// Where white space from here on ends, that of other scripts too.
+pub fn white_end(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() {
+        let c = std.text.decode_char(s, i)
+        if !std.text.is_whitespace(c.c) { break }
+        i += c.len
+    }
+    i
+}
+
+/// Where the next white space is, or the end.
+pub fn word_end(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() {
+        let c = std.text.decode_char(s, i)
+        if std.text.is_whitespace(c.c) { break }
+        i += c.len
+    }
+    i
+}
+
 /// YEAR/MONTH/DAY or MONTH/DAY at the start of a text, with `/`, `-` or `.`. Without a day it is a month.
-pub fn read_date(s: str, year: i32) -> Option<DateRead> { .None }
+pub fn read_date(s: str, year: i32) -> Option<DateRead> {
+    let b: [u8] = s
+    let n: [u32; 3] = [0, 0, 0]
+    let digits: [u64; 3] = [0, 0, 0]
+    let parts: u64 = 0
+    let i: u64 = 0
+    while true {
+        let start = i
+        while i < b.len() && b[i] >= '0' && b[i] <= '9' && i - start < 5 {
+            n[parts] = n[parts] * 10 + (b[i] - '0').to_u32()
+            i += 1
+        }
+        if i == start { return .None }
+        digits[parts] = i - start
+        parts += 1
+        if parts == 3 || i >= b.len() || !(b[i] == '/' || b[i] == '-' || b[i] == '.') { break }
+        i += 1
+    }
+    let y = year
+    let m = n[0]
+    let d = n[1]
+    if digits[0] == 4 && parts > 1 {
+        y = n[0].to_i32()
+        m = n[1]
+        d = if parts == 3 { n[2] } else { 1 }
+        if digits[1] > 2 || digits[2] > 2 { return .None }
+    } else if parts != 2 || digits[0] > 2 || digits[1] > 2 {
+        return .None
+    }
+    if y < 1 { return .None }
+    let .Some(date) = Date.new(y, m, d) else { return .None }
+    .Some(DateRead { date, len: i, whole: parts == 3 || digits[0] != 4 })
+}
 
 /// A date as it stands in a journal, and nothing else.
-pub fn whole_date(s: str, year: i32) -> Option<Date> { .None }
+pub fn whole_date(s: str, year: i32) -> Option<Date> {
+    if read_date(s, year) is .Some(d) && d.len == s.len() { .Some(d.date) } else { .None }
+}
 
 /// The day of a text in a format such as %d/%m/%Y, for a bank's file.
-pub fn parse_date_as(s: str, format: str) -> Option<Date> { .None }
+pub fn parse_date_as(s: str, format: str) -> Option<Date> {
+    let y: Option<i32> = .None
+    let m: Option<u32> = .None
+    let d: Option<u32> = .None
+    let b: [u8] = s
+    let i = white_end(s, 0)
+    let f: u64 = 0
+    while f < format.len() {
+        let c = std.text.decode_char(format, f)
+        f += c.len
+        if c.c != '%' {
+            if std.text.is_whitespace(c.c) {
+                i = white_end(s, i)
+            } else if i < s.len() && std.text.decode_char(s, i).c == c.c {
+                i += c.len
+            } else {
+                return .None
+            }
+            continue
+        }
+        if f >= format.len() { return .None }
+        let what = std.text.decode_char(format, f)
+        f += what.len
+        if what.c == 'b' || what.c == 'B' || what.c == 'h' {
+            let from = i
+            while i < s.len() {
+                let c = std.text.decode_char(s, i)
+                if !std.text.is_alphabetic(c.c) { break }
+                i += c.len
+            }
+            let .Some(at) = name_index(MONTHS, std.text.lower(s[from..i])) else { return .None }
+            m = .Some(at.to_u32() + 1)
+            continue
+        }
+        let from = i
+        let most: u64 = if what.c == 'Y' { 4 } else { 2 }
+        let n: u32 = 0
+        while i < b.len() && i - from < most && b[i] >= '0' && b[i] <= '9' {
+            n = n * 10 + (b[i] - '0').to_u32()
+            i += 1
+        }
+        if i == from { return .None }
+        match what.c {
+            'Y' if i - from == 4 => { y = .Some(n.to_i32()) }
+            'y' => { y = .Some(n.to_i32() + if n < 70 { 2000 } else { 1900 }) }
+            'm' => { m = .Some(n) }
+            'd' | 'e' => { d = .Some(n) }
+            // The time is of no interest.
+            'H' | 'M' | 'S' | 'I' => {}
+            _ => { return .None }
+        }
+    }
+    if white_end(s, i) < s.len() { return .None }
+    if y is .Some(y) && m is .Some(m) && d is .Some(d) { Date.new(y, m, d) } else { .None }
+}
 
 /// The first day of the one that this day is in.
-pub fn Unit.start(u: Unit, d: Date, now: Now) -> Date { d }
+pub fn Unit.start(u: Unit, d: Date, now: Now) -> Date {
+    let t = d.ymd()
+    match u {
+        .Day => d,
+        .Week => d.add_days(0 - rem_down(d.weekday().to_i32() - now.week_start.to_i32(), 7)),
+        .Month => day_of(t.y, t.m, 1),
+        .Quarter => day_of(t.y, (t.m - 1) / 3 * 3 + 1, 1),
+        .Year => day_of(t.y, 1, 1),
+    }
+}
 
 /// So many later.
-pub fn Unit.add(u: Unit, d: Date, n: i32) -> Date { d }
+pub fn Unit.add(u: Unit, d: Date, n: i32) -> Date {
+    match u {
+        .Day => d.add_days(n),
+        .Week => d.add_days(7 * n),
+        .Month => d.add_months(n),
+        .Quarter => d.add_months(3 * n),
+        .Year => d.add_months(12 * n),
+    }
+}
+
+priv fn unit_named(s: str) -> Option<Unit> {
+    match s {
+        "day" | "days" => .Some(.Day),
+        "week" | "weeks" => .Some(.Week),
+        "month" | "months" => .Some(.Month),
+        "quarter" | "quarters" => .Some(.Quarter),
+        "year" | "years" => .Some(.Year),
+        _ => .None,
+    }
+}
 
 /// Its parts, from the one with `first` in it up to the last one that begins on or before `last`.
-pub fn Period.parts(p: Period, first: Date, last: Date, now: Now) -> Vec<Span> { [] }
+pub fn Period.parts(p: Period, first: Date, last: Date, now: Now) -> Vec<Span> {
+    let step = p.step ?? Step { n: 1, unit: .Day }
+    // Counted from where it begins, or else from the first day.
+    let from = step.unit.start(p.begin ?? first, now)
+    // Go to the first one quickly, though not past it.
+    let days: i32 = match step.unit {
+        .Day => 1,
+        .Week => 7,
+        .Month => 31,
+        .Quarter => 92,
+        .Year => 366,
+    }
+    let i = if first > from { (first.days - from.days) / (days * step.n) } else { 0 }
+    let out: Vec<Span> = []
+    while true {
+        let a = step.unit.add(from, step.n * i)
+        let b = step.unit.add(from, step.n * (i + 1))
+        i += 1
+        if b <= first { continue }
+        if p.begin is .Some(d) && a < d { a = d }
+        if a > last { break }
+        if p.end is .Some(e) {
+            if a >= e { break }
+            if b > e { b = e }
+        }
+        out.push(Span { from: a, to: b })
+    }
+    out
+}
+
+priv fn unexpected_date(w: str, s: str) -> Fail {
+    failed("bad-date", "Unexpected date \"${clip(w, 60)}\"${if w == s { "" } else { " in \"${clip(s, 60)}\"" }}")
+}
 
 /// The period or the day of some words.
-pub fn parse_period(s: str, now: Now) -> Period fails { Fail } { fail failed("other", "not written yet") }
+pub fn parse_period(s: str, now: Now) -> Period fails { Fail } {
+    let words: Vec<str> = []
+    let from = white_end(s, 0)
+    while from < s.len() {
+        let to = word_end(s, from)
+        words.push(std.text.lower(s[from..to]).replace("İ", "i\u{307}"))
+        from = white_end(s, to)
+    }
+    let p = Period {}
+    let i: u64 = 0
+    while i < words.len() {
+        let w = words[i].clone()
+        i += 1
+        match w {
+            "daily" => { p.step = .Some(Step { n: 1, unit: .Day }) }
+            "weekly" => { p.step = .Some(Step { n: 1, unit: .Week }) }
+            "biweekly" => { p.step = .Some(Step { n: 2, unit: .Week }) }
+            "monthly" => { p.step = .Some(Step { n: 1, unit: .Month }) }
+            "bimonthly" => { p.step = .Some(Step { n: 2, unit: .Month }) }
+            "quarterly" => { p.step = .Some(Step { n: 1, unit: .Quarter }) }
+            "yearly" | "annually" => { p.step = .Some(Step { n: 1, unit: .Year }) }
+            "every" => {
+                let n: i64 = 1
+                if (try std.text.parse_i64(date_word(words, i, s)?)).ok() is .Some(k) && k.to_i32().to_i64() == k {
+                    n = k
+                    i += 1
+                }
+                let .Some(unit) = unit_named(date_word(words, i, s)?) else { fail unexpected_date(words[i], s) }
+                i += 1
+                if n < 1 || n > 10_000 { fail failed("bad-date", "\"every $n\" is no length of a period") }
+                p.step = .Some(Step { n: n.to_i32(), unit })
+            }
+            "from" | "since" => { p.begin = .Some(read_span(words, mut i, now, s)?.from) }
+            "to" | "until" => { p.end = .Some(read_span(words, mut i, now, s)?.from) }
+            "-" if p.begin is .Some(_) => { p.end = .Some(read_span(words, mut i, now, s)?.to) }
+            _ => {
+                if w != "in" { i -= 1 }
+                let all = read_span(words, mut i, now, s)?
+                p.begin = .Some(all.from)
+                p.end = .Some(all.to)
+            }
+        }
+    }
+    p
+}
+
+priv fn date_word(words: Vec<str>, i: u64, s: str) -> str fails { Fail } {
+    if i >= words.len() { fail failed("bad-date", "\"${clip(s, 60)}\" ends where a date should follow") }
+    words[i].clone()
+}
+
+priv fn a_year(s: str) -> Option<i32> {
+    let b: [u8] = s
+    if b.len() != 4 { return .None }
+    let n: i32 = 0
+    for c in b {
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_i32()
+    }
+    if n > 0 { .Some(n) } else { .None }
+}
+
+priv fn a_quarter(y: i32, s: str) -> Option<Date> {
+    if !s.starts_with("q") { return .None }
+    if (try std.num.parse_u64(s[1..])).ok() is .Some(q) && q >= 1 && q <= 4 { return Date.new(y, q.to_u32() * 3, 1) }
+    .None
+}
+
+priv fn span_of(unit: Unit, d: Date, now: Now) -> Span {
+    let from = unit.start(d, now)
+    Span { from, to: unit.add(from, 1) }
+}
+
+/// The first day of what some words mean, and the first after it.
+priv fn read_span(words: Vec<str>, mut at: u64, now: Now, s: str) -> Span fails { Fail } {
+    let w = date_word(words, at, s)?
+    let next = if at + 1 < words.len() { words[at + 1].clone() } else { "" }
+    at += 1
+    let today = now.today
+    match w {
+        "today" => { return span_of(.Day, today, now) }
+        "yesterday" => { return span_of(.Day, today.add_days(-1), now) }
+        "tomorrow" => { return span_of(.Day, today.add_days(1), now) }
+        "this" | "last" | "next" | "current" | "previous" => {
+            let .Some(unit) = unit_named(next) else { fail unexpected_date(if next.is_empty() { w } else { next }, s) }
+            at += 1
+            let n: i32 = if w == "last" || w == "previous" { -1 } else if w == "next" { 1 } else { 0 }
+            return span_of(unit, unit.add(unit.start(today, now), n), now)
+        }
+        _ => {}
+    }
+    let year = today.ymd().y
+    if a_year(w) is .Some(y) {
+        if name_index(MONTHS, next) is .Some(m) {
+            at += 1
+            return span_of(.Month, day_of(y, m.to_u32() + 1, 1), now)
+        }
+        return span_of(.Year, day_of(y, 1, 1), now)
+    }
+    if name_index(MONTHS, w) is .Some(m) {
+        let y = a_year(next)
+        if y is .Some(_) { at += 1 }
+        return span_of(.Month, day_of(y ?? year, m.to_u32() + 1, 1), now)
+    }
+    if name_index(DAYS, w) is .Some(d) {
+        // The last one, today included.
+        return span_of(.Day, today.add_days(0 - rem_down(today.weekday().to_i32() - d.to_i32(), 7)), now)
+    }
+    if at + 1 < words.len() && words[at + 1] == "ago" {
+        if (try std.num.parse_u64(w)).ok() is .Some(n) && n < 65_536 {
+            if unit_named(next) is .Some(unit) {
+                at += 2
+                return span_of(.Day, unit.add(today, 0 - n.to_i32()), now)
+            }
+        }
+    }
+    if a_quarter(year, w) is .Some(d) { return span_of(.Quarter, d, now) }
+    if w.len() > 4 && w.is_char_boundary(4) {
+        if a_year(w[0..4]) is .Some(y) {
+            if a_quarter(y, w[4..]) is .Some(d) { return span_of(.Quarter, d, now) }
+        }
+    }
+    if read_date(w, year) is .Some(d) && d.len == w.len() {
+        return span_of(if d.whole { .Day } else { .Month }, d.date, now)
+    }
+    if w.byte(0) >= '0' && w.byte(0) <= '9' { fail failed("bad-date", "Invalid date \"${clip(w, 60)}\"") }
+    fail unexpected_date(w, s)
+}
 
 /// The first day of what an option such as --begin says.
-pub fn parse_day(s: str, now: Now) -> Date fails { Fail } { fail failed("other", "not written yet") }
+pub fn parse_day(s: str, now: Now) -> Date fails { Fail } {
+    let p = parse_period(s, now)?
+    if p.step is .None && p.end is .Some(_) && p.begin is .Some(d) { return d }
+    fail unexpected_date(s, s)
+}
 
 /// Write a date as a format with %Y %m %d and the like says.
-pub fn format_date(d: Date, format: str) -> str { "" }
+pub fn format_date(d: Date, format: str) -> str {
+    let t = d.ymd()
+    let two = rem_down(t.y, 100).to_u64()
+    let month: view str = MONTHS[t.m - 1]
+    let weekday: view str = DAYS[d.weekday()]
+    let out: str = ""
+    let i: u64 = 0
+    while i < format.len() {
+        let c = std.text.decode_char(format, i)
+        i += c.len
+        if c.c != '%' || i >= format.len() {
+            out.push_scalar(c.c)
+            continue
+        }
+        let what = std.text.decode_char(format, i)
+        i += what.len
+        match what.c {
+            'Y' => out.push("${if t.y < 0 { "-" } else { "" }}${padded(t.y.unsigned_abs().to_u64(), if t.y < 0 { 3 } else { 4 }, "0")}"),
+            'y' => out.push(padded(two, 2, "0")),
+            'm' => out.push(padded(t.m.to_u64(), 2, "0")),
+            'd' => out.push(padded(t.d.to_u64(), 2, "0")),
+            'e' => out.push(padded(t.d.to_u64(), 2, " ")),
+            'b' | 'h' => out.push(capital(month)[0..3]),
+            'B' => out.push(capital(month)),
+            'a' => out.push(capital(weekday)[0..3]),
+            'A' => out.push(capital(weekday)),
+            'j' => out.push(padded(d.day_of_year().to_u64(), 3, "0")),
+            'V' => out.push(padded(d.iso_week().to_u64(), 2, "0")),
+            'F' => out.push(iso(d)),
+            'D' => out.push("${padded(t.m.to_u64(), 2, "0")}/${padded(t.d.to_u64(), 2, "0")}/${padded(two, 2, "0")}"),
+            '%' => out.push("%"),
+            _ => {
+                out.push("%")
+                out.push_scalar(what.c)
+            }
+        }
+    }
+    out
+}
+
+priv fn padded(n: u64, width: u64, fill: str) -> str {
+    let s: str = ""
+    for _ in std.text.decimal_len(n)..width { s.push(fill) }
+    "$s$n"
+}
+
+priv fn capital(name: str) -> str { "${std.text.upper(name[0..1])}${name[1..]}" }

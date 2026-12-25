@@ -1,0 +1,125 @@
+namespace money
+
+priv const TEST_NOW: Now = Now { today: Date { days: 19889 }, week_start: 0 }
+
+priv fn span_text(s: str) -> str {
+    let p = parse_period(s, TEST_NOW) catch { e => { return e.message() } }
+    let end = if p.end is .Some(d) { iso(d) } else { "" }
+    if p.begin is .Some(d) { "${iso(d)} $end" } else { end }
+}
+
+priv fn first_parts(s: str, first: Date) -> str {
+    let p = parse_period(s, TEST_NOW) catch { e => { return e.message() } }
+    let all = p.parts(first, first.add_days(200), TEST_NOW)
+    "${iso(all[0].from)} ${iso(all[0].to)} ${iso(all[1].from)} ${iso(all[1].to)}"
+}
+
+test "words of periods" {
+    assert TEST_NOW.today == day_of(2024, 6, 15)
+    assert span_text("march") == "2024-03-01 2024-04-01"
+    assert span_text("may 2023") == "2023-05-01 2023-06-01"
+    assert span_text("2023 May") == "2023-05-01 2023-06-01"
+    assert span_text("2023") == "2023-01-01 2024-01-01"
+    assert span_text("2024Q2") == "2024-04-01 2024-07-01"
+    assert span_text("last quarter") == "2024-01-01 2024-04-01"
+    assert span_text("this week") == "2024-06-09 2024-06-16"
+    assert span_text("3 days ago") == "2024-06-12 2024-06-13"
+    assert span_text("from 2023 to 2024/02") == "2023-01-01 2024-02-01"
+    assert span_text("from 2023 - 2024/02") == "2023-01-01 2024-03-01"
+    assert span_text("in\u{a0}2023-05") == "2023-05-01 2023-06-01"
+    assert span_text("yesterday") == "2024-06-14 2024-06-15"
+    assert span_text("saturday") == "2024-06-15 2024-06-16"
+    assert span_text("sun") == "2024-06-09 2024-06-10"
+}
+
+test "words that are no period" {
+    assert span_text("Never") == "Unexpected date \"never\" in \"Never\""
+    assert span_text("never") == "Unexpected date \"never\""
+    assert span_text("from") == "\"from\" ends where a date should follow"
+    assert span_text("every") == "\"every\" ends where a date should follow"
+    assert span_text("every 0 days") == "\"every 0\" is no length of a period"
+    assert span_text("every 99999999999 days") == "Unexpected date \"99999999999\" in \"every 99999999999 days\""
+    assert span_text("2024/02/30") == "Invalid date \"2024/02/30\""
+    assert span_text("last") == "Unexpected date \"last\""
+    assert span_text("every 2 x") == "Unexpected date \"x\" in \"every 2 x\""
+    assert span_text("2024/1/1x") == "Invalid date \"2024/1/1x\""
+}
+
+test "parts of periods" {
+    let first = day_of(2024, 1, 5)
+    assert first_parts("monthly from 2024/01/10", first) == "2024-01-10 2024-02-01 2024-02-01 2024-03-01"
+    assert first_parts("every 3 months from 2023/05/01", first) == "2023-11-01 2024-02-01 2024-02-01 2024-05-01"
+    assert first_parts("weekly", first) == "2023-12-31 2024-01-07 2024-01-07 2024-01-14"
+}
+
+test "the dates of a bank" {
+    let day: Option<Date> = .Some(day_of(2024, 3, 5))
+    assert parse_date_as("05.03.2024", "%d.%m.%Y") == day
+    assert parse_date_as(" 5 Mar 24", "%d %b %y") == day
+    assert parse_date_as("2024-03-05 13:45", "%Y-%m-%d %H:%M") == day
+    assert parse_date_as("05/13/2024", "%d/%m/%Y") is .None
+    assert parse_date_as("05/03/2024x", "%d/%m/%Y") is .None
+    assert parse_date_as("05/03/24", "%d/%m/%Y") is .None
+}
+
+test "each day comes back from every format that names it" {
+    let r = std.rand.seeded(11)
+    for _ in 0..2000 {
+        let d = Date { days: r.below(47_000).to_i32() - 25_000 }
+        for f in ["%Y-%m-%d", "%F", "%e %B %Y", "%d.%m.%Y", "%b %d, %Y"] {
+            let s = format_date(d, f)
+            if f != "%F" { assert parse_date_as(s, f) == Option.Some(d) }
+        }
+        assert whole_date(written(d), 1) == Option.Some(d)
+        assert whole_date(iso(d), 1) == Option.Some(d)
+        let t = d.ymd()
+        assert whole_date("${t.m}/${t.d}", t.y) == Option.Some(d)
+        assert (parse_day(iso(d), TEST_NOW)?) == d
+    }
+}
+
+/// The parts of a period follow each other without a gap, the first has the first day and none is empty.
+test "parts tile the days" {
+    let r = std.rand.seeded(12)
+    let units: [Unit; 5] = [.Day, .Week, .Month, .Quarter, .Year]
+    for _ in 0..2000 {
+        let now = Now { today: TEST_NOW.today, week_start: r.below(7).to_u32() }
+        let first = Date { days: 15_000 + r.below(5000).to_i32() }
+        let last = first.add_days(r.below(900).to_i32())
+        let p = Period { step: .Some(Step { n: 1 + r.below(9).to_i32(), unit: units[r.below(5)] }) }
+        if r.below(2) == 0 { p.begin = .Some(first.add_days(r.below(2000).to_i32() - 1800)) }
+        if r.below(2) == 0 { p.end = .Some(last.add_days(r.below(300).to_i32() + 1)) }
+        let all = p.parts(first, last, now)
+        if p.begin is .Some(d) && d > last {
+            assert all.is_empty()
+            continue
+        }
+        assert all[0].from <= first || p.begin == Option.Some(all[0].from)
+        assert all[0].to > first
+        assert all[all.len() - 1].from <= last && all[all.len() - 1].to > last
+        for i in 0..all.len() {
+            assert all[i].from < all[i].to
+            if i > 0 { assert all[i].from == all[i - 1].to }
+        }
+    }
+}
+
+test "no text of dates can stop the program" {
+    let r = std.rand.seeded(13)
+    let words = [
+        "every", "from", "to", "-", "in", "last", "next", "2024", "0000", "9999", "q1", "2024q4", "5", "-3", "10000", "65535", "days",
+        "years", "ago", "monthly", "may", "mon", "2024/02/29", "2/30", "é", "İ", "99999999999999999999", "9999/12/31", "2024é",
+    ]
+    for _ in 0..5000 {
+        let s: str = ""
+        for _ in 0..r.below(6) {
+            s.push(words[r.below(words.len())])
+            s.push(if r.below(5) == 0 { "" } else { " " })
+        }
+        if (try parse_period(s, TEST_NOW)).ok() is .Some(p) {
+            if p.begin is .Some(d) { assert !format_date(d, "%Y %y %V %j").is_empty() }
+        }
+        let _ = read_date(s, 2024)
+        let _ = parse_date_as(s, "%d %b %y")
+    }
+}
