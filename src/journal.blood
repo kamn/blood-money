@@ -256,7 +256,7 @@ pub fn state_of(x: Xact, p: Post) -> State { if p.state is .None { x.state } els
 
 // --- notes and tags -----------------------------------------------------------
 
-/// The lines of a note.
+/// The lines of a note. An empty one at the end does not count.
 pub fn Journal.lines_of(j: Journal, note: Txt, mut out: Vec<Txt>) {
     if note.is_empty() { return }
     let b: [u8] = j.text
@@ -269,7 +269,7 @@ pub fn Journal.lines_of(j: Journal, note: Txt, mut out: Vec<Txt>) {
         }
         i += 1
     }
-    out.push(Txt { from, to: note.to })
+    if from < note.to { out.push(Txt { from, to: note.to }) }
 }
 
 /// The lines of notes that say something about a posting, those of its entry first.
@@ -292,14 +292,47 @@ pub struct Tag {
 
 priv fn is_space(c: u8) -> bool { c == ' ' || c >= 9 && c <= 13 }
 
-/// Without the spaces around it.
+/// How many bytes the white space here takes, or 0 if there is none.
+priv fn white_len(b: [u8], i: u32, to: u32) -> u32 {
+    let c = b[i]
+    if c < 0x80 { return if is_space(c) { 1 } else { 0 } }
+    if c == 0xC2 && i + 1 < to && (b[i + 1] == 0x85 || b[i + 1] == 0xA0) { return 2 }
+    if i + 2 >= to { return 0 }
+    let x = b[i + 1]
+    let y = b[i + 2]
+    let white = match c {
+        0xE1 => x == 0x9A && y == 0x80,
+        0xE2 => x == 0x80 && (y <= 0x8A || y == 0xA8 || y == 0xA9 || y == 0xAF) || x == 0x81 && y == 0x9F,
+        0xE3 => x == 0x80 && y == 0x80,
+        _ => false,
+    }
+    if white { 3 } else { 0 }
+}
+
+/// Without the white space around it.
 pub fn Journal.trimmed(j: Journal, t: Txt) -> Txt {
     let b: [u8] = j.text
     let from = t.from
+    while from < t.to {
+        let n = white_len(b, from, t.to)
+        if n == 0 { break }
+        from += n
+    }
+    j.trimmed_end(Txt { from, to: t.to })
+}
+
+/// Without the white space at its end.
+pub fn Journal.trimmed_end(j: Journal, t: Txt) -> Txt {
+    let b: [u8] = j.text
     let to = t.to
-    while from < to && is_space(b[from]) { from += 1 }
-    while to > from && is_space(b[to - 1]) { to -= 1 }
-    Txt { from, to }
+    while to > t.from {
+        let i = to - 1
+        while i > t.from && (b[i] & 0xC0) == 0x80 { i -= 1 }
+        let n = white_len(b, i, to)
+        if n == 0 || i + n != to { break }
+        to = i
+    }
+    Txt { from: t.from, to }
 }
 
 /// The tags of one line of a note.
@@ -309,9 +342,9 @@ pub fn Journal.tags_in(j: Journal, line: Txt, mut out: Vec<Tag>) {
     let i = t.from
     let is_first = true
     while i < t.to {
-        while i < t.to && is_space(b[i]) { i += 1 }
+        while i < t.to && white_len(b, i, t.to) > 0 { i += white_len(b, i, t.to) }
         let from = i
-        while i < t.to && !is_space(b[i]) { i += 1 }
+        while i < t.to && white_len(b, i, t.to) == 0 { i += 1 }
         if i == from { break }
         if is_first && b[i - 1] == ':' && b[from] != ':' {
             let computed = i - from > 1 && b[i - 2] == ':'

@@ -32,3 +32,30 @@ test "accounts in the order of a chart" {
     for i in j.chart() { out.push(j.accounts[i].name.clone()) }
     assert std.text.join(out, "|") == "A|A:B|A:B:C|A B"
 }
+
+test "white space of every kind is cut off" {
+    let j = Journal.new(Now { today: day_of(2024, 1, 1), week_start: 0 }, false)
+    for w in [" ", "\t", "\r", "\u{85}", "\u{a0}", "\u{1680}", "\u{2003}", "\u{2028}", "\u{202f}", "\u{205f}", "\u{3000}"] {
+        assert j.s(j.trimmed(j.keep("$w ${w}é$w"))) == "é"
+        assert j.s(j.trimmed_end(j.keep("${w}x$w$w"))) == "${w}x"
+        assert j.trimmed(j.keep("$w$w")).is_empty()
+        assert tags_shown(":a:$w:b:") == "a|b"
+    }
+    for s in ["é", "\u{2010}", "\u{200b}", "‰", "x\u{e000}"] { assert j.s(j.trimmed(j.keep(s))) == s }
+}
+
+test "lines of a note" {
+    let j = Journal.new(Now { today: day_of(2024, 1, 1), week_start: 0 }, false)
+    for s in ["", "a", "a\nb", "a\n\nb", "\n"] {
+        let all: Vec<Txt> = []
+        j.lines_of(j.keep(s), mut all)
+        let shown: str = ""
+        for t in all { shown.push("${j.s(t)}|") }
+        assert shown == (if s == "" { "" } else if s == "\n" { "|" } else { "${s.replace("\n", "|")}|" })
+        all.clear()
+        if s != "" && s != "\n" {
+            j.lines_of(j.keep("$s\n"), mut all)
+            assert all.len() == s.split("\n").len()
+        }
+    }
+}
