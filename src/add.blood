@@ -395,6 +395,7 @@ priv fn is_same_file(a: std.sys.CStat, b: std.sys.CStat) -> bool { std.sys.stat_
 /// The text of a file, once it is locked, and what the file was before it was read. Nothing if
 /// another one has taken its place, as whoever had the lock may have done.
 priv struct LockedText {
+    file: i32
     was: std.sys.CStat
     text: Vec<u8>
 }
@@ -411,8 +412,7 @@ priv fn read_locked(to: std.path.OsPath) -> Option<LockedText> needs { std.os.Li
     let text = std.bytes.Bytes.with_capacity(std.sys.stat_size(was).to_u64() + 1)
     while text.read_from_fd(fd, 1)? > 0 {}
     // It stays open, and so locked.
-    let _ = std.os.into_raw(move fd)
-    .Some(LockedText { was, text: std.bytes.Bytes.into_vec(move text) })
+    .Some(LockedText { file: std.os.into_raw(move fd), was, text: std.bytes.Bytes.into_vec(move text) })
 }
 
 pub fn Target.open(o: Options) -> Target needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { Fail } {
@@ -446,6 +446,8 @@ pub fn open_target(name: str) -> Target needs { std.sys.Fs, std.sys.Clock, std.o
             waited = true
             let age = std.sys.Clock.wall().ns - std.sys.stat_meta(file.was).modified.ns
             if age >= 0 && age < 2_000_000_000 {
+                // Or its lock would keep us out.
+                std.os.close_quiet(std.os.from_raw(file.file))
                 std.sys.Clock.sleep(std.time.millis(50))
                 continue
             }
