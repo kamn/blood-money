@@ -1,4 +1,4 @@
-# Puts Blood on this machine, once its hash is the one that is written here.
+# Puts Blood on this machine, once its hash is the one that is written here, and gets the packages of package.lock.
 name: blood
 runs:
   using: composite
@@ -18,3 +18,5 @@ runs:
         echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
         echo "BLOOD_TAG=$tag" >> "$GITHUB_ENV"
         if [ "$(uname -s)" = Linux ]; then sudo apt-get -q update && sudo apt-get -qy install clang lld musl-dev; fi
+    - shell: bash
+      run: blood pkg fetch

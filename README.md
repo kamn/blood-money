@@ -111,6 +111,7 @@ It reads ledger format. Most everyday journals work as they are; an unknown dire
 It is written in [Blood](https://blood-lang.org). With version 0.0.23 of that, and Clang 16 or later:
 
 ```sh
+blood pkg fetch
 blood build money.main -o blood-money
 ```
 
