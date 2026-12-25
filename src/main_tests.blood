@@ -1,0 +1,8 @@
+namespace money
+
+test "the lines of an error are shown as they are" {
+    assert marked_lines("") == ""
+    assert marked_lines("a\r\n b\r") == "> a\n>  b\r\n"
+    assert marked_lines("a\n\nb\n") == "> a\n> \n> b\n"
+    assert marked_lines("a\r\r\n") == "> a\r\n"
+}

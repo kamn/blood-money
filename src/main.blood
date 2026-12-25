@@ -126,7 +126,20 @@ priv fn show_error(mut out: std.bytes.Bytes, p: Problem) needs { std.sys.Stdio, 
     let s: str = ""
     if p.line > 0 {
         s.push("\"${p.file}\", line ${p.line}:\n")
-        for l in p.context.lines() { s.push("> $l\n") }
+        s.push(marked_lines(p.context))
     }
     say(mut out, "${s}Error: ${p.message}")
+}
+
+/// Each line after "> ". A carriage return belongs to the end of a line only before a line feed.
+priv fn marked_lines(context: str) -> str {
+    let out: str = ""
+    let parts = context.split("\n")
+    let last = parts.len() - 1
+    for i in 0..parts.len() {
+        if i == last && parts[i].is_empty() { break }
+        let cut: u64 = if i < last && parts[i].ends_with("\r") { 1 } else { 0 }
+        out.push("> ${parts[i][0..parts[i].len() - cut]}\n")
+    }
+    out
 }
