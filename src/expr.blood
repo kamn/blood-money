@@ -189,7 +189,7 @@ priv struct Steps {
 priv const MOST_STEPS: u64 = 1_000_000_000
 
 /// More than these are refused.
-priv const MOST_FREE: u64 = 2000
+priv const MOST_FREE: u64 = 1000
 
 priv const MOST_COPIES: u64 = 2_000_000
 
