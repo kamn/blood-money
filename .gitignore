@@ -1,2 +1,9 @@
 .blood/
 /blood-money
+# Built from tests/
+/changes
+/compare
+/damage
+/mutate
+/saves
+/whole

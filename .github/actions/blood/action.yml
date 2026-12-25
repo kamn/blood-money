@@ -17,6 +17,6 @@ runs:
         tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
         echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
         echo "BLOOD_TAG=$tag" >> "$GITHUB_ENV"
-        if [ "$(uname -s)" = Linux ]; then sudo apt-get -q update && sudo apt-get -qy install clang lld musl-dev; fi
+        if [ "$(uname -s)" = Linux ]; then sudo apt-get -q update && sudo apt-get -qy install clang lld musl-dev sqlite3; fi
     - shell: bash
       run: blood pkg fetch
