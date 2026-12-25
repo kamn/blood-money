@@ -1,0 +1,597 @@
+// The laws that take more than a few lines.
+namespace whole
+
+fn order_does_not_matter(p: trial.Place, j: [Entry], mut r: std.rand.Rng) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    let other = j.to_vec()
+    for e in mut other {
+        e.short = false
+        std.rand.Rng.shuffle(mut r, mut e.parts)
+    }
+    std.rand.Rng.shuffle(mut r, mut other)
+    p.put("j", text_of_all(other))?
+    same("shuffled", balances(p, "")?, model(j).show())?
+}
+
+fn a_file_can_be_split(p: trial.Place, j: [Entry], mut r: std.rand.Rng) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    let whole: Vec<str> = []
+    for c in ["reg", "bal", "print"] { whole.push(answer(p, "-f j $c")?) }
+    let at = trial.upto(mut r, j.len())
+    p.put("a", text_of_all(j[..at]))?
+    p.put("b", text_of_all(j[at..]))?
+    p.put("j", "include a\ninclude b\n")?
+    for how in ["-f j", "-f a -f b"] {
+        same("split, $how reg", answer(p, "$how reg")?, whole[0])?
+        same("split, $how bal", answer(p, "$how bal")?, whole[1])?
+        same("split, $how print", answer(p, "$how print")?, whole[2])?
+    }
+}
+
+fn looks_do_not_matter(p: trial.Place, j: [Entry], mut r: std.rand.Rng) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    let out = trial.pick(mut r, ["", "\u{feff}"])
+    let end = trial.pick(mut r, ["\n", "\r\n"])
+    for l in text_of_all(j).lines() {
+        let dated = l.starts_with("2")
+        if l.is_empty() || dated {
+            out.push(trial.pick(mut r, ["", "\n", "; a note\n\n", "# 2024/01/01 no\n", "comment\n2024/01/01 no\n    A    1\nend comment\n"]))
+        }
+        let how = r.below(3)
+        out.push(if how == 0 { l.replace("    ", "\t\t") } else if how == 1 && dated { l.replace("2024/", "2024-").replace("/", "-") } else { l.clone() })
+        out.push(trial.pick(mut r, ["", "", " ", "\t"]))
+        out.push("\n")
+    }
+    p.put("j", out.replace("\n", end))?
+    same("written otherwise", balances(p, "")?, model(j).show())?
+}
+
+fn a_question_and_its_opposite(p: trial.Place, j: [Entry], mut r: std.rand.Rng) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    let a = trial.pick(mut r, ["Food", "Bank", "^Assets", "Savings$$", "@Shop", "@Zo", "%trip", "%Project=garden", "%Project"])
+    let c = trial.pick(mut r, ["Food", "Expenses", "@Boss", "@東"])
+    let e = trial.pick(mut r, ["amount > ${r.below(1000)}", "payee =~ /shop/", "date < [${day_text(r.below(366))}]", "account =~ /Bank/ and amount < 0", "cleared", "has_tag(/trip/)"])
+    let pairs = [
+        (a.clone(), "not $a")
+        ("expr '$e'", "not expr '$e'")
+        ("--limit '$e'", "--limit 'not ($e)'")
+        ("--cleared", "--uncleared")
+    ]
+    for q in pairs {
+        let both = balance(p, trial.words(q.0))?
+        both.all(balance(p, trial.words(q.1))?)
+        same("${q.0}, and ${q.1}", both.show(), model(j).show())?
+    }
+    let equal = [
+        ("expr '$e'", "--limit '$e'")
+        ("not ( $a or $c )", "not $a and not $c")
+        ("not ( $a and $c )", "not $a or not $c")
+        ("$a or $c", "$c or $a")
+    ]
+    for q in equal { same("${q.0}, and ${q.1}", balances(p, q.0)?, balances(p, q.1)?)? }
+}
+
+/// Say after some posting what its account holds; then say it wrong.
+fn a_right_check_changes_nothing(p: trial.Place, j: [Entry], mut r: std.rand.Rng) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    let count: u64 = 0
+    for e in j { count += e.parts.len() }
+    let at = r.below(count)
+    let held = no_sums()
+    let n: u64 = 0
+    let good: str = ""
+    let wrong: str = ""
+    for e in j {
+        let whole = e.clone()
+        whole.short = false
+        let lines = whole.lines()
+        let first = lines.len() - e.parts.len()
+        for i in 0..lines.len() {
+            good.push(lines[i])
+            wrong.push(lines[i])
+            if i >= first {
+                let x = e.parts[i - first]
+                held.add(x.account, x.what, x.n)
+                if n == at {
+                    let has = held.of.lookup("${x.account}  ${x.what}") ?? 0
+                    let money = x.what == "$$"
+                    good.push(if money { " = ${cents(has)}" } else { " = $has ${x.what}" })
+                    wrong.push(if money { " = ${cents(has + 1)}" } else { " = ${has + 1} ${x.what}" })
+                }
+                n += 1
+            }
+            good.push("\n")
+            wrong.push("\n")
+        }
+    }
+    p.put("j", good)?
+    same("with a right check", balances(p, "")?, model(j).show())?
+    p.put("j", wrong)?
+    if p.say("-f j bal")?.ok { fail Broken { why: "a wrong check was taken\n$wrong" } }
+}
+
+fn add_adds_and_correct_takes_away(p: trial.Place, j: [Entry], mut r: std.rand.Rng) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    let all = any_journal(mut r)
+    all.truncate(1)
+    let new = all[0].text()
+    let whole = p.get("j")?
+    let end = day_text(r.below(366))
+    let then = balances(p, "-e $end")?
+    for e in j { if e.text() == new { return } }
+    right(p, ["-f", "j", "add"], "$new\n")?
+    let now = p.get("j")?
+    let sums = model(j)
+    sums.all(model(all))
+    same("added", balances(p, "")?, sums.show())?
+    if !now.starts_with(whole) { fail Broken { why: "add changed what was there\n$now" } }
+    let head = trial.before(new, "\n")
+    let line: u64 = 0
+    let n: u64 = 0
+    for l in now.lines() {
+        n += 1
+        if l.trim_end() == head { line = n }
+    }
+    if line == 0 { fail Broken { why: "not in the file\n$now" } }
+    answer(p, "-f j correct $line")?
+    // On every day, as if it had never been there.
+    same("corrected, until then", balances(p, "-e $end")?, then)?
+    same("corrected", balances(p, "")?, model(j).show())?
+}
+
+fn a_closed_year_starts_at_nothing(p: trial.Place, j: [Entry]) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    let income = answer(p, "-f j is -p 2024 --json")?
+    let closing = answer(p, "-f j close -p 2024")?
+    if closing.is_empty() { return }
+    p.put("j", "${text_of_all(j)}$closing")?
+    same("Income and Expenses", balances(p, "^Income or ^Expenses")?, "")?
+    same("the income statement", plain_numbers(answer(p, "-f j is -p 2024 --json")?), plain_numbers(income))?
+}
+
+/// 3150 for 3150.00: how many decimals are shown depends on what else is in the journal.
+fn plain_numbers(s: str) -> str {
+    let parts = s.split("\"quantity\":\"")
+    for i in 1..parts.len() {
+        let .Some(c) = trial.cut(parts[i], "\"") else { continue }
+        parts[i] = "${hundredths(c.0)}\"${c.1}"
+    }
+    std.text.join(parts, "\"quantity\":\"")
+}
+
+fn limits_are_kept(p: trial.Place, j: [Entry], mut r: std.rand.Rng) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    let a = trial.pick(mut r, OWN)
+    let from = r.below(120)
+    let to = 120 + r.below(245)
+    let only = trial.pick(mut r, ["$$", "$$, EUR", "ACME $$"])
+    let own = "account $a\n    open ${day_text(from)}\n    close ${day_text(to)}\n    commodity $only\n"
+    let bad: u64 = 0
+    for e in j {
+        for x in e.parts {
+            if (x.account == a || x.account.starts_with("$a:")) && (e.day < from || e.day > to || !only.contains(x.what)) { bad += 1 }
+        }
+    }
+    // Before or after the entries, it says the same.
+    p.put("j", if trial.once(mut r, 2) { "$own\n${text_of_all(j)}" } else { "${text_of_all(j)}$own" })?
+    let said = p.say("-f j bal --json")?
+    let found = trial.times(said.err, "\"code\":\"account-closed\"") + trial.times(said.err, "\"code\":\"wrong-commodity\"")
+    same("postings against the limits", "$found", "$bad")?
+}
+
+/// What is done every month, all of it in hundredths, and its text.
+fn a_plan(mut r: std.rand.Rng) -> (Vec<Part>, str) {
+    let parts: Vec<Part> = []
+    let left: [i64; 2] = [0, 0]
+    for _ in 0..1 + r.below(4) {
+        let what = trial.pick(mut r, ["$$", "$$", "EUR"])
+        let n = r.range_i64(1, 9000) * (if trial.once(mut r, 2) { -1 } else { 1 })
+        left[if what == "$$" { 0 } else { 1 }] -= n
+        parts.push(Part { account: trial.pick(mut r, OWN), what, n })
+    }
+    if left[0] != 0 { parts.push(Part { account: "Assets:Cash", what: "$$", n: left[0] }) }
+    if left[1] != 0 { parts.push(Part { account: "Assets:Cash", what: "EUR", n: left[1] }) }
+    let text: str = "~ Monthly\n"
+    for x in parts { text.push("    ${x.account}  ${cents(x.n).replace("$$", "")} ${x.what}\n") }
+    text.push("\n")
+    (parts, text)
+}
+
+/// What is there with a forecast is what was there, and the plan once for each month that is still to come.
+fn a_forecast_repeats_the_plan(p: trial.Place, j: [Entry], mut r: std.rand.Rng) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    let (plan, text) = a_plan(mut r)
+    p.put("j", "$text${text_of_all(j)}")?
+    // After the last entry, whatever day it is.
+    let last: u64 = 0
+    let lines: u64 = 0
+    for e in j {
+        last = std.num.max(last, e.day)
+        lines += e.parts.len()
+    }
+    let until = r.below(366)
+    let want = model(j)
+    for d in MONTH_DAYS {
+        if d <= last || d >= until || d == 366 { continue }
+        for x in plan { want.add(x.account, x.what, x.n) }
+        lines += plan.len()
+    }
+    let now = day_text(r.below(366))
+    let day = day_text(until)
+    same("with the forecast", balances(p, "--now $now --forecast $day")?, want.show())?
+    same("lines", "${register(p, trial.words("--now $now --forecast $day"))?.len()}", "$lines")?
+    let printed = answer(p, "-f j --now $now print --forecast $day")?
+    same("print, read again", right(p, ["-f", "-", "bal"], printed)?, answer(p, "-f j --now $now bal --forecast $day")?)?
+}
+
+/// The amounts of a cell of an answer in JSON.
+fn cell(mut all: Sums, l: str, name: str, sign: i64) {
+    if trial.cut(l, "\"$name\":[") is .Some(c) { for a in amounts_in(trial.before(c.1, "]")) { all.add("", a.0, a.1 * sign) } }
+}
+
+fn a_budget_adds_up(p: trial.Place, j: [Entry], mut r: std.rand.Rng) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    let (plan, text) = a_plan(mut r)
+    p.put("j", "$text${text_of_all(j)}")?
+    let m = r.below(12)
+    let planned = no_sums()
+    let real = no_sums()
+    let said = answer(p, "-f j budget --json -b ${day_text(MONTH_DAYS[m])} -e ${if m == 11 { "2025/01/01" } else { day_text(MONTH_DAYS[m + 1]) }}")?.split("{\"account\":")
+    for i in 1..said.len() {
+        let l = trial.before(said[i], "\"sum\"")
+        let sign: i64 = if l.starts_with("\"Income") || l.starts_with("\"Liabilities") { -1 } else { 1 }
+        let left = no_sums()
+        cell(mut left, l, "planned", 1)
+        cell(mut left, l, "actual", -1)
+        cell(mut left, l, "left", -1)
+        same("planned, without actual and left", left.show(), "")?
+        cell(mut planned, l, "planned", sign)
+        cell(mut real, l, "actual", sign)
+    }
+    same("a plan adds up to nothing", planned.show(), "")?
+    // Every posting is in it once, but for accounts of the bank that have no plan.
+    let want = no_sums()
+    for e in j {
+        if e.day < MONTH_DAYS[m] || e.day >= MONTH_DAYS[m + 1] { continue }
+        for x in e.parts {
+            let has = x.account.starts_with("Income") || x.account.starts_with("Expenses")
+            for q in plan { if x.account == q.account || x.account.starts_with("${q.account}:") { has = true } }
+            if has { want.add("", x.what, x.count()) }
+        }
+    }
+    same("actual", real.show(), want.show())?
+}
+
+fn cash_goes_somewhere(p: trial.Place, j: [Entry], mut r: std.rand.Rng) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    let args = trial.pick(mut r, ["-M", "", "-p 2024", "-M -b 2024/03/05"])
+    let first: u64 = if args.contains("-b") { 64 } else { 0 }
+    let any = false
+    let want = no_sums()
+    for e in j {
+        for x in e.parts {
+            if !x.account.starts_with("Assets:Bank") && x.account != "Assets:Cash" { continue }
+            any = true
+            if e.day >= first { want.add("", x.what, x.count()) }
+        }
+    }
+    if !any { return }
+    let rows: Vec<Sums> = []
+    let net: Vec<Sums> = []
+    let said = answer(p, "-f j cashflow --json $args")?
+    for l in said.lines() {
+        let row = l.trim_start().starts_with("{\"account\"")
+        if !row && !l.starts_with("\"net\"") { continue }
+        let .Some(c) = trial.cut(l, "\"amounts\":") else { fail Broken { why: said } }
+        let cells = trial.before(c.1, "\"total\"").split("],[")
+        for i in 0..cells.len() {
+            if row && i == rows.len() { rows.push(no_sums()) }
+            if !row { net.push(no_sums()) }
+            for a in amounts_in(cells[i]) { if row { rows[i].add("", a.0, a.1) } else { net[i].add("", a.0, a.1) } }
+        }
+    }
+    if net.is_empty() { fail Broken { why: said } }
+    let sum = no_sums()
+    for i in 0..net.len() {
+        if !rows.is_empty() { same("rows, and net, in column $i", if i < rows.len() { rows[i].show() } else { "none" }, net[i].show())? }
+        sum.all(net[i])
+    }
+    same("net, and what cash changed by", sum.show(), want.show())?
+}
+
+struct Lot {
+    day: u64
+    price: i64
+    left: i64
+}
+
+fn goes_first(how: str, a: Lot, b: Lot) -> bool {
+    match how {
+        "oldest" => a.day < b.day
+        "newest" => a.day > b.day
+        "cheapest" => a.price < b.price || a.price == b.price && a.day < b.day
+        _ => a.price > b.price || a.price == b.price && a.day < b.day
+    }
+}
+
+fn shares_are_sold_in_order(p: trial.Place, mut r: std.rand.Rng) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    let how = trial.pick(mut r, ["oldest", "newest", "cheapest", "dearest"])
+    let lots: Vec<Lot> = []
+    let day: u64 = 0
+    let cash: i64 = 0
+    let gain: i64 = 0
+    let sales: u64 = 0
+    p.put("j", "")?
+    for _ in 0..2 + r.below(9) {
+        day += 1 + r.below(20)
+        let held: i64 = 0
+        for l in lots { held += l.left }
+        let price = r.range_i64(1, 5000)
+        if held == 0 || trial.once(mut r, 2) {
+            let n = r.range_i64(1, 30)
+            lots.push(Lot { day, price, left: n })
+            cash -= n * price
+            right(p, ["-f", "j", "add"], "${day_text(day)} Buy\n    Assets:Broker  $n ACME @ ${cents(price)}\n    Assets:Bank\n")?
+            continue
+        }
+        let n = 1 + r.below(held.to_u64() + 2).to_i64()
+        let got = n * price
+        let rate = "@ ${cents(price)}"
+        if trial.once(mut r, 2) {
+            got += r.below(n.to_u64()).to_i64()
+            rate = "@@ ${cents(got)}"
+        }
+        let entry = "${day_text(day)} Sell\n    Assets:Broker  -$n ACME $rate  ; why\n    Assets:Bank  ${cents(got)}\n    Income:Gains\n"
+        let sell = ["-f", "j", "add", "--json", "--sell", how.clone()]
+        let had = p.get("j")?
+        if n > held {
+            let said = p.ask(sell, entry)?
+            if said.ok || !said.err.contains("not-enough-shares") { fail Broken { why: "$n of $held were sold\n${said.all()}" } }
+            same("a refused sale changes nothing", p.get("j")?, had)?
+            continue
+        }
+        right(p, sell, entry)?
+        let now = p.get("j")?
+        if right(p, sell, entry)?.contains("\"saved\":true") { fail Broken { why: "saved twice\n$entry" } }
+        same("sent again", p.get("j")?, now)?
+        let left = n
+        let cost: i64 = 0
+        while left > 0 {
+            let best: u64 = 0
+            for i in 1..lots.len() { if goes_first(how, lots[i], lots[best]) { best = i } }
+            let part = std.num.min(lots[best].left, left)
+            left -= part
+            cost += part * lots[best].price
+            sales += 1
+            lots[best].left -= part
+            if lots[best].left == 0 { let _ = try lots.remove(best) }
+        }
+        cash += got
+        gain += got - cost
+    }
+    let want = no_sums()
+    let rest = no_sums()
+    want.add("Assets:Bank", "$$", cash)
+    want.add("Income:Gains", "$$", -gain)
+    for l in lots {
+        want.add("Assets:Broker", "ACME", l.left * 100)
+        rest.add("Assets:Broker", "$$", l.left * l.price)
+    }
+    same("balance", balances(p, "")?, want.show())?
+    let said = answer(p, "-f j gains --json")?
+    same("sales", "${trial.times(said, "\"over_a_year\"")}", "$sales")?
+    let .Some(c) = trial.cut(said, "\"total\":") else { fail Broken { why: said } }
+    let .Some(d) = trial.cut(c.1, "\"gain\":") else { fail Broken { why: said } }
+    let total = amounts_in(d.1)
+    same("gain", "${if total.is_empty() { 0 } else { total[0].1 }}", "$gain")?
+    // What is left cost what those cost that are left.
+    same("cost of the rest", balances(p, "Broker -B")?, rest.show())?
+}
+
+/// In steps of 36 seconds, a hundredth of an hour.
+fn clock(t: u64) -> str {
+    let s = t % 100 * 36
+    "${day_text(t / 2400)} ${trial.two(t % 2400 / 100)}:${trial.two(s / 60)}:${trial.two(s % 60)}"
+}
+
+fn hours_are_counted(p: trial.Place, mut r: std.rand.Rng) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    let at: u64 = 0
+    let text: str = ""
+    let want = no_sums()
+    let on: Vec<(str, u64)> = []
+    for _ in 0..r.below(20) {
+        at += r.below(3000)
+        let a = trial.pick(mut r, ["Work:Garden", "Work:House", "Work:House:Roof"])
+        let found = on.len()
+        for i in 0..on.len() { if on[i].0 == a { found = i } }
+        if found == on.len() {
+            text.push("i ${clock(at)} $a  What it was\n")
+            on.push((a, at))
+        } else {
+            text.push("o ${clock(at)}  ${if on.len() > 1 || trial.once(mut r, 2) { a.clone() } else { "" }}\n")
+            want.add(a, "h", (at - on[found].1).to_i64())
+            let _ = try on.remove(found)
+        }
+    }
+    p.put("j", text)?
+    same("hours\n$text", balances(p, "")?, want.show())?
+    p.put("j", answer(p, "-f j print")?)?
+    same("print, read again\n$text", balances(p, "")?, want.show())?
+}
+
+const MONEY: [str; 5] = ["AA", "BB", "CC", "DD", "EE"]
+
+struct Rate {
+    from: u64
+    to: u64
+    day: u64
+    cents: i64
+}
+
+/// What one of `a` is in `c`, by the last rate until that day.
+fn rate_of(rates: [Rate], a: u64, c: u64, day: u64) -> Option<f64> {
+    let best: u64 = 0
+    let n = 0.0
+    for x in rates {
+        if x.day > day || x.day <= best || !(x.from == a && x.to == c || x.from == c && x.to == a) { continue }
+        best = x.day
+        n = if x.from == a { x.cents.to_f64() / 100.0 } else { 100.0 / x.cents.to_f64() }
+    }
+    if best == 0 { .None } else { .Some(n) }
+}
+
+fn rates_lead_to_every_currency(p: trial.Place, mut r: std.rand.Rng) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    let text: str = ""
+    for c in MONEY { text.push("commodity $c\n    format 1.0000000000 $c\n") }
+    // A tree, so that there is one way at most. The order in the file is not that of the days.
+    let rates: Vec<Rate> = []
+    for c in 1..MONEY.len() {
+        let a = r.below(c)
+        for _ in 0..1 + r.below(4) {
+            let day = 1 + r.below(28)
+            if rate_of(rates, a, c, day) is .Some(_) { if rates[rates.len() - 1].day >= day { continue } }
+            let (from, to) = if trial.once(mut r, 2) { (a, c) } else { (c, a) }
+            rates.push(Rate { from, to, day, cents: r.range_i64(1, 9999) })
+        }
+    }
+    std.rand.Rng.shuffle(mut r, mut rates)
+    for x in rates {
+        text.push("P 2024/01/${trial.two(x.day)} ${MONEY[x.from]} ${cents(x.cents).replace("$$", "")} ${MONEY[x.to]}\n")
+    }
+    let held: [i64; 5] = [0, 0, 0, 0, 0]
+    for _ in 0..1 + r.below(8) {
+        let c = r.below(5)
+        let n = r.range_i64(-1_000_000, 1_000_000)
+        held[c] += n
+        text.push("\n2024/01/01 x\n    Q  ${cents(n).replace("$$", "")} ${MONEY[c]}\n    R\n")
+    }
+    p.put("j", text)?
+    for _ in 0..4 {
+        let to = r.below(5)
+        let day = 1 + r.below(30)
+        // What one of each is worth, from the target outwards.
+        let worth: [f64; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+        worth[to] = 1.0
+        for _ in MONEY {
+            for a in 0..5 {
+                for c in 0..5 {
+                    if worth[a] == 0.0 && worth[c] != 0.0 { if rate_of(rates, a, c, day) is .Some(n) { worth[a] = worth[c] * n } }
+                }
+            }
+        }
+        let want: [f64; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+        for c in 0..5 {
+            let n = held[c].to_f64() / 100.0
+            if worth[c] == 0.0 { want[c] += n } else { want[to] += n * worth[c] }
+        }
+        let until = if trial.once(mut r, 2) { "--now 2024/01/${trial.two(day)}" } else { "-e 2024/01/${trial.two(day + 1)}" }
+        let said = answer(p, "-f j bal Q -X ${MONEY[to]} $until --json")?
+        let row = if trial.cut(said, "\"amounts\":[[") is .Some(c) { trial.before(c.1, "]").split("{\"commodity\":\"") } else { "".split(",") }
+        for i in 1..row.len() {
+            let n = std.num.parse_f64(trial.field(row[i], "quantity")) ?? 0.0
+            for c in 0..5 { if row[i].starts_with(MONEY[c]) { want[c] -= n } }
+        }
+        for c in 0..5 {
+            let off = if want[c] < 0.0 { - want[c] } else { want[c] }
+            if off > 0.0001 { fail Broken { why: "in ${MONEY[to]}, $until: ${MONEY[c]} is off by $off\n$text\n$said" } }
+        }
+    }
+}
+
+const JARS: [str; 6] = ["Expenses:Food", "Expenses:Food:Out", "Expenses:Food:Out:Bar", "Expenses:Fun", "Expenses", "Assets:Savings"]
+
+struct Gift {
+    jar: u64
+    from: u64
+    every: u64
+    n: i64
+}
+
+struct Spent {
+    month: u64
+    jar: u64
+    n: i64
+}
+
+fn envelopes_keep_what_is_left(p: trial.Place, mut r: std.rand.Rng) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    let text: str = ""
+    let gifts: Vec<Gift> = []
+    let spent: Vec<Spent> = []
+    let first = 1 + r.below(4)
+    for _ in 0..1 + r.below(4) {
+        let every = trial.pick(mut r, ["Monthly", "Monthly", "every 3 months"])
+        let own = trial.once(mut r, 2)
+        let from = if own { 1 + r.below(9) } else { first }
+        text.push("~ $every${if own { " from 2023/${trial.two(from)}/01" } else { "" }}\n")
+        for _ in 0..1 + r.below(3) {
+            let g = Gift { jar: r.below(6), from, every: if every == "Monthly" { 1 } else { 3 }, n: r.range_i64(1, 50_000) }
+            text.push("    ${JARS[g.jar]}    ${cents(g.n)}\n")
+            gifts.push(g)
+        }
+        text.push("    Assets:Bank\n\n")
+    }
+    for i in 0..1 + r.below(40) {
+        let s = Spent { month: if i == 0 { first } else { first + r.below(13 - first) }, jar: r.below(6), n: r.range_i64(-5_000, 35_000) }
+        text.push("2023/${trial.two(s.month)}/${trial.two(1 + r.below(28))} p\n    ${JARS[s.jar]}    ${cents(s.n)}\n    Assets:Bank\n\n")
+        spent.push(s)
+    }
+    p.put("j", text)?
+    for month in first..13 {
+        let want = no_sums()
+        let there: [bool; 6] = [false, false, false, false, false, false]
+        for g in gifts {
+            let m = g.from
+            while m <= month {
+                there[g.jar] = true
+                want.add(JARS[g.jar], if m == month { "added" } else { "before" }, g.n)
+                m += g.every
+            }
+        }
+        for s in spent {
+            if s.month > month { continue }
+            // The envelope of the account, or else of the nearest one above it.
+            let nearest: u64 = 6
+            for i in 0..6 {
+                let fits = JARS[s.jar] == JARS[i] || JARS[s.jar].starts_with("${JARS[i]}:")
+                if there[i] && fits && (nearest == 6 || JARS[i].len() > JARS[nearest].len()) { nearest = i }
+            }
+            if nearest == 6 {
+                if s.month == month && JARS[s.jar].starts_with("Exp") { want.add("", "loose", s.n) }
+                continue
+            }
+            if s.month == month {
+                want.add(JARS[nearest], "spent", s.n)
+                continue
+            }
+            let begun = false
+            for g in gifts { if g.jar == nearest && g.from <= s.month { begun = true } }
+            if begun { want.add(JARS[nearest], "before", -s.n) }
+        }
+        let end = if month == 12 { "2024/01/01" } else { "2023/${trial.two(month + 1)}/01" }
+        let a = p.say("-f j envelopes --json -e $end")?
+        let some = false
+        for t in there { if t { some = true } }
+        if !some {
+            if !a.all().contains("There are no envelopes by") { fail Broken { why: "envelopes from nothing\n$text\n${a.all()}" } }
+            continue
+        }
+        let .Some(c) = trial.cut(a.out, "\"total\":") else { fail Broken { why: "$text\n${a.all()}" } }
+        let got = no_sums()
+        let total = no_sums()
+        let rows = c.0.split("{\"account\":\"")
+        for i in 1..rows.len() {
+            let name = trial.before(rows[i], "\"")
+            for k in ["before", "added", "spent", "left"] { four(mut got, mut total, rows[i], name, k) }
+        }
+        // What is left is what was there and came, without what went.
+        for i in 0..6 {
+            let left: i64 = 0
+            for k in ["before", "added"] { left += want.of.lookup("${JARS[i]}  $k") ?? 0 }
+            want.add(JARS[i], "left", left - (want.of.lookup("${JARS[i]}  spent") ?? 0))
+        }
+        if trial.cut(c.1, "spent_without_envelope") is .Some(l) { for x in amounts_in(l.1) { got.add("", "loose", x.1) } }
+        same("before $end\n$text", got.show(), want.show())?
+        let said = no_sums()
+        let again = no_sums()
+        for k in ["before", "added", "spent", "left"] { four(mut said, mut again, c.1, "", k) }
+        same("total before $end\n$text", said.show(), total.show())?
+    }
+}
+
+fn four(mut one: Sums, mut all: Sums, l: str, name: str, k: str) {
+    if trial.cut(l, "\"$k\":[") is .Some(c) {
+        for a in amounts_in(trial.before(c.1, "]")) {
+            one.add(name, k, a.1)
+            all.add("", k, a.1)
+        }
+    }
+}

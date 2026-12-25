@@ -1,0 +1,434 @@
+// Laws that hold for any journal, tried on random ones. A journal that breaks a law is made as small as it can be
+// before it is shown.
+namespace whole
+
+struct Broken { why: str }
+
+/// Money in cents; other things in whole pieces, each at a price in cents.
+struct Part {
+    account: str
+    what: str
+    n: i64
+    price: i64 = 0
+}
+
+struct Entry {
+    /// From 2024/01/01.
+    day: u64
+    state: str
+    payee: str
+    tag: str
+    parts: Vec<Part>
+    /// Leave out the last amount.
+    short: bool
+}
+
+const OWN: [str; 10] = [
+    "Assets:Bank", "Assets:Bank:Savings", "Assets:Cash", "Assets:Broker", "Expenses:Food", "Expenses:Food:Out", "Expenses:Rent",
+    "Income:Job", "Liabilities:Visa", "Equity:Opening",
+]
+pub const LAWS: [str; 31] = [
+    "balances are the sums", "order does not matter", "a file can be split", "print says the same", "looks do not matter",
+    "time can be cut", "periods add up", "a question and its opposite", "turned round", "twice is double", "names do not matter",
+    "a parent holds its children", "the running total runs", "sorting loses nothing", "head and tail are parts",
+    "cost adds up to nothing", "a right check changes nothing", "what does not balance is refused", "add adds and correct takes away",
+    "a closed year starts at nothing", "asking changes nothing", "a pivot moves nothing", "limits are kept", "nothing is passed over",
+    "a forecast repeats the plan", "a budget adds up", "cash goes somewhere",
+    "shares are sold in order", "hours are counted", "rates lead to every currency", "envelopes keep what is left",
+]
+
+fn Part.cost(p: Part) -> i64 { if p.what == "$$" { p.n } else { p.n * p.price } }
+
+/// In hundredths, as the sums are.
+fn Part.count(p: Part) -> i64 { if p.what == "$$" { p.n } else { p.n * 100 } }
+
+fn cents(n: i64) -> str {
+    let a = if n < 0 { -n } else { n }
+    "${if n < 0 { "-" } else { "" }}$$${a / 100}.${trial.two((a % 100).to_u64())}"
+}
+
+/// The first day of each month of 2024, and the one after it.
+const MONTH_DAYS: [u64; 13] = [0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335, 366]
+
+fn day_text(day: u64) -> str {
+    if day >= 366 { return "2025/01/${trial.two(day - 365)}" }
+    let m: u64 = 1
+    while day >= MONTH_DAYS[m] { m += 1 }
+    "2024/${trial.two(m)}/${trial.two(day - MONTH_DAYS[m - 1] + 1)}"
+}
+
+/// The lines of an entry, without their ends.
+fn Entry.lines(e: Entry) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push("${day_text(e.day)}${e.state} ${e.payee}")
+    if !e.tag.is_empty() { out.push("    ; ${e.tag}") }
+    for i in 0..e.parts.len() {
+        let p = e.parts[i]
+        let much = if e.short && i + 1 == e.parts.len() { "" } else if p.what == "$$" { "    ${cents(p.n)}" } else { "    ${p.n} ${p.what} @ ${cents(p.price)}" }
+        out.push("    ${p.account}$much")
+    }
+    out
+}
+
+fn Entry.text(e: Entry) -> str { "${std.text.join(e.lines(), "\n")}\n" }
+
+fn text_of_all(j: [Entry]) -> str {
+    let out: str = ""
+    for e in j { out.push("${e.text()}\n") }
+    out
+}
+
+fn any_journal(mut r: std.rand.Rng) -> Vec<Entry> {
+    let day = r.below(20)
+    let out: Vec<Entry> = []
+    for _ in 0..1 + r.below(14) {
+        day = std.num.min(day + r.below(30), 365)
+        let parts: Vec<Part> = []
+        let rest: i64 = 0
+        for _ in 0..1 + r.below(3) {
+            let what = trial.pick(mut r, ["$$", "$$", "$$", "EUR", "ACME"])
+            let money = what == "$$"
+            let n = r.range_i64(1, if money { 200_000 } else { 60 }) * (if trial.once(mut r, 3) { -1 } else { 1 })
+            let p = Part { account: trial.pick(mut r, OWN), what, n, price: if money { 0 } else { r.range_i64(1, 20_000) } }
+            rest -= p.cost()
+            parts.push(p)
+        }
+        // An entry without anything to balance is taken for a mistake at times.
+        if rest == 0 {
+            parts[0].n += 1
+            rest = 0
+            for p in parts { rest -= p.cost() }
+        }
+        parts.push(Part { account: trial.pick(mut r, OWN), what: "$$", n: rest })
+        out.push(Entry {
+            day
+            state: trial.pick(mut r, ["", " *", " !"])
+            payee: trial.pick(mut r, ["Shop", "Shop two", "Café Zoë", "Boss", "東京", "Landlord | May"])
+            tag: trial.pick(mut r, ["", "", ":trip:", "Project: garden"])
+            parts
+            short: trial.once(mut r, 2)
+        })
+    }
+    out
+}
+
+// --- sums ---------------------------------------------------------------------
+
+/// By account and commodity, in hundredths.
+struct Sums { of: Map<str, i64> }
+
+fn no_sums() -> Sums { Sums { of: Map.new() } }
+
+fn Sums.add(mut s: Sums, account: str, what: str, n: i64) {
+    let key = "$account  $what"
+    let was = s.of.lookup(key) ?? 0
+    s.of.insert(key, was + n)
+}
+
+fn Sums.all(mut s: Sums, more: Sums) { more.of.for_each { k, v => s.of.insert(k.clone(), (s.of.lookup(k) ?? 0) + v) } }
+
+/// Without zeros, in order.
+fn Sums.show(s: Sums) -> str {
+    let out: Vec<str> = []
+    s.of.for_each { k, v => if v != 0 { out.push("$k $v") } }
+    out.sort()
+    std.text.join(out, "\n")
+}
+
+/// What the balances have to be, worked out without the program.
+fn model(j: [Entry]) -> Sums {
+    let s = no_sums()
+    for e in j { for p in e.parts { s.add(p.account, p.what, p.count()) } }
+    s
+}
+
+/// Each commodity and quantity in a piece of JSON.
+fn amounts_in(l: str) -> Vec<(str, i64)> {
+    let out: Vec<(str, i64)> = []
+    let parts = l.split("{\"commodity\":\"")
+    for i in 1..parts.len() { out.push((trial.before(parts[i], "\""), hundredths(trial.field(parts[i], "quantity")))) }
+    out
+}
+
+fn hundredths(q: str) -> i64 {
+    let less = q.starts_with("-")
+    let whole = trial.before(q, ".").replace("-", "")
+    let part = if trial.cut(q, ".") is .Some(c) { "${c.1}00" } else { "00" }
+    let n = std.num.parse_i64("$whole${part[..2]}") ?? 0
+    if less { -n } else { n }
+}
+
+// --- asking -------------------------------------------------------------------
+
+/// Date, payee, account, amounts and running total of a line of the register.
+struct Line {
+    date: str
+    payee: str
+    account: str
+    amount: Vec<(str, i64)>
+    total: Vec<(str, i64)>
+}
+
+fn Line.show(l: Line) -> str { "${l.date} ${l.payee} ${l.account} ${pairs(l.amount)}" }
+
+fn pairs(all: [(str, i64)]) -> str {
+    let out: Vec<str> = []
+    for a in all { out.push("${a.0} ${a.1}") }
+    out.sort()
+    std.text.join(out, ", ")
+}
+
+fn shown_lines(all: [Line]) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in all { out.push(l.show()) }
+    out
+}
+
+fn same(what: str, a: str, b: str) fails { Broken } {
+    if a != b { fail Broken { why: "$what\n--- one\n$a\n--- other\n$b" } }
+}
+
+fn right(p: trial.Place, args: [str], input: str) -> str needs { std.sys.Process } fails { std.sys.IoError, Broken } {
+    let a = p.ask(args, input)?
+    if !a.ok { fail Broken { why: "${trial.quoted(args)} failed\n${a.err}" } }
+    a.out
+}
+
+fn answer(p: trial.Place, line: str) -> str needs { std.sys.Process } fails { std.sys.IoError, Broken } { right(p, trial.words(line), "")? }
+
+fn balance(p: trial.Place, more: [str]) -> Sums needs { std.sys.Process } fails { std.sys.IoError, Broken } {
+    let args: Vec<str> = ["-f", "j", "bal", "--json"]
+    for a in more { args.push(a.clone()) }
+    let s = no_sums()
+    for l in right(p, args, "")?.lines() {
+        if !l.trim_start().starts_with("{\"account\"") { continue }
+        let account = trial.field(l, "account")
+        for a in amounts_in(l) { s.add(account, a.0, a.1) }
+    }
+    s
+}
+
+fn balances(p: trial.Place, line: str) -> str needs { std.sys.Process } fails { std.sys.IoError, Broken } { balance(p, trial.words(line))?.show() }
+
+fn register(p: trial.Place, more: [str]) -> Vec<Line> needs { std.sys.Process } fails { std.sys.IoError, Broken } {
+    let args: Vec<str> = ["-f", "j", "reg", "--json"]
+    for a in more { args.push(a.clone()) }
+    let out: Vec<Line> = []
+    for l in right(p, args, "")?.lines() {
+        if !l.starts_with("{\"date\"") { continue }
+        let .Some(c) = trial.cut(l, "\"amount\":") else { fail Broken { why: l.clone() } }
+        let .Some(d) = trial.cut(c.1, "\"total\":") else { fail Broken { why: l.clone() } }
+        out.push(Line {
+            date: trial.field(l, "date"), payee: trial.field(l, "payee"), account: trial.field(l, "account")
+            amount: amounts_in(d.0), total: amounts_in(trial.before(d.1, "\"note\":"))
+        })
+    }
+    out
+}
+
+// --- trying -------------------------------------------------------------------
+
+struct Trial {
+    seed: u64
+    runs: u64
+}
+
+/// What is wrong with a law, or nothing.
+fn try_law(name: str, dir: str, program: str, t: Trial) -> str needs { std.sys.Fs, std.sys.Process } {
+    try {
+        let p = trial.Place.make(program, "$dir/${name.replace(" ", "-")}", "--args-only --now 2025/01/01")?
+        for run in 0..t.runs {
+            let r = std.rand.seeded(t.seed * 1_000_003 + run)
+            let j = any_journal(mut r)
+            let then = r.below(std.u64.MAX)
+            let why = broken(name, p, j, then)?
+            if why.is_empty() { continue }
+            // Leave out entries as long as it still fails.
+            let i: u64 = 0
+            while i < j.len() && j.len() > 1 {
+                let less = j.clone()
+                let _ = try less.remove(i)
+                let other = broken(name, p, less, then)?
+                if other.is_empty() { i += 1 } else {
+                    j = less
+                    why = other
+                    i = 0
+                }
+            }
+            return "$name, run $run of seed ${t.seed}\n$why\n\n${text_of_all(j)}"
+        }
+        ""
+    } catch { std.sys.IoError { path, .. } => "$name: cannot read, write or run $path" }
+}
+
+/// The law gets the same random numbers when it is tried again.
+fn broken(name: str, p: trial.Place, j: [Entry], then: u64) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    p.put("j", text_of_all(j))?
+    let r = std.rand.seeded(then)
+    keep_law(name, p, j, mut r) catch {
+        Broken { why } => why
+        _ => ?
+    }
+}
+
+/// "" if it holds.
+fn keep_law(name: str, p: trial.Place, j: [Entry], mut r: std.rand.Rng) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, Broken } {
+    match name {
+        "balances are the sums" => same("balance, and sums of our own", balances(p, "")?, model(j).show())?
+        "order does not matter" => order_does_not_matter(p, j, mut r)?
+        "a file can be split" => a_file_can_be_split(p, j, mut r)?
+        "print says the same" => {
+            let once = answer(p, "-f j print")?
+            let lines = shown_lines(register(p, [])?)
+            p.put("j", once)?
+            same("balances", balances(p, "")?, model(j).show())?
+            same("postings", std.text.join(shown_lines(register(p, [])?), "\n"), std.text.join(lines, "\n"))?
+            same("printed twice", answer(p, "-f j print")?, once)?
+        }
+        "looks do not matter" => looks_do_not_matter(p, j, mut r)?
+        "time can be cut" => {
+            let day = day_text(r.below(366))
+            let sums = balance(p, ["-e", day.clone()])?
+            sums.all(balance(p, ["-b", day.clone()])?)
+            same("before and since $day", sums.show(), balances(p, "")?)?
+        }
+        "periods add up" => {
+            let by = trial.pick(mut r, ["--daily", "--weekly", "--monthly", "--quarterly", "--yearly"])
+            let sums = no_sums()
+            for l in register(p, [by.clone()])? { for a in l.amount { sums.add(l.account, a.0, a.1) } }
+            same("register $by", sums.show(), model(j).show())?
+        }
+        "a question and its opposite" => a_question_and_its_opposite(p, j, mut r)?
+        "turned round" => {
+            let other = j.to_vec()
+            for e in mut other { for x in mut e.parts { x.n = - x.n } }
+            same("--invert", balances(p, "--invert")?, model(other).show())?
+            p.put("j", text_of_all(other))?
+            same("all amounts negated", balances(p, "")?, model(other).show())?
+        }
+        "twice is double" => {
+            p.put("j", "${text_of_all(j)}${text_of_all(j)}")?
+            let twice = model(j)
+            twice.all(model(j))
+            same("the file twice", balances(p, "")?, twice.show())?
+        }
+        "names do not matter" => {
+            let other = j.to_vec()
+            for e in mut other { for x in mut e.parts { x.account = "Z${x.account.replace(":", ":Ü x")}" } }
+            p.put("j", text_of_all(other))?
+            same("other names", balances(p, "")?, model(other).show())?
+        }
+        "a parent holds its children" => {
+            let depth = 1 + r.below(3)
+            let want = no_sums()
+            for e in j {
+                for x in e.parts {
+                    let names = x.account.split(":")
+                    names.truncate(depth)
+                    want.add(std.text.join(names, ":"), x.what, x.count())
+                }
+            }
+            same("--depth $depth", balances(p, "--depth $depth")?, want.show())?
+        }
+        "the running total runs" => {
+            let of = trial.pick(mut r, ["", "Assets", "Food", "@Shop"])
+            let at = no_sums()
+            for l in register(p, trial.words(of))? {
+                for a in l.amount { at.add("", a.0, a.1) }
+                let total = no_sums()
+                for a in l.total { total.add("", a.0, a.1) }
+                same("total after ${l.show()}", total.show(), at.show())?
+            }
+        }
+        "sorting loses nothing" => {
+            let by = trial.pick(mut r, ["date", "-date", "account", "payee", "-amount", "payee, amount"])
+            let sorted = register(p, ["--sort", by.clone()])?
+            if by == "date" || by == "account" {
+                for i in 1..sorted.len() {
+                    let (a, b) = if by == "date" { (sorted[i - 1].date.clone(), sorted[i].date.clone()) } else { (sorted[i - 1].account.clone(), sorted[i].account.clone()) }
+                    if a > b { fail Broken { why: "sorted by $by, $b comes after $a" } }
+                }
+            }
+            let a = shown_lines(sorted)
+            let b = shown_lines(register(p, [])?)
+            a.sort()
+            b.sort()
+            same("--sort $by", std.text.join(a, "\n"), std.text.join(b, "\n"))?
+        }
+        "head and tail are parts" => {
+            // Counted in entries.
+            let n = 1 + r.below(j.len() + 1)
+            let all = shown_lines(register(p, [])?)
+            let head: u64 = 0
+            let tail: u64 = 0
+            for i in 0..j.len() {
+                if i < n { head += j[i].parts.len() }
+                if i + n < j.len() { tail += j[i].parts.len() }
+            }
+            same("--head $n", std.text.join(shown_lines(register(p, ["--head", "$n"])?), "\n"), std.text.join(all.slice(0, head), "\n"))?
+            same("--tail $n", std.text.join(shown_lines(register(p, ["--tail", "$n"])?), "\n"), std.text.join(all.slice(tail, all.len()), "\n"))?
+        }
+        "cost adds up to nothing" => {
+            let want = no_sums()
+            for e in j { for x in e.parts { want.add(x.account, "$$", x.cost()) } }
+            let got = balance(p, ["--basis"])?
+            let sum: i64 = 0
+            got.of.for_each { _, n => sum += n }
+            same("the sum", "$sum", "0")?
+            same("--basis", got.show(), want.show())?
+        }
+        "a right check changes nothing" => a_right_check_changes_nothing(p, j, mut r)?
+        "what does not balance is refused" => {
+            let other = j.to_vec()
+            let at = r.below(j.len())
+            other[at].short = false
+            let last = other[at].parts.len() - 1
+            other[at].parts[last].n += [1i64, -1, 100, 12345][r.below(4)]
+            p.put("j", text_of_all(other))?
+            if p.say("-f j bal")?.ok { fail Broken { why: "taken\n${other[at].text()}" } }
+        }
+        "add adds and correct takes away" => add_adds_and_correct_takes_away(p, j, mut r)?
+        "a closed year starts at nothing" => a_closed_year_starts_at_nothing(p, j)?
+        "asking changes nothing" => {
+            for c in ["bal", "reg", "print", "is", "bs", "accounts", "payees", "tags", "commodities", "prices", "csv", "check", "guide"] { answer(p, "-f j $c")? }
+            same("the journal", p.get("j")?, text_of_all(j))?
+            same("files", "${std.sys.Fs.list(p.dir)?.len()}", "1")?
+        }
+        "a pivot moves nothing" => {
+            let want = no_sums()
+            for e in j { for x in e.parts { want.add(if e.tag.starts_with("Project") { "garden" } else { "(none)" }, x.what, x.count()) } }
+            same("by project", balances(p, "--pivot Project")?, want.show())?
+            let parts = no_sums()
+            for a in OWN { parts.all(balance(p, ["--pivot", "Project", "/^$a$$/"])?) }
+            same("by project, one account at a time", parts.show(), want.show())?
+        }
+        "limits are kept" => limits_are_kept(p, j, mut r)?
+        "nothing is passed over" => {
+            let line = trial.pick(mut r, ["2024-01-01 open Assets:Bank USD\n", "2024/03/01 * Shop\n", "2024-01-01 close Assets:Bank\n\n", "2024/01/01 Shop\n    ; only a note\n"])
+            let at = trial.upto(mut r, j.len())
+            p.put("j", "${text_of_all(j[..at])}$line${text_of_all(j[at..])}")?
+            let said = p.say("-f j bal --json")?
+            if said.ok || trial.times(said.err, "\"no-postings\"") != 1 || trial.times(said.err, "\"error\"") != 1 { fail Broken { why: "$line was not refused\n${said.all()}" } }
+        }
+        "a forecast repeats the plan" => a_forecast_repeats_the_plan(p, j, mut r)?
+        "a budget adds up" => a_budget_adds_up(p, j, mut r)?
+        "cash goes somewhere" => cash_goes_somewhere(p, j, mut r)?
+        "shares are sold in order" => shares_are_sold_in_order(p, mut r)?
+        "hours are counted" => hours_are_counted(p, mut r)?
+        "rates lead to every currency" => rates_lead_to_every_currency(p, mut r)?
+        "envelopes keep what is left" => envelopes_keep_what_is_left(p, mut r)?
+        _ => fail Broken { why: "there is no such law" }
+    }
+    ""
+}
+
+/// Each law on RUNS journals.
+fn laws(dir: str, program: str) -> trial.Score needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, std.sys.Env } {
+    let t = Trial { seed: setting("SEED", 1), runs: setting("RUNS", 25) }
+    let said = std.tasks.par_map(LAWS) { name => try_law(name, dir, program, t) }
+    let score = trial.Score { bad: [] }
+    for s in said { score.check(s.is_empty(), s) }
+    score
+}
+
+fn setting(name: str, or: u64) -> u64 needs { std.sys.Env } { std.num.parse_u64(std.sys.Env.var(name) ?? "") ?? or }

@@ -1,8 +1,8 @@
-// whole PROGRAM [PART...]: try the built program from outside. Parts are examples, errors; all of them if none is named.
+// whole PROGRAM [PART...]: try the built program from outside. Parts are examples, errors, laws; all of them if none is named.
 // Run it in the folder of the project. SEED= and RUNS= try others and more. "update" writes cases.txt again.
 namespace whole
 
-const PARTS: [str; 2] = ["examples", "errors"]
+const PARTS: [str; 3] = ["examples", "errors", "laws"]
 
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.Host, std.tasks.PoolTasks } {
@@ -23,7 +23,8 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
             let p = trial.Place.make(program, "$dir/$part", "--args-only --now 2024/06/15")?
             let score = match part {
                 "examples" => examples(p, "tests/cases.txt", trial.among("update", args))?
-                _ => errors(p, "tests/errors.txt")?
+                "errors" => errors(p, "tests/errors.txt")?
+                _ => laws("$dir/laws", program)
             }
             for i in 0..score.bad.len() { if i < 5 { std.sys.Stdio.write_out("${score.bad[i]}\n\n")? } }
             std.sys.Stdio.write_out("$part: ${score.tried} checks, ${score.bad.len()} wrong\n")?

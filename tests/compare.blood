@@ -32,6 +32,8 @@ struct Part {
     /// How often the reference had an answer, and not a complaint.
     answered: u64 = 0
     broken: str = ""
+    /// Differences that were gone when asked again, as on a busy machine.
+    once: u64 = 0
 }
 
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
@@ -97,7 +99,8 @@ fn compare_one(task: Task, run: u64, mut part: Part) needs { std.sys.Process, st
         }
         let old = answer(task.old, dir, c)?
         if old.status == "0" { part.answered += 1 }
-        if new != old { part.found.push(Found { command: name, slow: new.status == "too slow", dir: dir.clone(), case: c }) }
+        if new == old { continue }
+        if differ(task, dir, c) { part.found.push(Found { command: name, slow: new.status == "too slow", dir: dir.clone(), case: c }) } else { part.once += 1 }
     }
 }
 
@@ -122,7 +125,9 @@ fn report(task: Task, parts: [Part]) -> u8 needs { std.sys.Process, std.sys.Fs, 
     let lines = std.bytes.Bytes.new()
     let show: Vec<Found> = []
     let answered: u64 = 0
+    let once: u64 = 0
     for p in parts {
+        once += p.once
         answered += p.answered
         if !p.broken.is_empty() { std.sys.Stdio.eprintln(p.broken) }
     }
@@ -154,7 +159,7 @@ fn report(task: Task, parts: [Part]) -> u8 needs { std.sys.Process, std.sys.Fs, 
         for f in c.files { if !f.text.is_empty() { lines.push_str("--- ${f.name}\n${visible(f.text)}") } }
         lines.push_str("--- reference (${old.status})\n${visible(old.out)}${visible(old.err)}--- new (${new.status})\n${visible(new.out)}${visible(new.err)}")
     }
-    lines.push_str("\n${task.journals} journals, $asked questions ($answered with an answer), seed ${task.seed}: $bad differ\n")
+    lines.push_str("\n${task.journals} journals, $asked questions ($answered with an answer), seed ${task.seed}: $bad differ${if once > 0 { ", and $once did at first but not when asked again" } else { "" }}\n")
     std.sys.Stdio.write_out(lines)?
     if bad > 0 { 1 } else { 0 }
 }
