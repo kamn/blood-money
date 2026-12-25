@@ -86,9 +86,9 @@ priv fn sort_keys(o: Options, allowed: [SortKey]) -> Vec<SortBy> fails { Fail } 
     let all: Vec<SortBy> = []
     let .Some(words) = o.get("sort") else { return all }
     for word in words.split(",") {
-        let name = word.trim()
+        let name = trim_white(word)
         let back = name.starts_with("-")
-        if back { name = name[1..].trim() }
+        if back { name = trim_white(name[1..]) }
         let key: SortKey = match name {
             "date" | "d" => .Date,
             "amount" | "a" => .Amount,

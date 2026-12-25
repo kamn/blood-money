@@ -21,3 +21,86 @@ test "accounts stand for those below them" {
     assert folded(j, .Some(2)) == [0, 1, 1, 1, 4]
     assert folded(j, .Some(1)) == [0, 0, 0, 0, 4]
 }
+
+priv fn given(all: [(str, str)]) -> Options {
+    let given: Vec<Given> = []
+    for g in all { given.push(Given { name: g.0.clone(), value: g.1.clone() }) }
+    Options { files: [], given, command: "register", kind: 'r', args: [], real_today: day_of(2024, 6, 15) }
+}
+
+test "the columns of the register fill the line" {
+    for w in 30..400 {
+        let c = register_widths(w)
+        let all = 13 + c[1] + c[2] + 2 * c[3]
+        assert w < 40 || all <= w
+        assert w < 40 || w > 100 || all == w
+        assert c[1] >= 4 && c[2] >= 4
+    }
+    assert register_widths(80) == [9, 21, 22, 12]
+}
+
+test "the keys of --sort" {
+    let all: [SortKey; 2] = [.Date, .Payee]
+    let keys = sort_keys(given([("sort", " date , - payee")]), all)?
+    assert keys.len() == 2 && keys[0].key == .Date && !keys[0].back && keys[1].key == .Payee && keys[1].back
+    assert sort_keys(given([]), all)?.is_empty()
+    let wrong = try sort_keys(given([("sort", "size")]), all)
+    assert wrong is .Err(f) && f.message() == "Cannot sort by \"size\": use date, amount, total, account or payee"
+    let other = try sort_keys(given([("sort", "-T")]), all)
+    assert other is .Err(f) && f.message() == "--sort T does not work in this report"
+}
+
+test "amounts have one order" {
+    let r = std.rand.seeded(7)
+    let k = Comms.new()
+    let of: Vec<Comm> = [k.of("B"), k.of("A"), k.of("C")]
+    let sums: Vec<Vec<Amount>> = []
+    for _ in 0..60 {
+        let s = Sum.new()
+        for _ in 0..r.below(4) { s.add(whole_num(r.below(7).to_i64() - 3), of[r.below(3)]) }
+        sums.push(s.sorted(k))
+    }
+    for a in sums {
+        assert cmp_amounts(k, a, a) is .Equal
+        for b in sums { assert cmp_amounts(k, a, b) == cmp_amounts(k, b, a).reverse() }
+    }
+    let one = sum_of(whole_num(1), of[0]).sorted(k)
+    let debt = sum_of(whole_num(-1), of[0]).sorted(k)
+    assert cmp_amounts(k, debt, []) is .Less && cmp_amounts(k, one, []) is .Greater
+}
+
+test "--head and --tail leave the ends" {
+    let r = std.rand.seeded(8)
+    for _ in 0..300 {
+        let groups: Vec<u64> = []
+        let g: u64 = 0
+        for _ in 0..r.below(20) {
+            g += r.below(2)
+            groups.push(g)
+        }
+        let n = r.below(9)
+        let head = kept_ends(given([("head", "$n")]), groups)?
+        let tail = kept_ends(given([("tail", "$n")]), groups)?
+        let both = kept_ends(given([("head", "$n"), ("tail", "$n")]), groups)?
+        let distinct = groups.clone()
+        distinct.dedup()
+        for i in 0..groups.len() {
+            let at = distinct.index_of(groups[i])?
+            assert head[i] == (at < n)
+            assert tail[i] == (at + n >= distinct.len())
+            assert both[i] == (head[i] || tail[i])
+        }
+        for all in kept_ends(given([]), groups)? { assert all }
+    }
+}
+
+test "notes and text for a spreadsheet" {
+    let out = std.bytes.Bytes.new()
+    write_notes(mut out, " one", true)
+    write_notes(mut out, "", false)
+    write_notes(mut out, " a\n\n b\n", false)
+    assert out.to_str()? == "  ; one\n\n\n    ; a\n    ;\n    ; b\n"
+    out.clear()
+    push_escaped(mut out, "a \"b\" \\ c\nd")
+    assert out.to_str()? == "a \\\"b\\\" \\\\ c\\nd"
+}
