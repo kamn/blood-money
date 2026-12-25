@@ -67,3 +67,157 @@ test "an opposite entry cancels what it takes back, or what stood in its place" 
     cancel_reversed(mut entries, c)
     assert entries[0].gone && entries[1].gone && !entries[2].gone
 }
+
+test "a note, a near day and a single late entry find a row, in this order" {
+    let j = Journal.new(Now { today: day_of(2024, 6, 15), week_start: 0 }, false)
+    // What the bank is called now, and what it was called at first.
+    for name in ["new", "old"] {
+        let entries: Vec<BankEntry> = [free_entry(0, 40, 5), free_entry(1, 1, 7)]
+        entries[1].import = .Some(j.keep(name))
+        let row = row_of_bank(40, 5)
+        row.id = "new"
+        row.old = "old"
+        assert match_rows(j, mut entries, [row]).is_empty() && entries[1].matched && !entries[0].matched
+    }
+    // The bank may be before us, but not by much, and of two that are near the nearer one is meant.
+    let entries: Vec<BankEntry> = [free_entry(0, 15, 5), free_entry(1, 14, 5), free_entry(2, 16, 5)]
+    assert match_rows(j, mut entries, [row_of_bank(10, 5)]).is_empty() && entries[1].matched
+    assert match_rows(j, mut entries, [row_of_bank(9, 5)]) == [0]
+    // Of two that are late, none.
+    entries = [free_entry(0, 1, 5), free_entry(1, 2, 5)]
+    assert match_rows(j, mut entries, [row_of_bank(40, 5)]) == [0]
+    entries.truncate(1)
+    assert match_rows(j, mut entries, [row_of_bank(62, 5)]) == [0]
+    assert match_rows(j, mut entries, [row_of_bank(61, 5)]).is_empty()
+    entries = [free_entry(0, 1, 5)]
+    entries[0].cleared = true
+    assert match_rows(j, mut entries, [row_of_bank(40, 5)]) == [0]
+}
+
+test "of entries with one name, the amounts tell which was taken back" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Stdio.Null } {
+        let text: str = ""
+        for (note, n) in [("", "5"), ("", "7"), ("    ; Reverses: 2024/03/01 Shop\n", "-7"), ("    ; Corrects: 2024/03/01 Shop\n", "8")] {
+            text.push("2024/03/01 Shop\n$note    Bank  $n\n    Food\n\n")
+        }
+        let j = read_files(["/j"], .Some(std.bytes.of_str(text)), Now { today: day_of(2024, 6, 15), week_start: 0 }, Checks {})?
+        let c = corrections_in(j)
+        assert c.originals == [Option<u32>.Some(1)] && c.all.len() == 2
+        assert c.all[0].x == 2 && c.all[0].back && c.all[1].x == 3 && !c.all[1].back && c.all[1].n == 0
+    }
+}
+
+/// All that is said about a journal and a bank's file, and the numbers of the lines that are marked then.
+priv fn bank_answer(journal: str, csv: str, balance: str, more: Vec<Given>) -> str
+needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError, std.Malformed } {
+    let root = std.r#test.TempDir.with_prefix("reconcile")?
+    defer std.r#test.TempDir.close_quiet(move root)
+    let name = std.path.join(root.path(), "j")
+    let bank = std.path.join(root.path(), "b.csv")
+    std.sys.write_text(name, journal)?
+    std.sys.write_text(std.path.join(root.path(), "k"), "2024/03/06 In k\n    Assets:Bank  $$5\n    Equity\n")?
+    let args: Vec<str> = []
+    if !csv.is_empty() {
+        std.sys.write_text(bank, "Date,Payee,Amount\n$csv")?
+        args.push(bank)
+    }
+    let given: Vec<Given> = [Given { name: "account", value: "Assets:Bank" }, Given { name: "balance", value: balance.clone() }]
+    for g in more { given.push(g.clone()) }
+    let o = Options { files: [name.clone()], given, command: "reconcile", kind: 'c', args, real_today: day_of(2024, 6, 15) }
+    let said = provide { std.sys.Stdio.Capture } {
+        let out = std.bytes.Bytes.new()
+        let done = try reconcile_command(o, mut out)
+        let _ = try flush(mut out)
+        let all = "${std.sys.Stdio.Capture.stdout_text()?}${std.sys.Stdio.Capture.stderr_text()?}"
+        if done is .Err(f) { all.push("Error: ${f.message()}\n") }
+        all
+    }
+    let was = journal.lines()
+    let lines = std.sys.Fs.read_text(name)?.lines()
+    said.push("marked")
+    for i in 0..lines.len() {
+        if lines[i] == was[i] { continue }
+        said.push(if lines[i].trim_view().starts_with("* ") { " ${i + 1}" } else { " wrong" })
+    }
+    said.replace(name, "J")
+}
+
+priv const BANK_JOURNAL: str = """
+    2024/03/01 Open
+        Assets:Bank     $$100
+        Equity
+    2024/03/02 Trip
+        Assets:Cash  5 EUR
+        Equity
+    2024/03/03 Aside
+        (Assets:Bank)  $$7
+    2024/03/05 Shop
+        Assets:Bank     $$-20
+        Assets:Bank     $$-2  ; [2024/03/10]
+        Assets:Bank     $$-3
+        Expenses:Food
+    2024/03/09 Rent
+        ! Assets:Bank   $$-30
+        Expenses:Rent
+    2024/03/10 Then
+        Assets:Bank     $$-1
+        Expenses:Food
+
+    """
+
+test "an account that nobody has compared yet" {
+    provide { std.sys.Host, std.os.Libc } {
+        let csv = "2024-03-05,SHOP,-20\n2024-03-05,SHOP,-3\n2024-03-09,RENT,-30\n2024-03-10,X,-9\n"
+        let until: Vec<Given> = [Given { name: "end", value: "2024/03/10" }]
+        let head = "3 of 3 bank rows are in the journal.\nNone before them is cleared yet, so all 1 count as being at the bank.\n"
+        assert bank_answer(BANK_JOURNAL, csv, "47", until)? == "${head}Assets:Bank agrees with the bank: $$47. 4 newly marked as cleared.\nmarked 2 10 12 15"
+        let pairs = "Every row and every entry has its pair, so look at the --balance, and at the first balance in the journal\n"
+        assert bank_answer(BANK_JOURNAL, csv, "48", until)? == "$head${pairs}Error: Assets:Bank does not match the bank: the bank has $$48, the entries it knows of make $$47, a difference of $$1\nmarked"
+        assert bank_answer(BANK_JOURNAL, csv, "-47", until)?.ends_with("a difference of $$-94. A debt takes a negative --balance\nmarked")
+        // Without a file, all count, and all are to be looked at if the sum is wrong.
+        assert bank_answer(BANK_JOURNAL, "", "44", [])? == "Assets:Bank agrees with the bank: $$44. 6 newly marked as cleared.\nmarked 2 10 11 12 15 18"
+        let said = bank_answer(BANK_JOURNAL, "", "40", [])?
+        assert std.text.count(said, "  (line ") == 6 && !said.contains("has its pair") && !said.contains("count as being")
+        assert bank_answer(BANK_JOURNAL, "2024-03-05,SHOP,$$-20\n2024-03-05,SHOP,-3 EUR\n", "47", [])? == "Error: The balance is in $$, but the file has EUR\nmarked"
+        // One row that is not here is said, and no pairs are.
+        let said = bank_answer(BANK_JOURNAL, csv, "38", [])?
+        assert said.contains("Only at the bank, so add or import them:\n  2024-03-10 X  $$-9\n") && !said.contains("has its pair")
+    }
+}
+
+test "what was cleared before counts, and nothing else before the file does" {
+    provide { std.sys.Host, std.os.Libc } {
+        let j = """
+            2024/03/01 Open
+                * Assets:Bank   $$100
+                Equity
+            2024/03/02 Cheque
+                Assets:Bank     $$-8
+                Equity
+            2024/03/05 Shop
+                Assets:Bank     $$-20
+                Expenses:Food
+
+            """
+        let cheque = "Only in the journal, so on their way to the bank, or wrong:\n  2024-03-02 Cheque  $$-8  (line 5)\n"
+        let row = "2024-03-05,SHOP,-20\n"
+        assert bank_answer(j, row, "80", [])? == "1 of 1 bank rows are in the journal.\n${cheque}Assets:Bank agrees with the bank: $$80. 1 newly marked as cleared.\nmarked 8"
+        assert bank_answer(j, "", "100", [])? == "$cheque  2024-03-05 Shop  $$-20  (line 8)\nAssets:Bank agrees with the bank: $$100. 0 newly marked as cleared.\nmarked"
+        assert !bank_answer(j, row, "81", [])?.contains("has its pair")
+        assert bank_answer("${j}include k\n", "", "77", [])? == "Error: The entry on line 2 is in another file, and only J can be changed\nmarked"
+        let rule = "= Food\n    Assets:Bank  $$1\n    Equity  $$-1\n$j"
+        assert bank_answer(rule, "", "73", [])? == "Error: The entry on line 10 gets this from a rule, which cannot be marked for one entry alone\nmarked"
+    }
+}
+
+test "one file at a time" {
+    provide { std.sys.Host, std.os.Libc } {
+        let o = Options {
+            files: ["/none"], given: [Given { name: "balance", value: "1" }], command: "reconcile", kind: 'c', args: ["a", "b"],
+            real_today: day_of(2024, 6, 15)
+        }
+        let out = std.bytes.Bytes.new()
+        let done = try reconcile_command(o, mut out)
+        assert done is .Err(f) && f.message().starts_with("reconcile takes one CSV file")
+    }
+}
