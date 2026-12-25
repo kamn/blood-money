@@ -89,12 +89,11 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fai
     let there: Set<str> = []
     each_entry(text_of(target.old.clone()), { e => if wanted.contains(e) { let _ = there.insert(e.clone()) } })
 
-    let is_there = there.contains(given.all[0])
     let repeated: Vec<u64> = []
     for i in 0..given.all.len() {
         if !there.insert(given.all[i].clone()) { repeated.push(i) }
     }
-    if repeated.len() == given.all.len() && is_there {
+    if repeated.len() == given.all.len() {
         let note = "Already in the journal, nothing to add. If this happened twice, tell them apart with a (code) or a note."
         out.push_str(if o.has("json") { "{${no_save().json()},\"note\":${quoted(note)}}\n" } else { "$note\n" })
         return
@@ -201,14 +200,8 @@ priv fn reversal(j: Journal, x: Xact, day: str) -> str {
         if p.has(GENERATED) || p.amount.is_zero() { continue }
         let a = std.bytes.Bytes.new()
         a.push_str(j.comms.full(p.amount.neg(), p.comm))
-        let has_lot = false
-        if p.extra is .Some(e) {
-            if e.view().lot is .Some(lot) {
-                write_written_lot(mut a, j.comms, lot, .None)
-                has_lot = true
-            }
-        }
-        if !has_lot && p.has(LEFT_OUT | FURTHER) { j.comms.write_lot(mut a, p.comm) }
+        if p.has(LEFT_OUT) { j.comms.write_lot(mut a, p.comm) }
+        if p.extra is .Some(e) && e.view().lot is .Some(lot) { write_written_lot(mut a, j.comms, lot, .None) }
         let amount = a.to_str() ?? ""
         s.push("    ")
         s.push_pad_end(j.shown_account(p), 34, SPACE)

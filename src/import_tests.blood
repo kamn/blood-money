@@ -149,6 +149,7 @@ test "rows of a bank" {
     assert rows_shown("Date,Payee,Credit,Debit\n2024/03/02,b,1,2\n", r) == "f, line 2: It has both a credit and a debit"
     let own = BankRules { account: "B", columns: ["date", "payee", "amount"], skip: 2, invert: true, currency: .Some("\"X\"") }
     assert rows_shown("My \"bank\na,b,c\n2024-03-02,b,1.50\n2024-03-02,b,2 EUR", own) == "2024-03-02 b X-1.50|2024-03-02 b -2 EUR"
+    assert rows_shown("a\nb\n2024-03-02,b,1\nx,b,1\n", own).starts_with("f, line 4: Cannot read the date")
     assert rows_shown("one line", own) == ""
 }
 
@@ -306,7 +307,7 @@ test "what a row is known by never changes, as journals have it" {
 }
 
 /// What `import` of a file says, and the journal after it. In another folder each time, as a journal stays locked.
-priv fn imported(text: str, csv: str, rules: str) -> (str, str) needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError, std.Malformed } {
+priv fn imported(text: str, csv: str, rules: str, more: Vec<str>) -> (str, str) needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError, std.Malformed } {
     let root = std.r#test.TempDir.with_prefix("import")?
     defer std.r#test.TempDir.close_quiet(move root)
     let dir = root.path().clone()
@@ -314,6 +315,7 @@ priv fn imported(text: str, csv: str, rules: str) -> (str, str) needs { std.sys.
     std.sys.write_text(std.path.join(dir, "rules"), rules)?
     std.sys.write_text(std.path.join(dir, "csv"), csv)?
     let given: Vec<Given> = [Given { name: "rules", value: std.path.join(dir, "rules") }]
+    for m in more { given.push(Given { name: m.clone(), value: "" }) }
     let o = Options { files: [std.path.join(dir, "j")], given, command: "import", args: [std.path.join(dir, "csv")], real_today: test_day().today }
     let out = std.bytes.Bytes.new()
     let done = try import_command(o, mut out)
@@ -331,14 +333,14 @@ test "what is imported is known again, whatever becomes of it" {
         let old = "; Lock: 2024/01/31\naccount Expenses:Food\n    payee Bio\naccount Expenses:Fun\n    payee Bio Kino\naccount Bank\ncommodity EUR\n\n2024/03/01 By hand\n    Expenses:Food  7 EUR\n    Bank\n"
         let csv = "Date,Payee,Code,Note,Amount\n2024-01-31,Late,,,-1\n2024-02-01T09:00,Bio Kino,(7),a: b,-2.5\n2024-02-02,Work,,,3.25\n2024-02-02,Work,,,3.25\n2024-03-03,Shop,,,-7\n"
         let rules = "# a comment\n; another\n\naccount Bank\ncurrency EUR\n"
-        let (said, now) = imported(old, csv, rules)?
+        let (said, now) = imported(old, csv, rules, [])?
         assert counted(said) == "3 new, 0 already imported, 2 held back."
         assert said.contains("  2024-03-03 Shop -7.00 EUR, like line 11 of the journal  ; Import: 2024-03-03 -7 Shop\n")
         assert said.contains("2 went to an Unknown account.") && said.contains("through 2024-01-31:\n  2024-01-31 Late -1 EUR\n")
         let first = "\n2024/02/01 * (7) Bio Kino\n    ; a  b\n    Bank                                      -2.5 EUR  ; Import: 2024-02-01 -2.50 Bio Kino (7)\n    Expenses:Food\n"
         let work = "\n2024/02/02 * Work\n    Bank                                      3.25 EUR  ; Import: 2024-02-02 3.25 Work\n    Income:Unknown\n"
         assert now == "$old$first$work$work"
-        assert counted(imported(now, csv, rules)?.0) == "0 new, 3 already imported, 2 held back."
+        assert counted(imported(now, csv, rules, [])?.0) == "0 new, 3 already imported, 2 held back."
 
         // Put another in its place, twice, without the note of the bank. It is still the same row.
         for payee in ["Cinema", "Film"] {
@@ -348,15 +350,30 @@ test "what is imported is known again, whatever becomes of it" {
                 if lines[i] == "2024/02/01 * (7) Bio Kino" || lines[i] == "2024/02/01 Cinema" { at = i + 1 }
             }
             now.push(corrected(now, "$at", ["2024/02/01 $payee\n    Bank  -2.50 EUR\n    Expenses:Fun"])?)
-            assert counted(imported(now, csv, rules)?.0) == "0 new, 3 already imported, 2 held back."
+            assert counted(imported(now, csv, rules, [])?.0) == "0 new, 3 already imported, 2 held back."
         }
         // One more of the same is another one, of which nothing is known.
-        assert counted(imported(now, "${csv}2024-02-01,Bio Kino,(7),,-2.5\n", rules)?.0) == "1 new, 3 already imported, 2 held back."
+        assert counted(imported(now, "${csv}2024-02-01,Bio Kino,(7),,-2.5\n", rules, [])?.0) == "1 new, 3 already imported, 2 held back."
+    }
+}
+
+test "what import would do" {
+    provide { std.sys.Host, std.os.Libc } {
+        let old = "2024/03/01 Shop\n    Food  7\n    Bank\n"
+        let csv = "Date,Payee,Amount\n2024-06-01,Shop,-8\n"
+        for (more, account) in [("dry-run", "Expenses:Unknown"), ("dry-run auto-match", "Food")] {
+            let entry = "2024/06/01 * Shop\n    Bank                                            -8  ; Import: 2024-06-01 -8 Shop\n    $account\n\n"
+            let (said, now) = imported(old, csv, "account Bank", more.split(" "))?
+            assert now == old && said.starts_with("${entry}Correct, but not added (--dry-run).\n")
+            let (json, _) = imported(old, csv, "account Bank", "$more json".split(" "))?
+            assert json.starts_with("{\"saved\":false,") && json.contains("\"entries\":${quoted(entry)}")
+            assert json.contains("\"hint\":null") == more.contains("auto") && json.contains("\"to_unknown_accounts\":0") == more.contains("auto")
+        }
     }
 }
 
 test "the bank's side of a journal" {
-    let j = read_text_of("2024/02/01 a\n    Bank  5 X  ; import:  k1\n    Other\n\n2024/02/03 c\n    ; Corrects: 2024/02/02 b\n    Bank  6 Y\n    Other\n\n2024/02/02 b\n    ; Corrects: 2024/02/01 a\n    Bank  6 Z\n    Other\n\n2024/02/04 d\n    Bank  9 X\n    Bank  0 V\n    Other  ; Import: k2\n\n2024/02/05 e\n    ; Corrects: 2024/02/04 d\n    Bank  8 X\n    Other\n\n2024/02/06 f\n    Bank  1 X\n    Other\n\n2024/02/07 f\n    ; Reverses: 2024/02/06 f\n    Bank  -1 X\n    Other\n")?
+    let j = read_text_of("2024/02/08 g\n    ; Corrects: 2024/02/03 c\n    Bank  4 X\n    Other\n\n2024/02/01 a\n    Bank  5 X  ; import:  k1\n    Other\n\n2024/02/03 c\n    ; Corrects: 2024/02/02 b\n    Bank  6 Y\n    Other\n\n2024/02/02 b\n    ; Corrects: 2024/02/01 a\n    Bank  6 Z\n    Other\n\n2024/02/04 d\n    Bank  9 X\n    Bank  0 V\n    Other  ; Import: k2\n\n2024/02/05 e\n    ; Corrects: 2024/02/04 d\n    Bank  8 X\n    Other\n\n2024/02/06 f\n    Bank  1 X\n    Other\n\n2024/02/07 f\n    ; Reverses: 2024/02/06 f\n    Bank  -1 X\n    Other\n")?
     let s = bank_side(j, j.names.get_str("Bank")?)
     let row = BankRow { date: Date { days: 0 }, payee: "", code: "", note: "", amount: Amount { n: zero(), c: PLAIN }, id: "k1" }
     assert s.imported.len() == 1 && take_row(mut s, row) && !take_row(mut s, row)

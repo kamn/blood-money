@@ -256,10 +256,10 @@ test "what is a repeat, and what is none" {
     // Numbers of any size.
     let big = bought("2024/03/10", "One", "Food", "100000000000000000000000")
     assert odd_in("$big${big.replace("One", "Two")}")? == "possible-repeat 5"
-    assert odd_in("$big${big.replace("One", "Two").replace("1", "3")}".replace("3000/", "1000/"))? == ""
+    assert odd_in("$big${bought("2024/03/10", "Two", "Food", "300000000000000000000000")}")? == ""
     // What is taken back is no purchase, and nothing is like it.
     let back = "2024/03/11 A shop\n    ; Reverses: 2024/03/01 Something else\n    Food  5\n    Cash  -5\n\n"
-    assert odd_in("$o${back}")? == ""
+    assert odd_in("${bought("2024/03/10", "My shop", "Food", "5")}$back")? == ""
     assert odd_in("$back${bought("2024/03/12", "My shop", "Food", "5")}")? == ""
 }
 
@@ -292,6 +292,10 @@ test "an account that is seldom used, and nearly another" {
             assert odd_in(s)? == (if few <= 3 && many > few { "similar-account 1" } else { "" })
         }
     }
+    let many = "${bought("2024/05/01", "x", "Expenses:Fodo", "1")}${bought("2024/03/01", "x", "Expenses:Food", "2").repeat(3)}${bought("2020/01/01", "x", "Income:Wrok", "3").repeat(2)}${bought("2020/02/01", "x", "Income:Work", "4").repeat(3)}"
+    let all = provide { std.sys.MemFs } { odd_things(read_text_of(many)?) }
+    // By their lines, not their days.
+    assert std.text.join(["${w.line} ${w.message}" for w in all if w.code == "similar-account"], "|") == "1 Expenses:Fodo is used once, and is nearly Expenses:Food, used 3 times|17 Income:Wrok is used 2 times, and is nearly Income:Work, used 3 times"
 }
 
 test "files that are not there" {
@@ -299,12 +303,12 @@ test "files that are not there" {
         std.sys.Fs.make_dir_all("/a/sub")?
         std.sys.write_text("/a/here.pdf", "x")?
         std.sys.write_text("/a/sub/deep.pdf", "x")?
-        let text = "2024/03/01 x\n    ; file: here.pdf\n    A  1  ; FILE: sub/deep.pdf\n    B\n\n2024/03/20 y\n    ; File: /a/here.pdf\n    C  2  ; File: sub\n    D  ; File: here.pd\n"
+        let text = "2024/03/01 x\n    ; file: here.pdf\n    A  1  ; FILE: sub/deep.pdf\n    B\n\n2024/03/20 y\n    ; File: /a/here.pdf\n    C  2  ; File: sub\n    D  ; File: here.pd\n\n2024/03/20 z\n    E  3  ; file: gone\n    F\n"
         std.sys.write_text("/a/j", text)?
         let j = read_files(["/a/j"], .None, test_day(), Checks {})?
         let all = odd_things(j)
-        assert std.text.join([w.message.clone() for w in all], "|") == "There is no file \"here.pd\"|There is no file \"sub\""
-        assert codes_of(all) == "missing-file 6, missing-file 6"
+        assert std.text.join([w.message.clone() for w in all], "|") == "There is no file \"here.pd\"|There is no file \"sub\"|There is no file \"gone\""
+        assert codes_of(all) == "missing-file 6, missing-file 6, missing-file 11"
     }
 }
 
@@ -330,7 +334,7 @@ priv fn locked(text: str, day: str, dry: bool) -> (str, str) needs { std.sys.Hos
     let name = std.path.join(root.path(), "j")
     std.sys.write_text(name, text)?
     let given: Vec<Given> = if dry { [Given { name: "dry-run", value: "" }] } else { [] }
-    let args: Vec<str> = if day.is_empty() { [] } else { [day.clone()] }
+    let args: Vec<str> = if day.is_empty() { [] } else { day.split(" ") }
     let out = std.bytes.Bytes.new()
     let done = try lock_command(Options { files: [name.clone()], given, command: "lock", args, real_today: test_day().today }, mut out)
     (if done is .Err(f) { "error: ${f.message()}" } else { out.to_str() ?? "" }, std.sys.Fs.read_text(name)?)
@@ -346,8 +350,16 @@ test "the day of a lock" {
             assert locked(old, "2024/06/01", false)? == ("The books are locked through 2024-06-01.\n", is.clone())
             assert locked(is, "2024/06/01", true)? == ("The books are locked through 2024-06-01.\n", is.clone())
             assert locked(is, "2024/06/01", false)? == ("The books are locked through 2024-06-01.\n", is.clone())
+            assert locked(is, "2024/06/01 2024/06/02", false)?.0.starts_with("error: lock takes the last day to lock")
             assert locked(is, "2024/05/31", false)?.0.starts_with("error: The books are locked through 2024-06-01.")
             assert locked(is, "2024/06/15", false)? == ("The books are locked through 2024-06-15.\n", is.replace("/01\n", "/15\n"))
         }
+        let shown = std.bytes.Bytes.new()
+        let root = std.r#test.TempDir.with_prefix("lock")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let name = std.path.join(root.path(), "j")
+        std.sys.write_text(name, "; Lock: 2024/06/01\n")?
+        lock_command(Options { files: [name], given: [Given { name: "json", value: "" }], command: "lock", real_today: test_day().today }, mut shown)?
+        assert shown.to_str()? == "{\"saved\":false,\"locked_through\":\"2024-06-01\"}\n"
     }
 }

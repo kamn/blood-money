@@ -101,6 +101,8 @@ test "what takes back an entry" {
         // Rules do their part again, if they can.
         let rule = "= Food\n    (Budget)  -1\n\n2024/01/05 Shop\n    Food  5\n    Cash\n"
         assert squeezed(corrected(rule, "4", [])?) == "2024/01/05 Shop\n; Reverses: 2024/01/05 Shop\nFood -5\nCash 5"
+        // Also where the account is in the entry anyway.
+        assert corrected(rule.replace("= Food\n    (Budget)", "= expr 'account =~ /Food/ and amount < 0'\n    (Cash)"), "4", [])?.starts_with("error: The opposite entry would not leave Cash as it was")
         assert corrected(rule.replace("= Food", "= expr 'account =~ /Food/ and amount < 0'"), "4", [])?.starts_with("error: The opposite entry would not leave Budget as it was")
         assert corrected(rule.replace("= Food", "= expr 'account =~ /Food/ and amount > 0'"), "4", [])?.starts_with("error: The opposite entry would not leave Budget as it was")
     }
@@ -129,6 +131,26 @@ test "which entry is taken back, and on which day" {
         assert !corrected("$shop\n${shop.replace("5\n", "6\n")}\n$back", "5", [])?.starts_with("error")
         assert corrected("$shop\n${shop.replace("5\n", "6\n")}\n$back", "1", [])?.starts_with("${is_taken}9")
         assert corrected("$shop\n$shop\n$back\n$back", "5", [])?.starts_with("${is_taken}9")
+    }
+}
+
+test "what correct would do" {
+    provide { std.sys.Host, std.os.Libc } {
+        let shop = "2024/01/05 Shop\n    Food  5\n    Cash\n"
+        let entry = corrected(shop, "1", [])?[1..]
+        for json in [false, true] {
+            let root = std.r#test.TempDir.with_prefix("correct")?
+            defer std.r#test.TempDir.close_quiet(move root)
+            let name = std.path.join(root.path(), "j")
+            std.sys.write_text(name, shop)?
+            let o = options_for(name, ["1"])
+            o.given.push(Given { name: "dry-run", value: "" })
+            if json { o.given.push(Given { name: "json", value: "" }) }
+            let out = std.bytes.Bytes.new()
+            correct(o, [], mut out)?
+            assert out.to_str()?.starts_with(if json { "{\"saved\":false," } else { "${entry}Correct, but not added (--dry-run).\n" })
+            assert std.sys.Fs.read_text(name)? == shop
+        }
     }
 }
 
