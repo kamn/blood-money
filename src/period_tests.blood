@@ -30,6 +30,8 @@ test "words of periods" {
     assert span_text("yesterday") == "2024-06-14 2024-06-15"
     assert span_text("saturday") == "2024-06-15 2024-06-16"
     assert span_text("sun") == "2024-06-09 2024-06-10"
+    assert span_text("2023 may monthly") == span_text("may 2023")
+    assert span_text("0987") == "0987-01-01 0988-01-01"
 }
 
 test "words that are no period" {
@@ -43,6 +45,9 @@ test "words that are no period" {
     assert span_text("last") == "Unexpected date \"last\""
     assert span_text("every 2 x") == "Unexpected date \"x\" in \"every 2 x\""
     assert span_text("2024/1/1x") == "Invalid date \"2024/1/1x\""
+    assert span_text("3/005") == "Invalid date \"3/005\""
+    assert span_text("9/99") == "Invalid date \"9/99\""
+    assert span_text("0000") == "Invalid date \"0000\""
 }
 
 test "parts of periods" {
@@ -50,6 +55,8 @@ test "parts of periods" {
     assert first_parts("monthly from 2024/01/10", first) == "2024-01-10 2024-02-01 2024-02-01 2024-03-01"
     assert first_parts("every 3 months from 2023/05/01", first) == "2023-11-01 2024-02-01 2024-02-01 2024-05-01"
     assert first_parts("weekly", first) == "2023-12-31 2024-01-07 2024-01-07 2024-01-14"
+    assert first_parts("biweekly", first) == "2023-12-31 2024-01-14 2024-01-14 2024-01-28"
+    assert first_parts("bimonthly in 2024", first) == "2024-01-01 2024-03-01 2024-03-01 2024-05-01"
 }
 
 test "the dates of a bank" {
@@ -60,6 +67,12 @@ test "the dates of a bank" {
     assert parse_date_as("05/13/2024", "%d/%m/%Y") is .None
     assert parse_date_as("05/03/2024x", "%d/%m/%Y") is .None
     assert parse_date_as("05/03/24", "%d/%m/%Y") is .None
+}
+
+test "days in every format" {
+    let all = "%a %D %A %j %V %h %e|%y %q%%%"
+    assert format_date(day_of(2024, 1, 2), all) == "Tue 01/02/24 Tuesday 002 01 Jan  2|24 %q%%"
+    assert format_date(day_of(2009, 12, 31), all) == "Thu 12/31/09 Thursday 365 53 Dec 31|09 %q%%"
 }
 
 test "each day comes back from every format that names it" {

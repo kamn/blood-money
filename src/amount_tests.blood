@@ -41,6 +41,12 @@ test "a sum is the same in any order" {
         let b = Sum.new()
         for x in all { b.add(x.n, x.c) }
         assert a.all == b.all
+        // Each has its share, and those that are not there have none.
+        for id in 0u32..5 {
+            let n = zero()
+            for x in all { if x.c.id == id { n = n.add(x.n) } }
+            assert a.get(Comm { id }) == n
+        }
         b.minus(a)
         assert b.is_zero()
         assert a.neg().neg().all == a.all
@@ -86,4 +92,50 @@ test "long and short sums add up the same" {
         sum.minus(a)
         assert sum.is_zero()
     }
+}
+
+test "marks between thousands" {
+    assert shown_amounts("1000 EUR | 2,000.00 EUR") == "1000.00 EUR | 2000.00 EUR"
+    assert shown_amounts("1234,567 EUR | 1 EUR") == "1234,567 EUR | 1,000 EUR"
+    assert shown_amounts("1234,567,890 EUR | 1,2345,678 EUR | 1.234,567.8 EUR | 1,234,56 EUR") == "error | error | error | error"
+    assert shown_amounts("12345678901234567890 EUR | 1234567890123456789.25 X") == "12345678901234567890 EUR | 1234567890123456789.25 X"
+    assert shown_amounts("- $$5 | --5 EUR | -$$-5") == "$$-5 | error | error"
+}
+
+priv fn paid(n: Num, c: Comm) -> Option<Amount> { .Some(Amount { n: n.clone(), c }) }
+
+test "lots are shown in one order" {
+    let k = Comms.new()
+    let s = k.of("S")
+    let usd = k.of("$$")
+    let early: Option<Date> = .Some(day_of(1960, 1, 1))
+    let late: Option<Date> = .Some(day_of(2024, 1, 2))
+    let all = [
+        s
+        k.with_lot(s, Lot { note: .Some("m") })
+        k.with_lot(s, Lot { date: late })
+        k.with_lot(s, Lot { price: paid(whole_num(1).div(whole_num(3)) ?? zero(), usd) })
+        k.with_lot(s, Lot { price: paid(whole_num(2), usd) })
+        k.with_lot(s, Lot { price: paid(whole_num(2), usd), note: .Some("n") })
+        k.with_lot(s, Lot { price: paid(whole_num(2), usd), date: early })
+        k.with_lot(s, Lot { price: paid(whole_num(2), usd), date: late })
+        k.of("T")
+    ]
+    for i in 0..all.len() {
+        for l in 0..all.len() { assert k.order(all[i], all[l]) == i.cmp(l) }
+    }
+    assert k.text(whole_num(3), all[3]) == "S3 {$$0.33333333}"
+    assert k.text(whole_num(3), all[7]) == "S3 {$$2} [2024/01/02]"
+}
+
+test "decimals are at least those of a bank, unless a format says how many" {
+    let k = Comms.new()
+    let a = k.of("A")
+    k.at_least(a, num_of_digits("125", 2, false))
+    assert k.text(whole_num(1), a) == "A1.00"
+    k.at_least(a, whole_num(3))
+    assert k.text(whole_num(1), a) == "A1.00"
+    let c = k.read("1.0 C", .Format)?.c
+    k.at_least(c, num_of_digits("125", 2, false))
+    assert k.text(whole_num(1), c) == "1.0 C"
 }

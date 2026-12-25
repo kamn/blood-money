@@ -160,7 +160,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
                     let head = text[..x.at].clone()
                     let before = head.split("\n")
                     let end = text.find_from("\n", x.at) ?? text.len()
-                    say("$file:${before.len()}: ${x.old.trim()} -> ${x.new.trim()}\n    ${before[before.len() - 1].trim_start()}[${x.old.trim()}]${text[x.at + x.old.len()..end]}")?
+                    say("$file:${before.len()}: ${x.old.trim()} -> ${x.new.trim()}\n    ${before[before.len() - 1].trim_start()}[${x.old}]${text[x.at + x.old.len()..end]}")?
                 }
             }
         }

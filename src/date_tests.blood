@@ -20,3 +20,21 @@ test "months, weekdays and weeks" {
     assert written(day_of(2024, 3, 5)) == "2024/03/05"
     assert iso(day_of(987, 3, 5)) == "0987-03-05"
 }
+
+test "each day follows the one before it" {
+    let was = day_of(1599, 12, 31).ymd()
+    let of_year: u32 = 365
+    for n in 1i32..300_000 {
+        let d = day_of(1599, 12, 31).add_days(n)
+        let t = d.ymd()
+        let new_month = was.d == days_in_month(was.y, was.m)
+        let new_year = new_month && was.m == 12
+        of_year = if new_year { 1 } else { of_year + 1 }
+        assert t.d == (if new_month { 1u32 } else { was.d + 1 })
+        assert t.m == (if new_year { 1u32 } else if new_month { was.m + 1 } else { was.m })
+        assert t.y == (if new_year { was.y + 1 } else { was.y })
+        assert d.day_of_year() == of_year
+        was = t
+    }
+    assert is_leap(2000) && is_leap(2024) && !is_leap(1900) && !is_leap(2023)
+}

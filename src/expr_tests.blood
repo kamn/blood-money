@@ -30,6 +30,8 @@ test "expressions" {
     assert value_of("'Food' =~ /foo/", mut k) == "true"
     assert value_of("[1970/01/01] == today", mut k) == "true"
     assert value_of("amount > 5 and payee =~ /x/", mut k) == "depends"
+    assert value_of("true", mut k) == "true"
+    assert value_of("false", mut k) == "false"
     assert value_of("nothing > 1", mut k) == "bad-expression"
     for bad in ["(1", "", "1 2", "'a", "/a", "tag(1)", "abs('x')", "-'x'", "1 + 'x'", "[never]"] {
         assert value_of(bad, mut k) == "bad-expression"
@@ -108,6 +110,15 @@ test "queries" {
     assert asked(j, "expr 'tag(\"city\") == \"Rome\"'") == "11"
     assert asked(j, "expr 'code == \"\"'") == "00"
     assert asked(j, "expr 'depth == 2 && has_tag(/^c/)'") == "11"
+    assert asked(j, "((food) or bank)") == "11"
+    assert asked(j, "=rome") == "11"
+    assert asked(j, "=paris") == "00"
+    // An entry without a code has nothing there, which is less than any text.
+    assert asked(j, "expr code") == "00"
+    assert asked(j, "expr payee") == "11"
+    assert asked(j, "expr 'code < \"a\"'") == "11"
+    assert asked(j, "expr 'code >= \"a\"'") == "00"
+    assert asked(j, "expr 'code != \"a\"'") == "11"
     assert asked(j, "expr 'payee + 1'") == "Cannot calculate with text and an amount"
     assert asked(j, "(food") == "A \")\" is missing in the query"
     assert asked(j, "food )") == "Unexpected \")\" in the query"
@@ -126,6 +137,9 @@ test "what is wrong with a pattern" {
         ("(?", "unclosed group"), ("(?i", "expected flag but got end of regex"), ("(?y)", "unrecognized flag"),
         ("\\x{}", "hexadecimal literal empty"), ("\\xg", "invalid hexadecimal digit"),
         ("\\b{", "found either the beginning of a special word boundary or a bounded repetition on a \\b with an opening brace, but no closing brace"),
+        ("\\x4", "incomplete escape sequence, reached end of pattern prematurely"),
+        ("\\b{start-foo}", "unrecognized special word boundary assertion, valid choices are: start, end, start-half or end-half"),
+        ("\\b{start", "special word boundary assertion is either unclosed or contains an invalid character"),
         ("\\p{Nothing}", "Unicode property not found"), ("(?<=a)", "look-around, including look-ahead and look-behind, is not supported"),
         ("(?!a)", "look-around, including look-ahead and look-behind, is not supported"),
     ]
@@ -139,7 +153,7 @@ test "what is wrong with a pattern" {
 }
 
 test "patterns that would take too long are refused" {
-    for s in ["(a{0,1000}){0,1000}b", std.text.repeat("a?", 5000), "((a{0,50}b?){0,50}c)*", "(.{0,99}[]\\]a{,]){0,99}", "((a*){9}){999}", "((?:){100000}){100000}"] {
+    for s in ["(a{0,1000}){0,1000}b", std.text.repeat("a?", 5000), "((a{0,50}b?){0,50}c)*", "(.{0,99}[]\\]a{,]){0,99}", "((a*){9}){999}", "((?:){100000}){100000}", "(\\p{L}{1,99}){1,99}", "(\\x{41}{1,99}){1,99}", "(\\b{1,99}){1,99}", "(\\.{1,99}){1,99}", "([a-z]{1,99}){1,99}"] {
         assert (try pattern(s)) is .Err(_)
     }
     for s in ["a{40000}", "(a+)+$$", ".{0,400}x", "(?:a|b|ab){0,99}c", "\\p{L}{1,99} \\x{41}?", std.text.repeat("abc|", 9000)] {

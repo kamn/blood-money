@@ -75,3 +75,15 @@ test "a sum that fits keeps its places, though a part of it does not fit" {
     assert (sum.places() ?? 0) == 17
     assert sum.cmp(whole_num(3)) is .Equal
 }
+
+test "signs" {
+    let third = whole_num(1).div(whole_num(3)) ?? zero()
+    assert zero().sign() == 0 && whole_num(7).sign() == 1 && whole_num(-7).sign() == -1
+    assert third.sign() == 1 && third.neg().sign() == -1
+    // The lowest number of 64 bits has no opposite of 64 bits.
+    let half = whole_num(-4_611_686_018_427_387_904)
+    for low in [half.add(half), half.mul(whole_num(2)), half.sub(half.neg())] {
+        assert num_text(low.neg(), 0) == "9,223,372,036,854,775,808"
+        assert num_text(low, 0) == "-9,223,372,036,854,775,808"
+    }
+}
