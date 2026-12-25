@@ -316,6 +316,14 @@ priv fn row_account(j: Journal, r: RegisterRow) -> str {
     if r.p is .Some(p) { j.shown_account(j.posts[p]) } else { "" }
 }
 
+/// A posting that is part of a sum, by its place and that of its entry.
+@derive(Copy)
+priv struct SummedPost {
+    date: Date
+    x: u32
+    p: u32
+}
+
 /// How the lines look, and what was shown last.
 priv struct RegisterPage {
     json: bool
@@ -577,6 +585,8 @@ pub fn register_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) nee
     }
     // Most reports need no more than one posting at a time.
     let stream = keys.is_empty() && period.step is .None && !(subtotal || collapse || ends) && depth is .None
+    let sums = period.step is .Some(_) || subtotal
+    let summed: Vec<SummedPost> = []
     let rows: Vec<RegisterRow> = []
     let one = RegisterRow { date: j.now.today, on: j.now.today, raw: new_raw(), group: 0 }
     for i in 0..j.xacts.len() {
@@ -600,12 +610,14 @@ pub fn register_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) nee
             r.amounts.put(j, x, p, date, mut one.raw)?
             if stream {
                 r.row(j, one, mut out)?
+            } else if sums {
+                summed.push(SummedPost { date, x: i.to_u32(), p: at })
             } else {
                 rows.push(std.mem.replace(mut one, RegisterRow { date, on: date, raw: new_raw(), group: 0 }))
             }
         }
     }
-    if period.step is .Some(_) || subtotal { rows = rows_by_period(j, f, move rows, period, subtotal, r.page.date_format, r.empty)? }
+    if sums { rows = rows_by_period(j, f, mut r.amounts, move summed, period, subtotal, r.page.date_format, r.empty)? }
     if collapse || depth is .Some(_) { rows = fold_rows(j, move rows, if collapse { .None } else { depth }) }
     if sorts_by(keys, .Total) { fail failed("other", "--sort total does not work in this report") }
     if !keys.is_empty() {
@@ -667,16 +679,17 @@ priv struct PeriodSum {
 
 /// One row for each account in a period, or in all of them with --subtotal.
 priv fn rows_by_period(
-    j: Journal, f: Filter, move rows: Vec<RegisterRow>, period: Period, subtotal: bool, date_format: str, empty: bool
+    j: Journal, f: Filter, mut amounts: Amounts, move rows: Vec<SummedPost>, period: Period, subtotal: bool,
+    date_format: str, empty: bool
 ) -> Vec<RegisterRow> fails { Fail } {
-    if rows.is_empty() { return rows }
+    if rows.is_empty() { return [] }
     rows.sort_by { a, b => a.date.cmp(b.date) }
     let first = rows[0].date
     let last = rows[rows.len() - 1].date
     let all: Vec<RegisterRow> = []
     let names = period_names(j)
     if period.step is .None {
-        add_period(j, names, rows, first, last, 0, date_format, mut all)
+        add_period(j, names, mut amounts, rows, first, last, 0, date_format, mut all)?
         return all
     }
     let start = first
@@ -686,7 +699,7 @@ priv fn rows_by_period(
         let of_last = period.parts(last, last, j.now)
         let from = if parts.is_empty() { first } else { parts[0].from }
         let to = if of_last.is_empty() { last } else { of_last[0].to.add_days(-1) }
-        add_period(j, names, rows, from, to, 0, date_format, mut all)
+        add_period(j, names, mut amounts, rows, from, to, 0, date_format, mut all)?
         return all
     }
     let at: u64 = 0
@@ -698,7 +711,7 @@ priv fn rows_by_period(
         if end == at && !empty { continue }
         n += 1
         if n > 100_000 { fail failed("other", "More than 100,000 periods: use longer ones, or --begin and --end") }
-        add_period(j, names, rows.view_of()[at..end], part.from, part.to.add_days(-1), n, date_format, mut all)
+        add_period(j, names, mut amounts, rows.view_of()[at..end], part.from, part.to.add_days(-1), n, date_format, mut all)?
         at = end
     }
     all
@@ -731,19 +744,21 @@ priv fn period_names(j: Journal) -> PeriodNames {
 }
 
 priv fn add_period(
-    j: Journal, names: PeriodNames, rows: [RegisterRow], from: Date, to: Date, group: u64, date_format: str,
-    mut all: Vec<RegisterRow>
-) {
+    j: Journal, names: PeriodNames, mut amounts: Amounts, rows: [SummedPost], from: Date, to: Date, group: u64,
+    date_format: str, mut all: Vec<RegisterRow>
+) fails { Fail } {
     let sums: Vec<PeriodSum> = []
     let at: Map<u32, u32> = Map.new()
+    let raw = new_raw()
     for r in rows {
-        let p = j.posts[r.p ?? 0]
+        let p = j.posts[r.p]
+        amounts.put(j, j.xacts[r.x], p, r.date, mut raw)?
         let key = names.of[p.acct] * 4 + (p.flags & (VIRTUAL | BRACKET)).to_u32()
         if at.lookup(key) is .Some(i) {
-            sums[i].raw.plus(r.raw)
+            sums[i].raw.plus(raw)
         } else {
             at.insert(key, sums.len().to_u32())
-            sums.push(PeriodSum { key, raw: r.raw.clone() })
+            sums.push(PeriodSum { key, raw: raw.clone() })
         }
     }
     sums.sort_by { a, b => a.key.cmp(b.key) }
