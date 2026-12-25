@@ -79,7 +79,7 @@ test "settings give way to the command line, and each command takes what fits" {
     let env = std.sys.EnvMap.from([("HOME", "/h"), ("LEDGER_FILE", "env.ledger")])?
     provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed } {
         std.sys.Fs.make_dir_all("/h")?
-        std.sys.write_text("/h/.ledgerrc", "; mine\n# too\n\n--flat\n  depth=\"2\"  \nX '$$'\n--wide\ncount\n")?
+        std.sys.write_text("/h/.ledgerrc", "; mine\n# too\n\n--flat\n  depth=\"2\"  \n-X '$$'\n--wide\ncount\n")?
         let o = read_options(["bal", "--depth", "3"])?
         assert o.files == ["env.ledger"]
         assert o.has("flat") && o.has("depth") && !o.has("wide") && !o.has("count")
