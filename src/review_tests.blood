@@ -130,3 +130,43 @@ test "an entry is locked by its first day" {
     }
     assert !is_locked(j, .None, j.xacts[x])
 }
+
+test "an entry takes back one other" {
+    let j = review_journal()
+    let k = j.comms.of("EUR")
+    let a = put_entry(mut j, 10, "x", [("A", 1, false), ("B", -1, false)], k)?
+    let b = put_entry(mut j, 10, "x", [("A", 1, false), ("B", -1, false)], k)?
+    let other = put_entry(mut j, 10, "x", [("A", 2, false), ("B", -2, false)], k)?
+    let note = j.keep("Reverses: 1970/01/11 x")
+    let gone: Vec<u32> = []
+    for _ in 0..3 {
+        let back = put_entry(mut j, 12, "x", [("B", 1, false), ("A", -1, false)], k)?
+        j.xacts[back].note = note
+        gone.push(taken_back(j).len().to_u32())
+    }
+    assert gone == [1, 2, 2]
+    let all = taken_back(j)
+    assert all.contains(j.xacts[a].first) && all.contains(j.xacts[b].first) && !all.contains(j.xacts[other].first)
+}
+
+test "the last lock counts, wherever it stands" {
+    let r = std.rand.seeded(15)
+    for _ in 0..300 {
+        let text: str = ""
+        let last: Option<Date> = .None
+        for _ in 0..r.below(6) {
+            if r.below(2) == 0 {
+                text.push("2030/01/01 ; Lock: 2030/01/01\n")
+                continue
+            }
+            let day = Date { days: r.below(20_000).to_i32() }
+            text.push("; Lock: ${if r.below(2) == 0 { written(day) } else { iso(day) }}\n")
+            if last is .Some(d) && d >= day { continue }
+            last = .Some(day)
+        }
+        assert locked_until(text)? == last
+        if lock_line(text)? is .Some(l) { assert std.bytes.of_str(text).view_of()[l.at..l.at + l.old.len()].eq(l.old) }
+    }
+    assert (try locked_until("a\n; Lock: 2024/03")).is_err()
+    assert locked_until("")? is .None
+}

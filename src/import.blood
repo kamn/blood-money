@@ -538,7 +538,7 @@ priv fn new_guesses(j: Journal, bank: u32) -> Guesses {
     g
 }
 
-priv fn Guesses.probable(g: Guesses, payee: str) -> Option<u32> {
+priv fn probable_account(g: Guesses, payee: str) -> Option<u32> {
     if g.same.lookup_str(std.text.ascii_lower_str(payee)) is .Some(i) { return g.last[i].other }
     let shared: Map<u64, u64> = Map.new()
     for w in guess_words(payee).items_view() {
@@ -628,7 +628,7 @@ priv fn bank_side(j: Journal, bank: u32) -> BankSide {
     out
 }
 
-priv fn BankSide.take_one(mut b: BankSide, id: str) -> bool {
+priv fn take_import(mut b: BankSide, id: str) -> bool {
     let .Some(at) = b.imported.index_of_str_opt(id) else { return false }
     let counts = b.imported.values_view_mut()
     if counts[at] == 0 { return false }
@@ -637,12 +637,12 @@ priv fn BankSide.take_one(mut b: BankSide, id: str) -> bool {
 }
 
 /// Whether the journal has the row, which counts for one of those it has.
-priv fn BankSide.has_row(mut b: BankSide, r: BankRow) -> bool {
-    b.take_one(r.id) || b.take_one(r.old)
+priv fn take_row(mut b: BankSide, r: BankRow) -> bool {
+    take_import(mut b, r.id) || take_import(mut b, r.old)
 }
 
 /// The line of what was entered by hand for the same, on the nearest day. It is for no other row.
-priv fn BankSide.take_like(mut b: BankSide, date: Date, a: Amount) -> Option<u32> {
+priv fn take_like(mut b: BankSide, date: Date, a: Amount) -> Option<u32> {
     let best: Option<u64> = .None
     let least = DAYS_APART + 1
     for i in 0..b.by_hand.len() {
@@ -684,7 +684,7 @@ fails { Fail } {
         let a = in_currency(r.amount.clone(), rules.account, side.used, mut j.comms)?
         let what = "${iso(r.date)} ${r.payee} ${j.comms.text(a.n, a.c)}"
         let as_json = "{\"date\":\"${iso(r.date)}\",\"payee\":${quoted(r.payee)},\"amount\":${json_amount(j.comms, a.n, a.c)},\"import\":${quoted(r.id)},"
-        if side.take_like(r.date, a) is .Some(at) {
+        if take_like(mut side, r.date, a) is .Some(at) {
             out.held.push("  $what, like line $at of the journal  ; $IMPORT_TAG: ${r.id}\n")
             out.json.push("$as_json\"like_line\":$at}")
             continue
@@ -698,7 +698,7 @@ fails { Fail } {
         for p in j.payee_accounts {
             if other is .None && p.pattern.fits(r.payee) { other = .Some(p.acct) }
         }
-        if other is .None && guesses is .Some(g) { other = g.probable(r.payee) }
+        if other is .None && guesses is .Some(g) { other = probable_account(g, r.payee) }
         let account = if a.n.sign() > 0 { "Income:Unknown" } else { "Expenses:Unknown" }
         if other is .Some(i) { account = j.accounts[i].name.clone() } else { out.unknown += 1 }
         let code = one_line(r.code).replace("(", "").replace(")", "")
@@ -735,7 +735,7 @@ pub fn import_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host
     let rows = bank_rows(o.args[0], rules, mut j.comms)?
     let side = if bank is .Some(b) { bank_side(j, b) } else { BankSide { imported: Map.new(), by_hand: [], used: [] } }
     let total = rows.len()
-    rows.retain { r => !side.has_row(r) }
+    rows.retain { r => !take_row(mut side, r) }
     let already = total - rows.len()
     let lock = locked_until(target.old)?
     let sorted = sort_rows(o, rules, mut j, mut side, bank, move rows, lock)?

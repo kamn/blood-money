@@ -160,3 +160,59 @@ test "an amount without a currency gets that of the account" {
     k.default_comm = .Some(b)
     assert in_currency(Amount { n: whole_num(1), c: PLAIN }, "x", [a], mut k)?.c == b
 }
+
+test "the other account is that of the most alike payee, the latest of them" {
+    let j = review_journal()
+    let k = j.comms.of("EUR")
+    for (payee, other) in [("Rewe Berlin", "Food"), ("Rewe Berlin Mitte", "Home"), ("Lidl", "Sweets"), ("rewe berlin", "Party")] {
+        let _ = put_entry(mut j, 0, payee, [("Virtual", 1, true), ("Bank", -1, false), (other.clone(), 1, false)], k)?
+    }
+    let _ = put_entry(mut j, 0, "Nobody Berlin", [("Food", 1, false), ("Home", -1, false)], k)?
+    let g = new_guesses(j, j.names.get_str("Bank")?)
+    for (payee, other) in [("REWE BERLIN", "Party"), ("Berlin", "Party"), ("Mitte 7", "Home"), ("Rewe-Berlin/Mitte", "Home"), ("Aldi", ""), ("Nobody", "")] {
+        let found = if probable_account(g, payee) is .Some(a) { j.accounts[a].name.clone() } else { "" }
+        assert found == other
+    }
+}
+
+test "each posting of the journal stands for one row at most" {
+    let r = std.rand.seeded(24)
+    for _ in 0..300 {
+        let side = BankSide { imported: Map.new(), by_hand: [], used: [] }
+        let ids = ["a", "b", "c"]
+        let there: Vec<u64> = [0, 0, 0]
+        for i in 0..3 {
+            there[i] = r.below(4)
+            side.imported.insert(ids[i].clone(), there[i])
+        }
+        for i in 0..r.below(6) {
+            side.by_hand.push(ByHand {
+                date: Date { days: r.below(20).to_i32() }, amount: Amount { n: whole_num(r.below(2).to_i64()), c: PLAIN }, line: i.to_u32()
+            })
+        }
+        // Whatever comes, no more is found than there was.
+        for i in 0..3 {
+            let row = BankRow { date: Date { days: 0 }, payee: "", code: "", note: "", amount: Amount { n: zero(), c: PLAIN }, id: ids[i].clone(), old: "x" }
+            let found: u64 = 0
+            for _ in 0..5 {
+                if take_row(mut side, row) { found += 1 }
+            }
+            assert found == there[i]
+        }
+        for _ in 0..8 {
+            let day = Date { days: r.below(20).to_i32() }
+            let a = Amount { n: whole_num(r.below(2).to_i64()), c: PLAIN }
+            let least: i32 = 99
+            for h in side.by_hand {
+                if h.amount == a { least = std.num.min(least, (h.date.days - day.days).abs()) }
+            }
+            let left = side.by_hand.clone()
+            let taken = take_like(mut side, day, a)
+            assert (taken is .Some(_)) == (least <= DAYS_APART)
+            assert side.by_hand.len() + (if taken is .Some(_) { 1u64 } else { 0u64 }) == left.len()
+            for h in left {
+                if taken == .Some(h.line) { assert h.amount == a && (h.date.days - day.days).abs() == least }
+            }
+        }
+    }
+}
