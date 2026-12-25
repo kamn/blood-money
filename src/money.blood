@@ -1,24 +1,638 @@
 // Plans and what became of them, where cash went, and what was gained by selling.
 namespace money
 
-/// Go on with the plans up to this day.
-pub fn forecast(mut j: Journal, until: str, mut out: std.bytes.Bytes) needs { std.sys.Stdio, std.sys.Env } fails { Fail } { fail failed("other", "not written yet") }
+/// No row yet, or no account.
+priv const NOWHERE: u32 = std.u32.MAX
 
-pub fn sells_any(p: Post) -> bool { false }
+// --- plans --------------------------------------------------------------------
 
-/// The new entries with the shares named that each sale takes: --sell.
-pub fn pick_lots(o: Options, old: [u8], new: [u8], how: str) -> Vec<u8> needs { std.sys.Host } fails { Fail } {
-    fail failed("other", "not written yet")
+/// What was planned for an account, and what it came to.
+priv struct BudgetRow {
+    acct: u32
+    kind: Option<Kind>
+    planned: bool
+    plan: Sum
+    real: Sum
 }
 
+priv fn budget_row(j: Journal, acct: u32, planned: bool) -> BudgetRow {
+    BudgetRow { acct, kind: kind_of(j, acct), planned, plan: Sum.new(), real: Sum.new() }
+}
+
+priv fn is_gained(kind: Option<Kind>) -> bool { kind is .Some(.Income) || kind is .Some(.Expense) }
+
+priv const BUDGET_PARTS: [str; 4] = ["Income", "Expenses", "Other", "Not planned"]
+
+priv fn budget_part(r: BudgetRow) -> u64 {
+    if !r.planned { return 3 }
+    match r.kind {
+        .Some(.Income) => 0,
+        .Some(.Expense) => 1,
+        _ => 2,
+    }
+}
+
+priv fn budget_cells(k: Comms, c: Vec<Sum>) -> str {
+    "\"planned\":${json_sum(k, c[0])},\"actual\":${json_sum(k, c[1])},\"left\":${json_sum(k, c[2])}"
+}
+
+/// What the `~` entries planned for each account in a period, what it came to, and what is left.
+/// Unlike in `envelopes`, nothing goes on to the next period.
 pub fn budget_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
-    fail failed("other", "not written yet")
+    let f = new_filter(o, mut j, [])?
+    let amounts = new_amounts(o, mut j)?
+    let wanted: Vec<Pattern> = []
+    for a in o.args { wanted.push(pattern(a)?) }
+    let col = one_period(o, j, mut f)?
+    let taken = take_postings(j, f)?
+    let first = col.from
+    for t in taken {
+        if t.date < first { first = t.date }
+    }
+
+    let rows: Vec<BudgetRow> = []
+    // The row of each account: its own, or that of the nearest one above it that has a plan.
+    let row_of: Vec<u32> = Vec.filled(j.accounts.len(), NOWHERE)
+    for plan in j.plans {
+        let times: u64 = 0
+        for d in plan_days(j, plan, .Some(first), col.to)? {
+            if d >= col.from { times += 1 }
+        }
+        for p in plan.posts {
+            // An amount that was left out of an account of the bank is only where the money comes from.
+            if p.has(LEFT_OUT) && !is_gained(kind_of(j, p.acct)) { continue }
+            if row_of[p.acct] == NOWHERE {
+                row_of[p.acct] = rows.len().to_u32()
+                rows.push(budget_row(j, p.acct, true))
+            }
+            for _ in 0..times { rows[row_of[p.acct]].plan.add(p.amount, j.comms.base(p.comm)) }
+        }
+    }
+    if rows.is_empty() {
+        fail failed("other", "There is no budget: a journal has one in entries such as \"~ Monthly\"")
+    }
+    // An account comes after the one it is in.
+    for a in 0..j.accounts.len() {
+        if row_of[a] == NOWHERE && j.accounts[a].parent is .Some(up) { row_of[a] = row_of[up] }
+    }
+    for t in taken {
+        if t.date < col.from || t.date > col.to { continue }
+        let p = j.posts[t.p]
+        let raw = amounts.of(j, j.xacts[t.x], p, t.date)?
+        if row_of[p.acct] == NOWHERE {
+            if !is_gained(kind_of(j, p.acct)) { continue }
+            row_of[p.acct] = rows.len().to_u32()
+            rows.push(budget_row(j, p.acct, false))
+        }
+        rows[row_of[p.acct]].real.plus(raw.sum)
+    }
+    rows.sort_by { a, b => j.accounts[a.acct].name.cmp(j.accounts[b.acct].name) }
+
+    let sections: Vec<Section> = []
+    for part in 0..BUDGET_PARTS.len() {
+        let s = Section { name: BUDGET_PARTS[part].clone(), rows: [], total: [Sum.new(), Sum.new(), Sum.new()] }
+        for r in rows {
+            if budget_part(r) != part { continue }
+            let name = j.accounts[r.acct].name.clone()
+            if !wanted.is_empty() && wanted.find_index({ w => w.fits(name) }) is .None { continue }
+            let flip = r.kind is .Some(.Income) || r.kind is .Some(.Liability)
+            let plan = if flip { r.plan.neg() } else { r.plan.clone() }
+            let real = if flip { r.real.neg() } else { r.real.clone() }
+            let left = plan.clone()
+            left.minus(real)
+            let cells: Vec<Sum> = [plan, real, left]
+            plus_all(mut s.total, cells)
+            s.rows.push(Row { account: name, cells })
+        }
+        // Income and expenses that nobody planned do not add up to anything.
+        if part == 3 { s.total.clear() }
+        if !s.rows.is_empty() { sections.push(s) }
+    }
+    if o.has("json") {
+        let parts: Vec<str> = []
+        for s in sections {
+            let all: Vec<str> = []
+            for r in s.rows { all.push("{\"account\":${quoted(r.account)},${budget_cells(j.comms, r.cells)}}") }
+            let sum = if s.total.is_empty() { "" } else { ",\"sum\":{${budget_cells(j.comms, s.total)}}" }
+            parts.push("{\"name\":\"${s.name}\",\"accounts\":${json_list(all)}$sum}")
+        }
+        out.push_str("{\"from\":\"${iso(col.from)}\",\"to\":\"${iso(col.to)}\",\"sections\":${json_list(parts)}}\n")
+        return
+    }
+    out.push_str("Budget, ${col.label()}\n")
+    text_table(mut out, j.comms, .Income, ["Planned", "Actual", "Left"], sections, .None, o.has("no-total"))
 }
 
+/// Go on with the plans up to this day, which is not included. They start after the last entry, so
+/// that nothing counts twice, or today if there is none.
+pub fn forecast(mut j: Journal, until: str, mut out: std.bytes.Bytes)
+needs { std.sys.Stdio, std.sys.Env } fails { Fail } {
+    let until = parse_day(until, j.now)?
+    let today = j.now.today
+    let after = today.add_days(-1)
+    let first = today
+    for i in 0..j.xacts.len() {
+        let d = j.xacts[i].date
+        if i == 0 || d > after { after = d }
+        if i == 0 || d < first { first = d }
+    }
+    if j.plans.is_empty() {
+        fail failed("other", "There is nothing to forecast from: write what comes back in entries such as \"~ Monthly\"")
+    }
+    let new: Vec<(Date, u64)> = []
+    // A period that is under way: its plan was for its first day, so what is still to come of it is not known.
+    let under_way: Option<Date> = .None
+    let tomorrow = (if after > today { after } else { today }).add_days(1)
+    for i in 0..j.plans.len() {
+        let last: Option<Date> = .None
+        let next = until
+        for d in plan_days(j, j.plans[i], .Some(first), until.add_days(-1))? {
+            if d <= after {
+                last = .Some(d)
+                continue
+            }
+            if d < next { next = d }
+            new.push((d, i))
+        }
+        if last is .Some(d) && next > tomorrow && (under_way is .None || d > (under_way ?? d)) { under_way = last }
+        if new.len() > 100_000 { fail failed("other", "More than 100,000 entries: use an earlier day") }
+    }
+    if under_way is .Some(d) {
+        complain(mut out, "Not in the forecast: what is still to come of the plan of ${iso(d)}, as there are entries up to ${iso(after)}. Look at it with budget")
+    }
+    new.sort_by { a, b => a.0.cmp(b.0) }
+    let payee = j.keep("Forecast")
+    for n in new {
+        let first = j.posts.len().to_u32()
+        for i in 0..j.plans[n.1].posts.len() { j.posts.push(j.plans[n.1].posts[i].clone()) }
+        let line = j.plans[n.1].line
+        let end = j.posts.len().to_u32()
+        j.xacts.push(Xact {
+            date: n.0, aux: .None, state: .None, inline_note: false, code: NO_TEXT, payee, note: NO_TEXT,
+            file: j.plans[n.1].file, line, last_line: line, text: NO_TEXT, first, end, applied: 0
+        })
+    }
+}
+
+// --- cash ---------------------------------------------------------------------
+
+priv const CASH_WORDS: [str; 7] = ["cash", "bank", "checking", "savings", "current", "wallet", "paypal"]
+
+/// Whether an account is money at hand: by "note type: cash", or else by its name.
+pub fn is_cash(j: Journal, a: u32) -> bool {
+    let said = j.nearest(a) { a =>
+        let found: Option<bool> = .None
+        for n in a.notes {
+            let s = j.s(n).trim_view()
+            if found is .None && s.starts_with("type:") {
+                found = .Some(std.text.eq_ignore_ascii_case(s[5..].trim_view(), "cash"))
+            }
+        }
+        found
+    }
+    if said is .Some(yes) { return yes }
+    if !(kind_of(j, a) is .Some(.Asset)) { return false }
+    for part in j.accounts[a].name.split(":") {
+        for word in part.split(" ") {
+            for w in CASH_WORDS {
+                if std.text.eq_ignore_ascii_case(word, w) { return true }
+            }
+        }
+    }
+    false
+}
+
+/// The column of a day, if it is in one.
+priv fn column_at(cols: Vec<Column>, span: Limits, d: Date) -> Option<u64> {
+    if span.begin is .Some(b) && d < b { return .None }
+    if span.end is .Some(e) && d >= e { return .None }
+    let i: u64 = 0
+    let end = cols.len()
+    while i < end {
+        let mid = (i + end) / 2
+        if cols[mid].to < d { i = mid + 1 } else { end = mid }
+    }
+    if i < cols.len() { .Some(i) } else { .None }
+}
+
+priv struct FlowRow {
+    part: u64
+    acct: u32
+    cells: Vec<Sum>
+}
+
+priv const FLOW_PARTS: [str; 5] = ["Income", "Expenses", "Other assets", "Loans and equity", "Exchanged"]
+
+priv fn no_sums(n: u64) -> Vec<Sum> { Vec.from_fn(n) { _ => Sum.new() } }
+
+/// Put into the cell after the first `n` what these make together.
+priv fn sum_up_cells(mut cells: Vec<Sum>, n: u64) {
+    if cells.len() == n { return }
+    let all = Sum.new()
+    for i in 0..n { all.plus(cells[i]) }
+    cells[n] = all
+}
+
+/// Where cash came from and went. The net is what all accounts of cash changed by.
 pub fn cashflow_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
-    fail failed("other", "not written yet")
+    if !o.args.is_empty() { fail failed("other", "cashflow is about all cash, so it takes no accounts") }
+    let cash: Vec<bool> = []
+    let parts: Vec<u64> = []
+    for a in 0..j.accounts.len() {
+        cash.push(is_cash(j, a.to_u32()))
+        parts.push(match kind_of(j, a.to_u32()) {
+            .Some(.Income) => 0,
+            .Some(.Expense) => 1,
+            .Some(.Asset) => 2,
+            _ => 3,
+        })
+    }
+    if j.posts.find_index({ p => cash[p.acct] }) is .None {
+        fail failed("other", "No account holds cash: put \"note type: cash\" below \"account NAME\" for each that does")
+    }
+    let span = o.span(j.now)?
+    let days: Option<Span> = .None
+    for x in j.xacts {
+        for i in x.first..x.end {
+            let p = j.posts[i]
+            if p.has(VIRTUAL) || !cash[p.acct] { continue }
+            let d = j.date(x, p)
+            if span.begin is .Some(b) && d < b { continue }
+            if span.end is .Some(e) && d >= e { continue }
+            let s = days ?? Span { from: d, to: d }
+            days = .Some(Span { from: if d < s.from { d } else { s.from }, to: if d > s.to { d } else { s.to } })
+        }
+    }
+    let cols: Vec<Column> = if days is .Some(s) { columns_of(o, j, s.from, s.to)? } else { [] }
+    let n = cols.len()
+    let more = n > 1
+    let width = if more { n + 1 } else { n }
+    let net = no_sums(width)
+    let rows: Vec<FlowRow> = []
+    let row_of: Vec<u32> = Vec.filled(j.accounts.len(), NOWHERE)
+    // What the other side does not explain, by period: another currency, or another day.
+    let exchanged = no_sums(width)
+    let is_exchanged = false
+    let rest = no_sums(n)
+    let touched: Vec<u64> = []
+    for x in j.xacts {
+        let first: Option<u32> = .None
+        for i in x.first..x.end {
+            if first is .None && !j.posts[i].has(VIRTUAL) && cash[j.posts[i].acct] { first = .Some(i) }
+        }
+        let .Some(first) = first else { continue }
+        let at = column_at(cols, span, j.date(x, j.posts[first]))
+        for i in x.first..x.end {
+            let p = j.posts[i]
+            if p.has(VIRTUAL) { continue }
+            if cash[p.acct] {
+                let .Some(c) = column_at(cols, span, j.date(x, p)) else { continue }
+                net[c].add(p.amount, j.comms.base(p.comm))
+                rest[c].add(p.amount, j.comms.base(p.comm))
+                touched.push(c)
+            } else if at is .Some(c) {
+                if row_of[p.acct] == NOWHERE {
+                    row_of[p.acct] = rows.len().to_u32()
+                    rows.push(FlowRow { part: parts[p.acct], acct: p.acct, cells: no_sums(width) })
+                }
+                let cost = p.cost()
+                let base = j.comms.base(cost.c)
+                rows[row_of[p.acct]].cells[c].add(cost.n.neg(), base)
+                rest[c].add(cost.n, base)
+                touched.push(c)
+            }
+        }
+        for c in touched {
+            if rest[c].is_zero() { continue }
+            is_exchanged = true
+            exchanged[c].plus(rest[c])
+            rest[c].all.clear()
+        }
+        touched.clear()
+    }
+    if is_exchanged { rows.push(FlowRow { part: 4, acct: NOWHERE, cells: exchanged }) }
+    rows.sort_by { a, b => if a.part == 4 || b.part == 4 { a.part.cmp(b.part) } else { j.accounts[a.acct].name.cmp(j.accounts[b.acct].name) } }
+
+    let sections: Vec<Section> = []
+    for part in 0..FLOW_PARTS.len() {
+        let s = Section { name: FLOW_PARTS[part].clone(), rows: [], total: no_sums(width) }
+        for r in mut rows {
+            if r.part != part { continue }
+            let cells = std.mem.take(mut r.cells)
+            sum_up_cells(mut cells, n)
+            plus_all(mut s.total, cells)
+            if !o.has("empty") && cells.find_index({ c => !c.shows_zero(j.comms) }) is .None { continue }
+            let account = if part == 4 { "Exchanged or on other days" } else { j.accounts[r.acct].name.clone() }
+            s.rows.push(Row { account, cells })
+        }
+        if !s.rows.is_empty() { sections.push(s) }
+    }
+    sum_up_cells(mut net, n)
+    if o.has("json") {
+        json_table(mut out, "cashflow", j.comms, .Income, cols, more, sections, .Some(net), [])
+        return
+    }
+    let labels: Vec<str> = []
+    for c in cols { labels.push(c.label()) }
+    if more { labels.push("Total") }
+    text_table(mut out, j.comms, .Income, labels, sections, .Some(net), o.has("no-total"))
 }
 
+// --- shares -------------------------------------------------------------------
+
+/// Whether this sells something for a price.
+priv fn sells(p: Post) -> bool {
+    if p.has(VIRTUAL) || p.amount.sign() >= 0 { return false }
+    p.extra is .Some(e) && e.view().rate is .Some(_)
+}
+
+/// ... without saying which of those that were bought.
+pub fn sells_any(p: Post) -> bool {
+    if !sells(p) { return false }
+    if p.extra is .Some(e) && e.view().lot is .Some(l) && l.price is .Some(_) { return false }
+    true
+}
+
+/// So many of one lot, or of what is in none.
+priv struct Held {
+    c: Comm
+    n: Num
+}
+
+priv fn count_held(mut all: Vec<Held>, c: Comm, n: Num) {
+    for h in mut all {
+        if h.c == c {
+            h.n = h.n.add(n)
+            return
+        }
+    }
+    all.push(Held { c, n: n.clone() })
+}
+
+priv struct AccountSum {
+    acct: u32
+    sum: Sum
+}
+
+priv fn add_for_account(mut all: Vec<AccountSum>, acct: u32, n: Num, c: Comm) {
+    for a in mut all {
+        if a.acct == acct {
+            a.sum.add(n, c)
+            return
+        }
+    }
+    all.push(AccountSum { acct, sum: sum_of(n, c) })
+}
+
+/// Whether two entries say the same, but for the accounts whose amounts the second leaves out.
+priv fn same_entry(j: Journal, o: Xact, x: Xact) -> bool {
+    if o.date != x.date || j.s(o.payee) != j.s(x.payee) || j.s(o.code) != j.s(x.code) || j.s(o.note) != j.s(x.note) {
+        return false
+    }
+    let open: Vec<u32> = []
+    for i in x.first..x.end {
+        if j.posts[i].has(LEFT_OUT) { open.push(j.posts[i].acct) }
+    }
+    let all: Vec<AccountSum> = []
+    for i in o.first..o.end {
+        let p = j.posts[i]
+        if !open.contains(p.acct) { add_for_account(mut all, p.acct, p.amount, j.comms.base(p.comm)) }
+    }
+    for i in x.first..x.end {
+        let p = j.posts[i]
+        if !open.contains(p.acct) { add_for_account(mut all, p.acct, p.amount.neg(), j.comms.base(p.comm)) }
+    }
+    all.find_index({ a => !a.sum.is_zero() }) is .None
+}
+
+priv fn lot_date(k: Comms, c: Comm) -> Option<Date> { if k.lot(c) is .Some(l) { l.date } else { .None } }
+
+/// What one of a lot cost.
+priv fn lot_price(k: Comms, c: Comm) -> Amount {
+    if k.lot(c) is .Some(l) && l.price is .Some(p) { p.clone() } else { Amount { n: zero(), c: PLAIN } }
+}
+
+priv fn cmp_lot_dates(k: Comms, a: Comm, b: Comm) -> Ordering {
+    let x = if lot_date(k, a) is .Some(d) { d.days } else { std.i32.MIN }
+    let y = if lot_date(k, b) is .Some(d) { d.days } else { std.i32.MIN }
+    x.cmp(y)
+}
+
+/// The lots that a sale on a day can take, in the order that `how` says.
+priv fn lots_for_sale(k: Comms, held: Vec<Held>, base: Comm, day: Date, how: str) -> Vec<Held> fails { Fail } {
+    let from: Vec<Held> = []
+    for h in held {
+        if k.base(h.c) != base || h.n.sign() <= 0 { continue }
+        let .Some(l) = k.lot(h.c) else { continue }
+        if l.price is .None { continue }
+        if l.date is .Some(d) && d > day { continue }
+        from.push(h.clone())
+    }
+    // Equal ones go in the order they came.
+    match how {
+        "oldest" => from.sort_by { a, b => cmp_lot_dates(k, a.c, b.c) },
+        "newest" => from.sort_by { a, b => cmp_lot_dates(k, b.c, a.c) },
+        _ => {
+            for h in from {
+                if lot_price(k, h.c).c != lot_price(k, from[0].c).c {
+                    fail failed("other", "What ${k.info(base).name} cost is in several currencies, so none is the $how")
+                }
+            }
+            if how == "dearest" {
+                from.sort_by { a, b => lot_price(k, b.c).n.cmp(lot_price(k, a.c).n) }
+            } else {
+                from.sort_by { a, b => lot_price(k, a.c).n.cmp(lot_price(k, b.c).n) }
+            }
+        }
+    }
+    from
+}
+
+/// The lines of a sale with the shares named that it takes, which are gone from `held`.
+priv fn spelled_out(j: Journal, x: Xact, p: Post, line: str, mut held: Vec<Held>, how: str) -> str fails { Fail } {
+    let base = j.comms.base(p.comm)
+    let name = j.comms.info(base).name.clone()
+    let account = j.account(p)
+    // Then some of the others are gone, too, and nobody knows which.
+    for h in held {
+        if j.comms.base(h.c) != base || h.n.sign() >= 0 { continue }
+        let on = if lot_date(j.comms, h.c) is .Some(d) { ", on ${iso(d)}" } else { "" }
+        fail failed("unknown-shares", "$account gave away ${j.comms.quantity(h.n.abs(), base)} of $name before without saying which$on, so it is not known which are left")
+    }
+    let from = lots_for_sale(j.comms, held, base, x.date, how)?
+    let wanted = p.amount.abs()
+    let have = zero()
+    for h in from { have = have.add(h.n) }
+    if have.cmp(wanted) is .Less {
+        fail failed("not-enough-shares", "$account had only ${j.comms.quantity(have, base)} of $name with a known cost on ${iso(x.date)}, not ${j.comms.quantity(wanted, base)}")
+    }
+    let .Some(e) = p.extra else { return line.clone() }
+    let .Some(rate) = e.view().rate else { return line.clone() }
+    let src = line.trim_start_view()
+    let as_written = src[0..name_end(src)].trim_end_view()
+    let left = wanted.clone()
+    let paid = rate.n.clone()
+    let out = std.bytes.Bytes.new()
+    let note: view str = src[(src.find(";") ?? src.len())..]
+    let is_first = true
+    for h in from {
+        if left.is_zero() { break }
+        let part = if h.n.cmp(left) is .Less { h.n.clone() } else { left.clone() }
+        left = left.sub(part)
+        if lot_price(j.comms, h.c).n.places() is .None {
+            fail failed("other", "What one $name cost has no end in decimals: write this sale yourself, with {{TOTAL COST}}")
+        }
+        if !is_first { out.push_byte('\n') }
+        out.push_str("    $as_written  ${j.comms.full(part.neg(), base)}")
+        j.comms.write_lot(mut out, h.c)
+        if rate.total {
+            // The last one takes what is left of the total, so that nothing is lost.
+            let share = if left.is_zero() {
+                paid.clone()
+            } else {
+                (rate.n.mul(part).div(wanted) ?? zero()).round(j.comms.places(rate.c) ?? 2)
+            }
+            paid = paid.sub(share)
+            out.push_str(" @@ ${j.comms.full(share, rate.c)}")
+        } else {
+            out.push_str(" @ ${j.comms.full(rate.n, rate.c)}")
+        }
+        if left.is_zero() && e.view().balance is .Some(b) { out.push_str(" = ${j.comms.full(b.n, b.c)}") }
+        if is_first && !note.is_empty() {
+            out.push_str("  ")
+            out.push_str(note)
+        }
+        is_first = false
+        count_held(mut held, h.c, part.neg())
+    }
+    out.to_str() ?? ""
+}
+
+/// The new entries with the shares named that each sale takes, bought when and for how much: --sell.
+pub fn pick_lots(o: Options, old: [u8], new: [u8], how: str) -> Vec<u8> needs { std.sys.Host } fails { Fail } {
+    if !(how is "oldest" | "newest" | "cheapest" | "dearest") {
+        fail failed("other", "--sell takes oldest, newest, cheapest or dearest, not \"${clip(how, 60)}\"")
+    }
+    let all: Vec<u8> = Vec.with_capacity(old.len() + new.len() + 2)
+    all.push_bytes(old)
+    all.push_bytes(b"\n\n")
+    let start = std.bytes.count_byte(all, '\n').to_u32()
+    all.push_bytes(new)
+    let j = read_journal(o, .Some(all))?
+    // What each account holds of each lot, in the order it came.
+    let held: Vec<Vec<Held>> = Vec.from_fn(j.accounts.len()) { _ => [] }
+    let given: Vec<u8> = new.to_vec()
+    let lines = text_of(move given).lines()
+    let fresh: Vec<u64> = []
+    for i in 0..j.xacts.len() {
+        let x = j.xacts[i]
+        if x.file == 0 && x.line > start {
+            fresh.push(i)
+            continue
+        }
+        for n in x.first..x.end {
+            let p = j.posts[n]
+            if !p.has(VIRTUAL) { count_held(mut held[p.acct], p.comm, p.amount) }
+        }
+    }
+    // An entry that was sent again gets the shares it got before, so that `add` can see that it is there.
+    let again: Vec<u64> = []
+    for i in fresh {
+        let x = j.xacts[i]
+        let sale = false
+        for n in x.first..x.end { sale = sale || sells_any(j.posts[n]) }
+        if !sale { continue }
+        for o in j.xacts {
+            if o.file == 0 && o.line > start || !same_entry(j, o, x) { continue }
+            for n in x.line - start - 1..x.last_line - start { lines[n] = "" }
+            lines[x.line - start - 1] = j.s(o.text).trim_end_view().to_owned()
+            again.push(i)
+            break
+        }
+    }
+    for i in fresh {
+        if again.contains(i) { continue }
+        let x = j.xacts[i]
+        for n in x.first..x.end {
+            let p = j.posts[n]
+            if sells_any(p) && j.comms.base(p.comm) != PLAIN {
+                let at = p.line - start - 1
+                lines[at] = spelled_out(j, x, p, lines[at], mut held[p.acct], how)?
+            } else if !p.has(VIRTUAL) {
+                count_held(mut held[p.acct], p.comm, p.amount)
+            }
+        }
+    }
+    let text = std.text.join(lines, "\n")
+    text.push("\n")
+    raw_bytes(text)
+}
+
+priv fn sum_or_null(k: Comms, s: Option<Sum>) -> str { if s is .Some(s) { json_sum(k, s) } else { "null" } }
+
+/// What was sold, when it was bought, and what that brought.
 pub fn gains_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
-    fail failed("other", "not written yet")
+    let f = new_filter(o, mut j, o.args)?
+    let json = o.has("json")
+    let s = Section { name: "", rows: [], total: no_sums(3) }
+    let lines: Vec<str> = []
+    let unknown: u64 = 0
+    let sales = take_postings(j, f)?
+    sales.retain { t => sells(j.posts[t.p]) && j.comms.base(j.posts[t.p].comm) != PLAIN }
+    sales.sort_by { a, b => a.date.cmp(b.date) }
+    for t in sales {
+        let x = j.xacts[t.x]
+        let p = j.posts[t.p]
+        let .Some(e) = p.extra else { continue }
+        let .Some(rate) = e.view().rate else { continue }
+        let base = j.comms.base(p.comm)
+        let n = p.amount.abs()
+        let got = sum_of(if rate.total { rate.n.clone() } else { rate.n.mul(n) }, rate.c)
+        let cost: Option<Sum> = .None
+        let gain: Option<Sum> = .None
+        let bought: Option<Date> = .None
+        if !sells_any(p) && j.comms.lot(p.comm) is .Some(l) {
+            bought = l.date
+            if l.price is .Some(price) {
+                let c = sum_of(price.n.mul(n), price.c)
+                let g = got.clone()
+                g.minus(c)
+                cost = .Some(c)
+                gain = .Some(g)
+            }
+        }
+        let long = false
+        if bought is .Some(b) { long = t.date > b.add_months(12) }
+        if json {
+            let day = if bought is .Some(b) { "\"${iso(b)}\"" } else { "null" }
+            let over = if bought is .None { "null" } else if long { "true" } else { "false" }
+            lines.push("{\"date\":\"${iso(t.date)}\",\"account\":${quoted(j.accounts[p.acct].name)},\"commodity\":${quoted(j.comms.info(base).symbol)},\"quantity\":\"${j.comms.quantity(n, base)}\",\"bought\":$day,\"over_a_year\":$over,\"cost\":${sum_or_null(j.comms, cost)},\"proceeds\":${json_sum(j.comms, got)},\"gain\":${sum_or_null(j.comms, gain)},\"file\":${quoted(j.files[x.file].path)},\"line\":${p.line}}")
+        }
+        let .Some(cost) = cost else {
+            unknown += 1
+            continue
+        }
+        let .Some(gain) = gain else { continue }
+        let account = "${written(t.date)}  ${j.comms.text(n, base)}"
+        if bought is .Some(b) {
+            account.push(" bought ${written(b)}")
+            if long { account.push(", over a year before") }
+        }
+        let cells: Vec<Sum> = [cost, got, gain]
+        plus_all(mut s.total, cells)
+        s.rows.push(Row { account, cells })
+    }
+    if json {
+        out.push_str("{\"sales\":[${std.text.join(lines, ",\n")}],\"total\":{\"cost\":${json_sum(j.comms, s.total[0])},\"proceeds\":${json_sum(j.comms, s.total[1])},\"gain\":${json_sum(j.comms, s.total[2])}},\"cost_unknown\":$unknown}\n")
+        return
+    }
+    if !s.rows.is_empty() {
+        let sections: Vec<Section> = [s]
+        text_table(mut out, j.comms, .Changes, ["Cost", "Proceeds", "Gain"], sections, .None, o.has("no-total"))
+    } else if unknown == 0 {
+        out.push_str("Nothing was sold.\n")
+    }
+    if unknown > 0 {
+        out.push_str("Left out, as they do not say which shares were sold: $unknown. See them with --json.\n")
+    }
 }
