@@ -1,8 +1,8 @@
-// whole PROGRAM [PART...]: try the built program from outside. Parts are examples, errors, laws, orders (of up to DEPTH= commands), sql (against sqlite3); all of them if none is named.
-// Run it in the folder of the project. SEED= and RUNS= try others and more. "update" writes cases.txt again.
+// whole PROGRAM [PART...]: try the built program from outside. Parts are examples, errors, stories, guide, damage, banks, accounts, laws, orders (of up to DEPTH= commands), sql (against sqlite3); all of them if none is named.
+// Run it in the folder of the project. SEED= and RUNS= try others and more. "update" writes cases.txt and stories.txt again.
 namespace whole
 
-const PARTS: [str; 5] = ["examples", "errors", "laws", "orders", "sql"]
+const PARTS: [str; 10] = ["examples", "errors", "stories", "guide", "damage", "banks", "accounts", "laws", "orders", "sql"]
 
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.Host, std.tasks.PoolTasks } {
@@ -18,13 +18,16 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
         let failed = false
         for part in PARTS {
             let wanted = args.len() == 1
-            for i in 1..args.len() { if args[i] == part || args[i] == "update" && part == "examples" { wanted = true } }
+            for i in 1..args.len() { if args[i] == part || args[i] == "update" && (part == "examples" || part == "stories") { wanted = true } }
             if !wanted { continue }
             let p = trial.Place.make(program, "$dir/$part", "--args-only --now 2024/06/15")?
             let score = match part {
                 "examples" => examples(p, "tests/cases.txt", trial.among("update", args))?
+                "stories" => stories(p, "tests/stories.txt", trial.among("update", args))?
                 "errors" => errors(p, "tests/errors.txt")?
                 "laws" => laws("$dir/laws", program)
+                "guide" => guide(p)?
+                "damage" | "banks" | "accounts" => many(program, dir, part)
                 "orders" => orders(dir, program)?
                 _ => sql(dir, program)
             }

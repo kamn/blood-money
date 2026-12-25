@@ -1,0 +1,230 @@
+// Damaged files, files of random banks, and what the bank has seen of random accounts.
+namespace whole
+
+/// Something that gives a score for one number, for many numbers at once, each in a folder of its own.
+fn many(program: str, dir: str, part: str) -> trial.Score needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, std.sys.Env } {
+    let runs: Vec<u64> = []
+    for i in 0..setting("RUNS", 25) { runs.push(i) }
+    let seed = setting("SEED", 1)
+    let all = std.tasks.par_map(runs) { run =>
+        let own = trial.Score { bad: [] }
+        try {
+            let p = trial.Place.make(program, "$dir/$part/$run", "--args-only --now 2024/06/15 -f j")?
+            let r = std.rand.seeded(seed * 1_000_003 + run)
+            match part {
+                "damage" => damaged(p, mut r, mut own)?
+                "banks" => a_bank(p, mut r, mut own)?
+                _ => an_account(p, mut r, mut own)?
+            }
+        } catch {
+            std.sys.IoError { path, .. } => own.check(false, "cannot read, write or run $path")
+            std.Malformed { .. } => own.check(false, "not text")
+        }
+        own
+    }
+    let score = trial.Score { bad: [] }
+    for s in all {
+        score.tried += s.tried
+        for x in s.bad { score.bad.push("RUNS=${setting("RUNS", 25)} SEED=$seed\n$x") }
+    }
+    score
+}
+
+const BITS: [str; 40] = [
+    "\n", "\n    ", "  ", "\0", "\"", "(", ")", "((((((((", "[", "{", "}}", "@", "7b07f13fc9cb", "=", "~", "%", "/", "*", "-", ";", ":", "::", "$$",
+    "1/0", "0.0000000000000000000000001", "99999999999999999999999999999999", "9999/12/31", "0000/00/00", "2024/02/30", "\napply tag x\n",
+    "\nend\n", "\n= /x/\n    a  (amount * 2)\n", "\n~ daily\n    a  1\n    b\n", "\ncomment\n", "\ninclude j\n", "\nP 2024/01/01 X $$1\n",
+    "\nY 12\n", "\nD 1.000,00 X\n", "é", "\u{feff}",
+]
+const FORMULA: str = "amount * 2 + (total / 3) & account =~ /Food/ ? date < [2024/01/01] : max(1, abs(x)) - \"a\" % format(\"%10.2f\", 1) not or and [this month] tag('k')"
+const ROWS_OF_A_BANK: str = "Date,Payee,Amount,Code\n2024-01-05,\"SHOP, x\",-4.00,1\n2024-01-06,y,\"1,000.50\",\n2024-01-07,z,(3),2\n"
+
+fn harmed(mut r: std.rand.Rng, text: str) -> Vec<u8> {
+    let all = std.bytes.of_str(text)
+    for _ in 0..1 + r.below(5) {
+        if trial.once(mut r, 2) {
+            trial.damage(mut r, mut all)
+            continue
+        }
+        let at = trial.upto(mut r, all.len())
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(all[..at])
+        out.push_str(trial.pick(mut r, BITS))
+        out.push_bytes(all[at..])
+        all = std.bytes.Bytes.into_vec(move out)
+    }
+    all
+}
+
+fn is_json(s: str) -> bool {
+    let _ = std.json.Value.parse(s) catch { _ => return false }
+    true
+}
+
+/// Whatever is in them, there is an answer or a complaint in a short time: no crash, and JSON if that was asked for.
+fn damaged(p: trial.Place, mut r: std.rand.Rng, mut score: trial.Score) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let cases = "\n${std.sys.Fs.read_text("tests/cases.txt")?}".split("\n### ")
+    for _ in 0..16 {
+        let journal = harmed(mut r, trial.after(trial.before(cases[1 + r.below(cases.len() - 1)], "\n$$ "), "\n"))
+        let formula = std.text.from_utf8_lossy(harmed(mut r, FORMULA)).replace("\0", "")
+        p.put("j", journal)?
+        p.put("f", harmed(mut r, ROWS_OF_A_BANK))?
+        p.put("rules", harmed(mut r, "account Assets:Bank\ncolumns date, payee, amount, note\nskip 1\ndate-format %Y-%m-%d\n"))?
+        let line = trial.pick(mut r, [
+            "bal", "reg -M --subtotal", "print", "reg", "bs -V", "is -M", "bal --flat", "envelopes", "budget", "cashflow -M", "gains", "prices", "check",
+            "bal --lots -B", "close -p 2024", "reg --forecast 2024/09/01", "bal --pivot Project", "import f --account Assets:Bank", "import f --rules rules",
+            "reconcile f --account Assets:Bank --balance 0", "correct 5", "add", "reg --limit", "bal --limit", "bal -p", "reg --sort", "reg --date-format", "sql",
+        ])
+        let args = trial.words(line)
+        if trial.among(line, ["reg --limit", "bal --limit", "bal -p", "reg --sort", "reg --date-format", "sql"]) { args.push(formula) }
+        let json = trial.once(mut r, 2)
+        if json { args.push("--json") }
+        let a = if line == "add" {
+            p.put("j", "2024/01/01 Open\n    Assets:Bank  $$5\n    Equity\n")?
+            p.ask(args, std.text.from_utf8_lossy(journal))?
+        } else { p.ask(args, "")? }
+        // It counts the errors of a file; more than that is a crash, a signal or the time limit.
+        let fine = (std.num.parse_u64(a.status) ?? 999) < 100 && !a.err.contains("panic")
+        if json {
+            if !a.out.is_empty() && !is_json(a.out) || a.out.is_empty() && a.err.is_empty() { fine = false }
+            for l in a.err.lines() { if !is_json(l) { fine = false } }
+        }
+        score.check(fine, "${trial.quoted(args)} ended with ${a.status}\n${a.all()}\n--- j\n${std.text.from_utf8_lossy(journal)}\n--- f\n${p.get("f")?}\n--- rules\n${p.get("rules")?}")
+    }
+}
+
+// --- banks ----------------------------------------------------------------------
+
+/// What the bank writes, and what must be in the journal.
+const BANK_PAYEES: [(str, str); 15] = [
+    ("COFFEE", "COFFEE"), ("Café Zoë 東京", "Café Zoë 東京"), ("a;b, c", "a,b, c"), ("(12) * x", "12) * x"), ("two\nlines", "two lines"),
+    ("say \"hi\"", "say \"hi\""), ("A | B", "A / B"), ("tab\there  wide", "tab here wide"), ("x  $$5.00 @ 3", "x $$5.00 @ 3"), ("= $$3", "$$3"),
+    ("; Import: 0", ", Import: 0"), ("* ! [2024-01-01]", "2024-01-01]"), ("x [2024-13-01] [=2]", "x [2024-13-01] [=2]"),
+    ("P 2024/01/01 X $$1", "P 2024/01/01 X $$1"), ("", "Unknown"),
+]
+
+struct Row {
+    day: u64
+    payee: u64
+    cents: i64
+    /// The first download that has it.
+    since: u64
+    seen: bool = false
+}
+
+/// 1.234,50, with or without the signs between thousands.
+fn in_figures(n: i64, comma: bool, wide: bool) -> str {
+    let all = cents(n).replace("$$", "").replace("-", "")
+    let whole = trial.before(all, ".")
+    let out: str = if n < 0 { "\"-" } else { "\"" }
+    for i in 0..whole.len() {
+        if wide && i > 0 && (whole.len() - i) % 3 == 0 { out.push(if comma { "." } else { "," }) }
+        out.push(whole[i..i + 1])
+    }
+    "$out${if comma { "," } else { "." }}${trial.after(all, ".")}\""
+}
+
+/// Files of a random bank, downloaded for periods that overlap, some rows late: each row must end up in the journal
+/// once, whatever the format and the order.
+fn a_bank(p: trial.Place, mut r: std.rand.Rng, mut score: trial.Score) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let sep = trial.pick(mut r, [",", ";", "\t"])
+    let date = trial.pick(mut r, ["%d.%m.%Y", "%m/%d/%Y", "%Y-%m-%d"])
+    let comma = trial.once(mut r, 2)
+    let split = trial.once(mut r, 2)
+    let invert = trial.once(mut r, 3)
+    let newest_first = trial.once(mut r, 2)
+    let rules = "account Assets:Bank\ncurrency EUR\ncolumns date, payee, ${if split { "debit, credit" } else { "amount" }}, note, _\nskip 1\nseparator ${if sep == "\t" { "tab" } else { sep }}\ndate-format $date\n${if comma { "decimal-comma\n" } else { "" }}${if invert { "invert\n" } else { "" }}"
+    p.put("r", rules)?
+    p.put("j", trial.pick(mut r, ["", "; mine", "2023/01/01 Open\n    Assets:Bank  7 EUR\n    Equity", "2023/01/01 Open\r\n    Assets:Bank  7 EUR\r\n    Equity\r\n"]))?
+    let few = 1 + r.below(BANK_PAYEES.len())
+    let rows: Vec<Row> = []
+    for _ in 0..1 + r.below(25) {
+        let n = [-400i64, -400, 5, 123_456_789, 0, -100_000, r.range_i64(-99_999, 99_999)][r.below(7)]
+        rows.push(Row { day: 1 + r.below(28), payee: r.below(few), cents: n, since: [0u64, 0, 0, 1, 2][r.below(5)] })
+    }
+    // Two equal coffees on a day, the second maybe only in a later download.
+    for _ in 0..r.below(4) {
+        let twin = rows[r.below(rows.len())].clone()
+        twin.since = r.below(3)
+        rows.push(twin)
+    }
+    rows.sort_by_key { x => x.day }
+    for download in 0..4 {
+        let a = 1 + r.below(28)
+        let c = 1 + r.below(28)
+        let from = if download == 3 { 1 } else { std.num.min(a, c) }
+        let to = if download == 3 { 28 } else { std.num.max(a, c) }
+        let lines: Vec<str> = []
+        for x in mut rows {
+            if x.day < from || x.day > to || x.since > download { continue }
+            x.seen = true
+            let n = if invert { - x.cents } else { x.cents }
+            let wide = trial.once(mut r, 2)
+            let amount = if !split { in_figures(n, comma, wide) } else if n < 0 { "${in_figures(- n, comma, wide)}$sep" } else { "$sep${in_figures(n, comma, wide)}" }
+            let day = date.replace("%d", trial.two(x.day)).replace("%m", "03").replace("%Y", "2024")
+            let note = trial.pick(mut r, ["", "a: b; c", "Import: x", "[2020/01/01]"])
+            // A sign between columns has to be in quotes.
+            lines.push("$day$sep\"${BANK_PAYEES[x.payee].0.replace("\"", "\"\"")}\"$sep$amount$sep\"$note\"$sep${r.below(9999)}")
+        }
+        if newest_first { lines.reverse() }
+        let end = trial.pick(mut r, ["\n", "\r\n"])
+        p.put("f", "The heading$end${std.text.join(lines, end)}$end")?
+        let said = p.say("import f --rules r")?
+        let once = p.get("j")?
+        let again = p.say("import f --rules r")?
+        let fine = said.ok && said.out.contains(" new, ") && again.out.starts_with("0 new") && p.get("j")? == once
+        score.check(fine, "download $download\n${said.all()}\nagain\n${again.all()}\n--- r\n$rules\n--- f\n${p.get("f")?}\n--- j\n$once")
+        let want: Vec<str> = []
+        for x in rows { if x.seen { want.push("2024-03-${trial.two(x.day)}|${x.cents}|${BANK_PAYEES[x.payee].1}") } }
+        let got: Vec<str> = []
+        let read = std.json.Value.parse(p.say("reg Assets:Bank -b 2024 --empty --json")?.out) catch { _ => .Null }
+        for i in 0..read.len() {
+            if read.at_view(i) is .Some(l) { got.push("${value_of(l, "date")}|${hundredths(value_of(l, "amount"))}|${value_of(l, "payee")}") }
+        }
+        want.sort()
+        got.sort()
+        score.same("in the journal after download $download\n--- r\n$rules\n--- f\n${p.get("f")?}", std.text.join(got, "\n"), std.text.join(want, "\n"))
+    }
+}
+
+/// `reconcile` marks exactly what the bank has if the balance is right, whatever is still on its way, and otherwise
+/// changes nothing.
+fn an_account(p: trial.Place, mut r: std.rand.Rng, mut score: trial.Score) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let j: str = ""
+    let bank: str = "Date,Payee,Amount\n"
+    let sum: i64 = 0
+    let cleared: u64 = 0
+    let way: u64 = 0
+    for n in 0..5 + r.below(20) {
+        let c = r.range_i64(-6000, 3000)
+        let mark = trial.pick(mut r, ["", "", "* ", "! "])
+        let head = "2024/03/${trial.two(n + 1)} p$n"
+        // The amount may be left out, and only our side of the entry is marked.
+        j.push(match r.below(3) {
+            0 => "$head\n    ${mark}Assets:Bank   ${cents(c)}\n    Expenses:x\n\n"
+            1 => "$head\n    Expenses:é      ${cents(- c)}\n    ${mark}Assets:Bank\n\n"
+            _ => "$head\n\tExpenses:x\n\t${mark}Assets:Bank         ${cents(c)} ; note\n\n"
+        })
+        if mark == "* " || !trial.once(mut r, 5) {
+            bank.push("2024-03-${trial.two(n + 1 + r.below(3))},P,${cents(c).replace("$$", "")}\n")
+            sum += c
+            cleared += 1
+        } else { way += 1 }
+    }
+    p.put("j", j)?
+    p.put("b", bank)?
+    let ask = "reconcile b --account Assets:Bank --json --balance="
+    let all = "\n--- j\n$j\n--- b\n$bank"
+    let wrong = p.say("$ask'${cents(sum + 1).replace("$$", "")}'")?
+    score.check(wrong.all().contains("\"agrees\":false") && wrong.all().contains("does-not-reconcile") && p.get("j")? == j, "a cent too much\n${wrong.all()}$all")
+    let right = "$ask'${cents(sum).replace("$$", "")}'"
+    let dry = p.say("$right --dry-run")?
+    score.check(dry.out.contains("\"agrees\":true,\"saved\":false") && p.get("j")? == j, "only tried\n${dry.all()}$all")
+    let said = p.say(right)?
+    score.check(said.out.contains("\"agrees\":true,\"saved\":true") && trial.times(said.out, "\"line\":") == way, "$way on their way\n${said.all()}$all")
+    let marked = p.say("reg --cleared Bank --empty --json")?
+    score.same("postings that are cleared$all", "${trial.times(marked.out, "{\"date\"")}", "$cleared")
+    let done = p.get("j")?
+    let again = p.say(right)?
+    score.check(again.out.contains("\"marked\":0") && p.get("j")? == done, "again\n${again.all()}$all")
+}

@@ -1,0 +1,36 @@
+// Commands one after the other on the same files, in stories.txt.
+namespace whole
+
+/// `>>> name` writes a file ("\r" is a carriage return in it). `$ args < file` runs on the journal j and is followed by
+/// what is said, and by all of j if that is not what it was.
+fn stories(p: trial.Place, file: str, update: bool) -> trial.Score needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let score = trial.Score { bad: [] }
+    let now: str = ""
+    let cases = "\n${std.sys.Fs.read_text(file)?}".split("\n### ")
+    for k in 1..cases.len() {
+        let name = trial.before(cases[k], "\n")
+        if k > 1 { now.push("\n") }
+        now.push("### $name\n")
+        for f in ["j", "r", "rules"] { p.put(f, "")? }
+        for part in "\n${trial.after(cases[k], "\n")}".replace("\n>>> ", "\n$$ >>> ").split("\n$$ ") {
+            if part.trim().is_empty() { continue }
+            let line = trial.before(part, "\n")
+            let rest = trial.unended(trial.after(part, "\n"))
+            if line.starts_with(">>> ") {
+                p.put(line[4..], "${rest.replace("\\r", "\r")}\n")?
+                now.push("$line\n$rest\n")
+                continue
+            }
+            let before = p.get("j")?
+            let a = p.feed("-f j ${trial.before(line, " < ")}", if trial.cut(line, " < ") is .Some(c) { p.get(c.1)? } else { "" })?
+            let got = trial.unended(a.all())
+            if !a.ok { got.push("\n[exit ${a.status}]") }
+            let journal = p.get("j")?
+            if journal != before { got.push("\n[j is now]\n${trial.unended(journal)}") }
+            score.same("$name: $$ $line", got, rest)
+            now.push("$$ $line\n$got\n")
+        }
+    }
+    if update { std.sys.Fs.write(file, std.bytes.of_str(now))? }
+    score
+}

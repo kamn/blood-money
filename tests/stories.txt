@@ -1,0 +1,2093 @@
+### a bank file is imported once
+>>> j
+account Expenses:Food
+    payee ^SHOP
+2024/03/01 Open
+    Bank  $100
+    Equity
+2024/03/02 To savings
+    Savings  $7
+    Bank
+>>> r
+# my bank
+account Bank
+columns date, payee, amount, _
+skip 1
+date-format %d/%m/%Y
+separator ;
+decimal-comma
+currency $
+>>> a.csv
+Datum;Wer;Betrag;Saldo
+05/03/2024;COFFEE;-4,00;1
+05/03/2024;"SHOP;  ; x
+(two)";-1.020,50;2
+$ import a.csv --rules r --dry-run
+2024/03/05 * COFFEE
+    Bank                                        $-4.00  ; Import: 2024-03-05 -4 COFFEE
+    Expenses:Unknown
+
+2024/03/05 * SHOP, , x (two)
+    Bank                                     $-1020.50  ; Import: 2024-03-05 -1020.50 SHOP, , x (two)
+    Expenses:Food
+
+Correct, but not added (--dry-run).
+2 new, 0 already imported, 0 held back.
+1 went to an Unknown account. To sort such payees by themselves, put "payee PATTERN" below "account NAME" in the journal.
+$ import a.csv --rules r
+Added 2024/03/05 COFFEE (line 10)
+Added 2024/03/05 SHOP, , x (two) (line 14)
+New account: Expenses:Unknown
+2 new, 0 already imported, 0 held back.
+1 went to an Unknown account. To sort such payees by themselves, put "payee PATTERN" below "account NAME" in the journal.
+[j is now]
+account Expenses:Food
+    payee ^SHOP
+2024/03/01 Open
+    Bank  $100
+    Equity
+2024/03/02 To savings
+    Savings  $7
+    Bank
+
+2024/03/05 * COFFEE
+    Bank                                        $-4.00  ; Import: 2024-03-05 -4 COFFEE
+    Expenses:Unknown
+
+2024/03/05 * SHOP, , x (two)
+    Bank                                     $-1020.50  ; Import: 2024-03-05 -1020.50 SHOP, , x (two)
+    Expenses:Food
+$ bal Expenses:Food
+            $1020.50  Expenses:Food
+$ import a.csv --rules r
+0 new, 2 already imported, 0 held back.
+>>> b.csv
+Datum;Wer;Betrag;Saldo
+05/03/2024;COFFEE;-4,00;9
+05/03/2024;COFFEE;-4,00;8
+04/03/2024;SAVE;-7,00;7
+02/03/2024;LATE;-1,00;6
+$ import b.csv --rules r
+Added 2024/03/02 LATE (line 18)
+Added 2024/03/05 COFFEE (line 22)
+2 new, 1 already imported, 1 held back.
+2 went to an Unknown account. To sort such payees by themselves, put "payee PATTERN" below "account NAME" in the journal.
+Held back, as they look like entries made by hand, or the other side of a transfer:
+  2024-03-04 SAVE $-7.00, like line 8 of the journal  ; Import: 2024-03-04 -7 SAVE
+If one is the same, put its "; Import: ..." on that posting. If it is another, add it with that on the posting to Bank.
+[j is now]
+account Expenses:Food
+    payee ^SHOP
+2024/03/01 Open
+    Bank  $100
+    Equity
+2024/03/02 To savings
+    Savings  $7
+    Bank
+
+2024/03/05 * COFFEE
+    Bank                                        $-4.00  ; Import: 2024-03-05 -4 COFFEE
+    Expenses:Unknown
+
+2024/03/05 * SHOP, , x (two)
+    Bank                                     $-1020.50  ; Import: 2024-03-05 -1020.50 SHOP, , x (two)
+    Expenses:Food
+
+2024/03/02 * LATE
+    Bank                                        $-1.00  ; Import: 2024-03-02 -1 LATE
+    Expenses:Unknown
+
+2024/03/05 * COFFEE
+    Bank                                        $-4.00  ; Import: 2024-03-05 -4 COFFEE
+    Expenses:Unknown
+$ bal Bank
+            $-936.50  Bank
+>>> c.csv
+Datum;Wer;Betrag;Saldo
+06/03/2024;good;1,00;
+05/13/2024;x;1,00;
+$ import c.csv --rules r
+Nothing was imported.
+Error: c.csv, line 3: Cannot read the date "05/13/2024": put its format in the rules, such as "date-format %d/%m/%Y", or "skip 1" if this is the heading
+[exit 1]
+>>> c.csv
+Datum;Wer;Betrag;Saldo
+06/03/2024;good;1,00;
+05/03/2024;x;1,000.00;
+$ import c.csv --rules r
+Nothing was imported.
+Error: c.csv, line 3: Cannot read the amount "1,000.00": if a comma starts its decimals, put "decimal-comma" in the rules
+[exit 1]
+>>> c.csv
+Datum;Wer;Betrag;Saldo
+06/03/2024;good;1,00;
+05/03/2024;x;;
+$ import c.csv --rules r
+Nothing was imported.
+Error: c.csv, line 3: It has no amount
+[exit 1]
+>>> c.csv
+Datum;Wer;Betrag;Saldo
+06/03/2024;good;1,00;
+05/03/2024
+$ import c.csv --rules r
+Nothing was imported.
+Error: c.csv, line 3: It has only 1 columns, with ";" between them. If it is another sign, put "separator" and the sign in the rules
+[exit 1]
+>>> c.csv
+Datum;Wer;Betrag;Saldo
+06/03/2024;good;1,00;
+05/03/2024;"x;1,00;
+$ import c.csv --rules r
+Nothing was imported.
+Error: Line 2: a quoted field has no end
+[exit 1]
+>>> r
+account Bank
+>>> d.csv
+Date,Description,Amount
+05/03/2024,x,1.00
+$ import d.csv --rules r
+Nothing was imported.
+Error: d.csv, line 2: Cannot read the date "05/03/2024": put its format in the rules, such as "date-format %d/%m/%Y", or "skip 1" if this is the heading
+[exit 1]
+
+### a wrong entry is corrected once
+>>> j
+= /Food/
+    (Budget)  -1
+
+2024/01/01 Open
+    Bank  $100
+    Equity
+
+2024/01/02 * Shop
+    Food  $45
+    Bank
+
+2024/01/03 Trade
+    Shares  2 X {$5} @ $6
+    Bank  $-12
+    Gain
+$ bal --flat --no-total
+                 $43  Bank
+                $-45  Budget
+               $-100  Equity
+                 $45  Food
+                  $2  Gain
+                 2 X  Shares
+>>> in
+2024/01/02 Shop
+    Food  $54
+    Bank
+$ correct 9 < in
+Added 2024/01/02 Shop (line 17)
+Added 2024/01/02 Shop (line 22)
+[j is now]
+= /Food/
+    (Budget)  -1
+
+2024/01/01 Open
+    Bank  $100
+    Equity
+
+2024/01/02 * Shop
+    Food  $45
+    Bank
+
+2024/01/03 Trade
+    Shares  2 X {$5} @ $6
+    Bank  $-12
+    Gain
+
+2024/01/02 * Shop
+    ; Reverses: 2024/01/02 Shop
+    Food                                          $-45
+    Bank                                           $45
+
+2024/01/02 Shop
+    ; Corrects: 2024/01/02 Shop
+    Food  $54
+    Bank
+$ bal --flat --no-total
+                 $34  Bank
+                $-54  Budget
+               $-100  Equity
+                 $54  Food
+                  $2  Gain
+                 2 X  Shares
+$ correct 9 --json
+{"note":"Nothing was changed."}
+{"error":{"code":"already-corrected","message":"This entry was reversed before, on line 17","hint":"Correct the entry that replaced it instead","file":null,"line":null,"context":null}}
+[exit 1]
+$ correct 12 --now 2024/02/01
+Added 2024/01/03 Trade (line 27)
+[j is now]
+= /Food/
+    (Budget)  -1
+
+2024/01/01 Open
+    Bank  $100
+    Equity
+
+2024/01/02 * Shop
+    Food  $45
+    Bank
+
+2024/01/03 Trade
+    Shares  2 X {$5} @ $6
+    Bank  $-12
+    Gain
+
+2024/01/02 * Shop
+    ; Reverses: 2024/01/02 Shop
+    Food                                          $-45
+    Bank                                           $45
+
+2024/01/02 Shop
+    ; Corrects: 2024/01/02 Shop
+    Food  $54
+    Bank
+
+2024/01/03 Trade
+    ; Reverses: 2024/01/03 Trade
+    Shares                                   -2 X {$5} @@ $12
+    Bank                                           $12
+    Gain                                           $-2
+$ bal --flat --no-total
+                 $46  Bank
+                $-54  Budget
+               $-100  Equity
+                 $54  Food
+$ correct 1
+Nothing was changed.
+Error: There is no entry on line 1 of "j"
+[exit 1]
+$ correct x
+Nothing was changed.
+Error: "x" is not a line, such as 45 or 2024.ledger:45
+[exit 1]
+
+### the plan of a month is of its first day
+>>> j
+~ Monthly
+    Food  $400
+    Income:Job  $-3000
+    Assets:Bank
+
+2026/11/28 Shop
+    Food  $100
+    Assets:Bank
+$ bal Bank --now 2026/11/30 --forecast 2027/02/01
+               $5100  Assets:Bank
+$ bal Bank --now 2026/12/01 --forecast 2027/02/01
+               $5100  Assets:Bank
+$ bal Bank --now 2026/12/25 --forecast 2027/02/01
+               $5100  Assets:Bank
+$ bal Bank --now 2026/11/28 --forecast 2027/02/01
+               $5100  Assets:Bank
+Not in the forecast: what is still to come of the plan of 2026-11-01, as there are entries up to 2026-11-28. Look at it with budget
+$ bal Bank --now 2026/11/05 --forecast 2026/12/01 --json
+{"report":"balance",
+"periods":[{"first_day":"2026-11-28","last_day":"2026-11-28"}],
+"sections":[
+{"name":"Accounts","accounts":[
+  {"account":"Assets:Bank","amounts":[[{"commodity":"$","quantity":"-100"}]]}],
+ "sum":{"amounts":[[{"commodity":"$","quantity":"-100"}]]}}]}
+{"note":"Not in the forecast: what is still to come of the plan of 2026-11-01, as there are entries up to 2026-11-28. Look at it with budget"}
+>>> j
+~ Monthly
+    Food  $400
+    Income:Job  $-3000
+    Assets:Bank
+$ bal Bank --now 2026/12/01 --forecast 2027/01/01
+               $2600  Assets:Bank
+
+### an entry made twice goes on its own day
+>>> j
+2026/11/01 Open
+    Assets:Bank  $100
+    Equity
+
+2026/11/12 Train
+    Travel  $8
+    Assets:Bank
+
+2026/11/12 Train
+    Travel  $8
+    Assets:Bank
+>>> b.csv
+Date,Payee,Amount
+2026-11-12,TRAIN,-8
+$ check
+line 1, 2026/11/01 Open: This is 869 days ahead
+line 5, 2026/11/12 Train: This is 880 days ahead
+line 9, 2026/11/12 Train: This is 880 days ahead
+line 9, 2026/11/12 Train: The same amount as in 2026/11/12 Train (line 5)
+$ correct 9 --now 2026/12/20 --json
+{"saved":true,"added":[{"date":"2026-11-12","payee":"Train","line":13}],"new_accounts":[],"warnings":[]}
+[j is now]
+2026/11/01 Open
+    Assets:Bank  $100
+    Equity
+
+2026/11/12 Train
+    Travel  $8
+    Assets:Bank
+
+2026/11/12 Train
+    Travel  $8
+    Assets:Bank
+
+2026/11/12 Train
+    ; Reverses: 2026/11/12 Train
+    Travel                                         $-8
+    Assets:Bank                                     $8
+$ bal Bank -e 2026/12/01
+                 $92  Assets:Bank
+$ check
+line 1, 2026/11/01 Open: This is 869 days ahead
+line 9, 2026/11/12 Train: This is 880 days ahead
+line 13, 2026/11/12 Train: This is 880 days ahead
+$ reconcile b.csv --account Assets:Bank --balance 92 -e 2026/12/01 --json
+{"agrees":true,"saved":true,"bank_balance":{"commodity":"$","quantity":"92"},"journal_balance":{"commodity":"$","quantity":"92"},"difference":{"commodity":"$","quantity":"0"},"matched":1,"earlier_assumed":1,"corrected_later":0,"marked":4,"only_at_bank":[],"only_in_journal":[]}
+[j is now]
+2026/11/01 Open
+    * Assets:Bank  $100
+    Equity
+
+2026/11/12 Train
+    Travel  $8
+    * Assets:Bank
+
+2026/11/12 Train
+    Travel  $8
+    * Assets:Bank
+
+2026/11/12 Train
+    ; Reverses: 2026/11/12 Train
+    Travel                                         $-8
+    * Assets:Bank                                   $8
+
+### an entry of a locked month goes today
+>>> j
+2026/11/01 Open
+    Assets:Bank  $100
+    Equity
+
+2026/11/12 Train
+    Travel  $8
+    Assets:Bank
+
+2026/11/12 Train
+    Travel  $8
+    Assets:Bank
+
+; Lock: 2026/11/30
+>>> b.csv
+Date,Payee,Amount
+2026-11-12,TRAIN,-8
+$ correct 9 --now 2026/12/20 --json
+{"saved":true,"added":[{"date":"2026-12-20","payee":"Train","line":15}],"new_accounts":[],"warnings":[]}
+[j is now]
+2026/11/01 Open
+    Assets:Bank  $100
+    Equity
+
+2026/11/12 Train
+    Travel  $8
+    Assets:Bank
+
+2026/11/12 Train
+    Travel  $8
+    Assets:Bank
+
+; Lock: 2026/11/30
+
+2026/12/20 Train
+    ; Reverses: 2026/11/12 Train
+    Travel                                         $-8
+    Assets:Bank                                     $8
+$ reconcile b.csv --account Assets:Bank --balance 92 -e 2026/12/01 --json
+{"agrees":true,"saved":true,"bank_balance":{"commodity":"$","quantity":"92"},"journal_balance":{"commodity":"$","quantity":"92"},"difference":{"commodity":"$","quantity":"0"},"matched":1,"earlier_assumed":1,"corrected_later":1,"marked":4,"only_at_bank":[],"only_in_journal":[]}
+{"note":"This counts 1 corrections dated 2026-12-01 or later. Without them, balance -e 2026-12-01 shows what Assets:Bank held before they were made"}
+[j is now]
+2026/11/01 Open
+    * Assets:Bank  $100
+    Equity
+
+2026/11/12 Train
+    Travel  $8
+    * Assets:Bank
+
+2026/11/12 Train
+    Travel  $8
+    * Assets:Bank
+
+; Lock: 2026/11/30
+
+2026/12/20 Train
+    ; Reverses: 2026/11/12 Train
+    Travel                                         $-8
+    * Assets:Bank                                   $8
+
+### the balance is what is wrong
+>>> j
+2026/11/01 Open
+    Assets:Bank  $100
+    Equity
+
+2026/11/12 Train
+    Travel  $8
+    Assets:Bank
+>>> b.csv
+Date,Payee,Amount
+2026-11-12,TRAIN,-8
+$ reconcile b.csv --account Assets:Bank --balance 90
+1 of 1 bank rows are in the journal.
+None before them is cleared yet, so all 1 count as being at the bank.
+Every row and every entry has its pair, so look at the --balance, and at the first balance in the journal
+Nothing was changed.
+Error: Assets:Bank does not match the bank: the bank has $90, the entries it knows of make $92, a difference of $-2
+[exit 1]
+
+### what helps with an import is said
+>>> j
+account Travel
+    payee TRAIN
+>>> b.csv
+Date,Payee,Amount
+2026-11-12,TRAIN,-8
+$ import b.csv --account Assets:Bank --json --dry-run
+{"saved":false,"added":[{"date":"2026-11-12","payee":"TRAIN","line":4}],"new_accounts":["Assets:Bank"],"warnings":[{"code":"odd-date","message":"This is 880 days ahead","file":"j","line":4}],"already_imported":0,"held_back":[],"to_unknown_accounts":0,"hint":null,"entries":"2026/11/12 * TRAIN\n    Assets:Bank                                     -8  ; Import: 2026-11-12 -8 TRAIN\n    Travel\n\n"}
+>>> j
+
+$ import b.csv --account Assets:Bank --json --dry-run
+{"saved":false,"added":[{"date":"2026-11-12","payee":"TRAIN","line":3}],"new_accounts":["Assets:Bank","Expenses:Unknown"],"warnings":[{"code":"odd-date","message":"This is 880 days ahead","file":"j","line":3}],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2026/11/12 * TRAIN\n    Assets:Bank                                     -8  ; Import: 2026-11-12 -8 TRAIN\n    Expenses:Unknown\n\n"}
+>>> r
+account Assets:Bank
+columns date, payee, amount
+$ import b.csv --rules r
+Nothing was imported.
+Error: b.csv, line 1: Cannot read the date "Date": put its format in the rules, such as "date-format %d/%m/%Y", or "skip 1" if this is the heading
+[exit 1]
+>>> s.csv
+2026-11-12;TRAIN;-8
+$ import s.csv --rules r
+Nothing was imported.
+Error: s.csv, line 1: It has only 1 columns, with "," between them. If it is another sign, put "separator" and the sign in the rules
+[exit 1]
+>>> r
+account Assets:Bank
+if TRAIN
+$ import b.csv --rules r
+Nothing was imported.
+Error: r, line 2: cannot understand "if TRAIN". A line is account, columns, skip, date-format, separator, currency, decimal-comma or invert
+[exit 1]
+
+### a journal that is not there is not made
+>>> in
+2026/01/01 a
+    A  1
+    B
+$ -f none add < in
+Nothing was added.
+Error: This needs exactly one journal file (use -f)
+[exit 1]
+
+### bank file 1
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,a,(4.00)
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"a","line":5}],"new_accounts":["Expenses:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * a\n    Assets:Bank                                 $-4.00  ; Import: 2024-01-05 -4 a\n    Expenses:Unknown\n\n"}
+
+### bank file 2
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,a,−4.00
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"a","line":5}],"new_accounts":["Expenses:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * a\n    Assets:Bank                                 $-4.00  ; Import: 2024-01-05 -4 a\n    Expenses:Unknown\n\n"}
+
+### bank file 3
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,a,+4.00
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"a","line":5}],"new_accounts":["Income:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * a\n    Assets:Bank                                  $4.00  ; Import: 2024-01-05 4 a\n    Income:Unknown\n\n"}
+
+### bank file 4
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,a,1 004.00
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"a","line":5}],"new_accounts":["Income:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * a\n    Assets:Bank                               $1004.00  ; Import: 2024-01-05 1004 a\n    Income:Unknown\n\n"}
+
+### bank file 5
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,a,"-$1,004.00"
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"a","line":5}],"new_accounts":["Expenses:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * a\n    Assets:Bank                              $-1004.00  ; Import: 2024-01-05 -1004 a\n    Expenses:Unknown\n\n"}
+
+### bank file 6
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,a,$-4.00
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"a","line":5}],"new_accounts":["Expenses:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * a\n    Assets:Bank                                 $-4.00  ; Import: 2024-01-05 -4 a\n    Expenses:Unknown\n\n"}
+
+### bank file 7
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,a,-4.00 EUR
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"a","line":5}],"new_accounts":["Expenses:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * a\n    Assets:Bank                              -4.00 EUR  ; Import: 2024-01-05 -4 a\n    Expenses:Unknown\n\n"}
+
+### bank file 8
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,a,99999999999999999999.99
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"a","line":5}],"new_accounts":["Income:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * a\n    Assets:Bank                         $99999999999999999999.99  ; Import: 2024-01-05 99999999999999999999.99 a\n    Income:Unknown\n\n"}
+
+### bank file 9
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,a,0.00
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"a","line":5}],"new_accounts":["Expenses:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * a\n    Assets:Bank                                  $0.00  ; Import: 2024-01-05 0 a\n    Expenses:Unknown\n\n"}
+
+### bank file 10
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,a,4.00-
+$ import b.csv --dry-run --json --account Assets:Bank
+{"note":"Nothing was imported."}
+{"error":{"code":"bad-amount","message":"b.csv, line 2: Cannot read the amount \"4.00-\"","hint":"Write amounts as $1,234.50 or 1234.50 EUR","file":null,"line":null,"context":null}}
+[exit 1]
+
+### bank file 11
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,a,1e5
+$ import b.csv --dry-run --json --account Assets:Bank
+{"note":"Nothing was imported."}
+{"error":{"code":"bad-amount","message":"b.csv, line 2: Cannot read the amount \"1e5\"","hint":"Write amounts as $1,234.50 or 1234.50 EUR","file":null,"line":null,"context":null}}
+[exit 1]
+
+### bank file 12
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,a,"4,50"
+$ import b.csv --dry-run --json --account Assets:Bank
+{"note":"Nothing was imported."}
+{"error":{"code":"bad-amount","message":"b.csv, line 2: Cannot read the amount \"4,50\": if a comma starts its decimals, put \"decimal-comma\" in the rules","hint":"Write amounts as $1,234.50 or 1234.50 EUR","file":null,"line":null,"context":null}}
+[exit 1]
+
+### bank file 13
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,a,"1,00,4.50"
+$ import b.csv --dry-run --json --account Assets:Bank
+{"note":"Nothing was imported."}
+{"error":{"code":"bad-amount","message":"b.csv, line 2: Cannot read the amount \"1,00,4.50\": if a comma starts its decimals, put \"decimal-comma\" in the rules","hint":"Write amounts as $1,234.50 or 1234.50 EUR","file":null,"line":null,"context":null}}
+[exit 1]
+
+### bank file 14
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,a,
+$ import b.csv --dry-run --json --account Assets:Bank
+{"note":"Nothing was imported."}
+{"error":{"code":"other","message":"b.csv, line 2: It has no amount","hint":null,"file":null,"line":null,"context":null}}
+[exit 1]
+
+### bank file 15
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,a,1,004.50
+$ import b.csv --dry-run --json --account Assets:Bank
+{"note":"Nothing was imported."}
+{"error":{"code":"other","message":"b.csv, line 2: It has 4 columns, but the heading has 3: a field with a \",\" in it has to be in quotes","hint":null,"file":null,"line":null,"context":null}}
+[exit 1]
+
+### bank file 16
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,a,1,004.50
+>>> rules
+account Assets:Bank
+skip 1
+columns date, payee, amount
+$ import b.csv --dry-run --json --rules rules
+{"note":"Nothing was imported."}
+{"error":{"code":"other","message":"b.csv, line 2: It has 4 columns, but the heading has 3: a field with a \",\" in it has to be in quotes","hint":null,"file":null,"line":null,"context":null}}
+[exit 1]
+
+### bank file 17
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,SHOP, INC,4.50
+$ import b.csv --dry-run --json --account Assets:Bank
+{"note":"Nothing was imported."}
+{"error":{"code":"other","message":"b.csv, line 2: It has 4 columns, but the heading has 3: a field with a \",\" in it has to be in quotes","hint":null,"file":null,"line":null,"context":null}}
+[exit 1]
+
+### bank file 18
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,a,4.50,,
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"a","line":5}],"new_accounts":["Income:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * a\n    Assets:Bank                                  $4.50  ; Import: 2024-01-05 4.50 a\n    Income:Unknown\n\n"}
+
+### bank file 19
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount,Balance
+2024-01-05,a,4.50,99.00
+>>> rules
+account Assets:Bank
+skip 1
+columns date, payee, amount
+$ import b.csv --dry-run --json --rules rules
+{"saved":false,"added":[{"date":"2024-01-05","payee":"a","line":5}],"new_accounts":["Income:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * a\n    Assets:Bank                                  $4.50  ; Import: 2024-01-05 4.50 a\n    Income:Unknown\n\n"}
+
+### bank file 20
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,a
+$ import b.csv --dry-run --json --account Assets:Bank
+{"note":"Nothing was imported."}
+{"error":{"code":"other","message":"b.csv, line 2: It has only 2 columns, with \",\" between them. If it is another sign, put \"separator\" and the sign in the rules","hint":null,"file":null,"line":null,"context":null}}
+[exit 1]
+
+### bank file 21
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Debit,Credit
+2024-01-05,a,4.00,
+2024-01-06,b,,5.00
+2024-01-07,c,0.00,6.00
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"a","line":5},{"date":"2024-01-06","payee":"b","line":9},{"date":"2024-01-07","payee":"c","line":13}],"new_accounts":["Expenses:Unknown","Income:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":3,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * a\n    Assets:Bank                                 $-4.00  ; Import: 2024-01-05 -4 a\n    Expenses:Unknown\n\n2024/01/06 * b\n    Assets:Bank                                  $5.00  ; Import: 2024-01-06 5 b\n    Income:Unknown\n\n2024/01/07 * c\n    Assets:Bank                                  $6.00  ; Import: 2024-01-07 6 c\n    Income:Unknown\n\n"}
+
+### bank file 22
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Debit,Credit
+2024-01-05,a,4.00,5.00
+$ import b.csv --dry-run --json --account Assets:Bank
+{"note":"Nothing was imported."}
+{"error":{"code":"other","message":"b.csv, line 2: It has both a credit and a debit","hint":null,"file":null,"line":null,"context":null}}
+[exit 1]
+
+### bank file 23
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Debit,Credit
+2024-01-05,a,-4.00,
+$ import b.csv --dry-run --json --account Assets:Bank
+{"note":"Nothing was imported."}
+{"error":{"code":"other","message":"b.csv, line 2: The debit is below zero. Name the columns in the rules, with \"skip 1\" for the heading: as \"debit\" if this is money back, or both credit and debit as \"amount\" if it is money spent","hint":null,"file":null,"line":null,"context":null}}
+[exit 1]
+
+### bank file 24
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Debit,Credit
+2024-01-05,a,-4.00,
+2024-01-06,b,,5.00
+>>> rules
+account Assets:Bank
+skip 1
+columns date, payee, amount, amount
+$ import b.csv --dry-run --json --rules rules
+{"saved":false,"added":[{"date":"2024-01-05","payee":"a","line":5},{"date":"2024-01-06","payee":"b","line":9}],"new_accounts":["Expenses:Unknown","Income:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":2,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * a\n    Assets:Bank                                 $-4.00  ; Import: 2024-01-05 -4 a\n    Expenses:Unknown\n\n2024/01/06 * b\n    Assets:Bank                                  $5.00  ; Import: 2024-01-06 5 b\n    Income:Unknown\n\n"}
+
+### bank file 25
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Debit,Credit
+2024-01-05,a,-4.00,
+>>> rules
+account Assets:Bank
+skip 1
+columns date, payee, debit, credit
+$ import b.csv --dry-run --json --rules rules
+{"saved":false,"added":[{"date":"2024-01-05","payee":"a","line":5}],"new_accounts":["Income:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * a\n    Assets:Bank                                  $4.00  ; Import: 2024-01-05 4 a\n    Income:Unknown\n\n"}
+
+### bank file 26
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Debit,Credit
+2024-01-05,a,-4.00,5.00
+>>> rules
+account Assets:Bank
+skip 1
+columns date, payee, amount, amount
+$ import b.csv --dry-run --json --rules rules
+{"note":"Nothing was imported."}
+{"error":{"code":"bad-amount","message":"b.csv, line 2: Cannot read the amount \"-4.00 5.00\": if a comma starts its decimals, put \"decimal-comma\" in the rules","hint":"Write amounts as $1,234.50 or 1234.50 EUR","file":null,"line":null,"context":null}}
+[exit 1]
+
+### bank file 27
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05 13:45:00,a,4.50
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"a","line":5}],"new_accounts":["Income:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * a\n    Assets:Bank                                  $4.50  ; Import: 2024-01-05 4.50 a\n    Income:Unknown\n\n"}
+
+### bank file 28
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05T13:45:00Z,a,4.50
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"a","line":5}],"new_accounts":["Income:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * a\n    Assets:Bank                                  $4.50  ; Import: 2024-01-05 4.50 a\n    Income:Unknown\n\n"}
+
+### bank file 29
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-06,b,1.00
+2024-01-05,a,4.50
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"a","line":5},{"date":"2024-01-06","payee":"b","line":9}],"new_accounts":["Income:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":2,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * a\n    Assets:Bank                                  $4.50  ; Import: 2024-01-05 4.50 a\n    Income:Unknown\n\n2024/01/06 * b\n    Assets:Bank                                  $1.00  ; Import: 2024-01-06 1 b\n    Income:Unknown\n\n"}
+
+### bank file 30
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+01/02/2024,a,4.50
+$ import b.csv --dry-run --json --account Assets:Bank
+{"note":"Nothing was imported."}
+{"error":{"code":"bad-date","message":"b.csv, line 2: Cannot read the date \"01/02/2024\": put its format in the rules, such as \"date-format %d/%m/%Y\", or \"skip 1\" if this is the heading","hint":"Write dates as 2024/03/31","file":null,"line":null,"context":null}}
+[exit 1]
+
+### bank file 31
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-02-30,a,4.50
+$ import b.csv --dry-run --json --account Assets:Bank
+{"note":"Nothing was imported."}
+{"error":{"code":"bad-date","message":"b.csv, line 2: Cannot read the date \"2024-02-30\": put its format in the rules, such as \"date-format %d/%m/%Y\", or \"skip 1\" if this is the heading","hint":"Write dates as 2024/03/31","file":null,"line":null,"context":null}}
+[exit 1]
+
+### bank file 32
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,a,4.50
+Total,,4.50
+$ import b.csv --dry-run --json --account Assets:Bank
+{"note":"Nothing was imported."}
+{"error":{"code":"bad-date","message":"b.csv, line 3: Cannot read the date \"Total\": put its format in the rules, such as \"date-format %d/%m/%Y\", or \"skip 1\" if this is the heading","hint":"Write dates as 2024/03/31","file":null,"line":null,"context":null}}
+[exit 1]
+
+### bank file 33
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,"SHOP
+Line two",4.50
+2024-01-06,b,1.00
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"SHOP Line two","line":5},{"date":"2024-01-06","payee":"b","line":9}],"new_accounts":["Income:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":2,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * SHOP Line two\n    Assets:Bank                                  $4.50  ; Import: 2024-01-05 4.50 SHOP Line two\n    Income:Unknown\n\n2024/01/06 * b\n    Assets:Bank                                  $1.00  ; Import: 2024-01-06 1 b\n    Income:Unknown\n\n"}
+
+### bank file 34
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,"a
+2024/01/06 evil
+    Assets:Bank  $999
+    Eq",4.50
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"a 2024/01/06 evil Assets:Bank $999 Eq","line":5}],"new_accounts":["Income:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * a 2024/01/06 evil Assets:Bank $999 Eq\n    Assets:Bank                                  $4.50  ; Import: 2024-01-05 4.50 a 2024/01/06 evil Assets:Bank $999 Eq\n    Income:Unknown\n\n"}
+
+### bank file 35
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,"a ""b"" c",4.50
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"a \"b\" c","line":5}],"new_accounts":["Income:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * a \"b\" c\n    Assets:Bank                                  $4.50  ; Import: 2024-01-05 4.50 a \"b\" c\n    Income:Unknown\n\n"}
+
+### bank file 36
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,THE "BAR" x,4.50
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"THE \"BAR\" x","line":5}],"new_accounts":["Income:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * THE \"BAR\" x\n    Assets:Bank                                  $4.50  ; Import: 2024-01-05 4.50 THE \"BAR\" x\n    Income:Unknown\n\n"}
+
+### bank file 37
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,* SHOP ; Food: x,4.50
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"SHOP , Food: x","line":5}],"new_accounts":["Income:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * SHOP , Food: x\n    Assets:Bank                                  $4.50  ; Import: 2024-01-05 4.50 * SHOP , Food: x\n    Income:Unknown\n\n"}
+
+### bank file 38
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,,4.50
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"Unknown","line":5}],"new_accounts":["Income:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * Unknown\n    Assets:Bank                                  $4.50  ; Import: 2024-01-05 4.50\n    Income:Unknown\n\n"}
+
+### bank file 39
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,Žižkov 寿司,4.50
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"Žižkov 寿司","line":5}],"new_accounts":["Income:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":1,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * Žižkov 寿司\n    Assets:Bank                                  $4.50  ; Import: 2024-01-05 4.50 Žižkov 寿司\n    Income:Unknown\n\n"}
+
+### bank file 40
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+2024-01-05,"a,4.50
+2024-01-06,b,1.00
+$ import b.csv --dry-run --json --account Assets:Bank
+{"note":"Nothing was imported."}
+{"error":{"code":"other","message":"Line 2: a quoted field has no end","hint":null,"file":null,"line":null,"context":null}}
+[exit 1]
+
+### bank file 41
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+﻿Date,Description,Amount\r
+2024-01-05,a,4.50\r
+\r
+  \r
+2024-01-06,b,1.00\r
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[{"date":"2024-01-05","payee":"a","line":5},{"date":"2024-01-06","payee":"b","line":9}],"new_accounts":["Income:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":2,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/05 * a\n    Assets:Bank                                  $4.50  ; Import: 2024-01-05 4.50 a\n    Income:Unknown\n\n2024/01/06 * b\n    Assets:Bank                                  $1.00  ; Import: 2024-01-06 1 b\n    Income:Unknown\n\n"}
+
+### bank file 42
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount\r2024-01-05,a,4.50\r2024-01-06,b,1.00\r
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[],"new_accounts":[],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":0,"hint":null,"entries":""}
+
+### bank file 43
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount\r2024-01-05,a,4.50\r
+>>> rules
+account Assets:Bank
+skip 1
+columns date, payee, amount
+$ import b.csv --dry-run --json --rules rules
+{"saved":false,"added":[],"new_accounts":[],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":0,"hint":null,"entries":""}
+
+### bank file 44
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Date,Description,Amount
+$ import b.csv --dry-run --json --account Assets:Bank
+{"saved":false,"added":[],"new_accounts":[],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":0,"hint":null,"entries":""}
+
+### bank file 45
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+
+$ import b.csv --dry-run --json --account Assets:Bank
+{"note":"Nothing was imported."}
+{"error":{"code":"other","message":"Cannot tell which columns to use from \"\": name each in the rules, such as \"columns date, _, payee, amount\", and then \"skip 1\" for a heading","hint":null,"file":null,"line":null,"context":null}}
+[exit 1]
+
+### bank file 46
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Account: 123
+Date,Description,Amount
+2024-01-05,a,4.50
+$ import b.csv --dry-run --json --account Assets:Bank
+{"note":"Nothing was imported."}
+{"error":{"code":"other","message":"Cannot tell which columns to use from \"Account: 123\": name each in the rules, such as \"columns date, _, payee, amount\", and then \"skip 1\" for a heading","hint":null,"file":null,"line":null,"context":null}}
+[exit 1]
+
+### bank file 47
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Datum;Text;Betrag
+17.01.2024;SHOP;-1.004,50
+$ import b.csv --dry-run --json --account Assets:Bank
+{"note":"Nothing was imported."}
+{"error":{"code":"other","message":"Cannot tell which columns to use from \"Datum;Text;Betrag\": name each in the rules, such as \"columns date, _, payee, amount\", and then \"skip 1\" for a heading","hint":null,"file":null,"line":null,"context":null}}
+[exit 1]
+
+### bank file 48
+>>> j
+2023/01/01 Open
+    Assets:Bank  $1.00
+    Equity
+>>> b.csv
+Konto: 1
+Datum;Text;Betrag
+17.01.2024;SHOP;-1.004,50
+18.01.2024;"A;B";4,5
+>>> rules
+account Assets:Bank
+skip 2
+separator ;
+date-format %d.%m.%Y
+decimal-comma
+currency EUR
+columns date, payee, amount
+$ import b.csv --dry-run --json --rules rules
+{"saved":false,"added":[{"date":"2024-01-17","payee":"SHOP","line":5},{"date":"2024-01-18","payee":"A,B","line":9}],"new_accounts":["Expenses:Unknown","Income:Unknown"],"warnings":[],"already_imported":0,"held_back":[],"to_unknown_accounts":2,"hint":"To sort such payees by themselves, put \"payee PATTERN\" below \"account NAME\" in the journal","entries":"2024/01/17 * SHOP\n    Assets:Bank                            EUR-1004.50  ; Import: 2024-01-17 -1004.50 SHOP\n    Expenses:Unknown\n\n2024/01/18 * A,B\n    Assets:Bank                                EUR4.50  ; Import: 2024-01-18 4.50 A,B\n    Income:Unknown\n\n"}
+
+### what looks odd is said
+>>> j
+2024/01/01 Open
+    Assets:Bank  $5000.00
+    Assets:Shares  10 ABC {$5.00} [2023/06/01] @ $5.00
+    Equity:Open
+
+2024/05/01 Shop 1
+    Expenses:Food  $11.00
+    Assets:Bank
+
+2024/05/02 Shop 0
+    Expenses:Food  $12.00
+    Assets:Bank
+
+2024/05/03 Shop 1
+    Expenses:Food  $13.00
+    Assets:Bank
+
+2024/05/04 Shop 0
+    Expenses:Food  $14.00
+    Assets:Bank
+
+2024/05/05 Shop 1
+    Expenses:Food  $15.00
+    Assets:Bank
+
+2024/05/06 Shop 0
+    Expenses:Food  $16.00
+    Assets:Bank
+
+2024/05/07 Shop 1
+    Expenses:Food  $17.00
+    Assets:Bank
+
+2024/05/08 Shop 0
+    Expenses:Food  $18.00
+    Assets:Bank
+
+2024/05/09 Shop 1
+    Expenses:Food  $19.00
+    Assets:Bank
+
+2024/05/10 Shop 0
+    Expenses:Food  $110.00
+    Assets:Bank
+
+2024/05/11 Shop 1
+    Expenses:Food  $111.00
+    Assets:Bank
+
+2024/05/12 Shop 0
+    Expenses:Food  $112.00
+    Assets:Bank
+$ check
+Nothing looks odd.
+>>> in
+2024/05/13 Shop 1
+    Expenses:Food  $20.00
+    Assets:Bank
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-13","payee":"Shop 1","line":54}],"new_accounts":[],"warnings":[]}
+>>> in
+2024/05/13 Shop 1
+    Expenses:Food  $190.00
+    Assets:Bank
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-13","payee":"Shop 1","line":54}],"new_accounts":[],"warnings":[]}
+>>> in
+2024/05/13 Shop 1
+    Expenses:Food  $1900.00
+    Assets:Bank
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-13","payee":"Shop 1","line":54}],"new_accounts":[],"warnings":[{"code":"large-amount","message":"$1900.00 in Expenses:Food is more than 10 times the most before with this payee, $111.00","file":"j","line":54}]}
+>>> in
+2024/05/13 Nobody
+    Expenses:Food  $1900.00
+    Assets:Bank
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-13","payee":"Nobody","line":54}],"new_accounts":[],"warnings":[{"code":"large-amount","message":"$1900.00 in Expenses:Food is more than 10 times the most before, $112.00","file":"j","line":54}]}
+>>> in
+2024/05/13 Garage
+    Expenses:Car  $1900.00
+    Assets:Bank
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-13","payee":"Garage","line":54}],"new_accounts":["Expenses:Car"],"warnings":[]}
+>>> in
+2024/05/12 (2) Shop 0
+    Expenses:Food  $112.00
+    Assets:Bank
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-12","payee":"Shop 0","line":54}],"new_accounts":[],"warnings":[{"code":"possible-repeat","message":"The same amount as in 2024/05/12 Shop 0 (line 50)","file":"j","line":54}]}
+>>> in
+2024/05/13 SHOP 0 inc
+    Expenses:Food  $112.00
+    Assets:Bank
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-13","payee":"SHOP 0 inc","line":54}],"new_accounts":[],"warnings":[{"code":"possible-repeat","message":"The same amount as in 2024/05/12 Shop 0 (line 50)","file":"j","line":54}]}
+>>> in
+2024/05/12 Nobody
+    Expenses:Food  $112.00
+    Assets:Bank
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-12","payee":"Nobody","line":54}],"new_accounts":[],"warnings":[{"code":"possible-repeat","message":"The same amount as in 2024/05/12 Shop 0 (line 50)","file":"j","line":54}]}
+>>> in
+2024/05/13 Shop 0
+    Expenses:Food  $112.00
+    Assets:Bank
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-13","payee":"Shop 0","line":54}],"new_accounts":[],"warnings":[]}
+>>> in
+2024/05/13 Nobody
+    Expenses:Food  $112.00
+    Assets:Bank
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-13","payee":"Nobody","line":54}],"new_accounts":[],"warnings":[]}
+>>> in
+2024/05/30 SHOP 0 inc
+    Expenses:Food  $112.00
+    Assets:Bank
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-30","payee":"SHOP 0 inc","line":54}],"new_accounts":[],"warnings":[]}
+>>> in
+2024/07/01 Rent
+    Expenses:Food  $20.00
+    Assets:Bank
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-07-01","payee":"Rent","line":54}],"new_accounts":[],"warnings":[]}
+>>> in
+2042/05/13 Shop 1
+    Expenses:Food  $20.00
+    Assets:Bank
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2042-05-13","payee":"Shop 1","line":54}],"new_accounts":[],"warnings":[{"code":"odd-date","message":"This is 6541 days ahead","file":"j","line":54}]}
+>>> in
+2022/05/13 Shop 1
+    Expenses:Food  $20.00
+    Assets:Bank
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2022-05-13","payee":"Shop 1","line":54}],"new_accounts":[],"warnings":[{"code":"odd-date","message":"This is more than a year before the newest entry, of 2024/05/12","file":"j","line":54}]}
+>>> in
+2024/05/13 Shop 1
+    Expenses:Foood  $20.00
+    Assets:Bank
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-13","payee":"Shop 1","line":54}],"new_accounts":["Expenses:Foood"],"warnings":[{"code":"similar-account","message":"Expenses:Foood is new, and nearly Expenses:Food","file":"j","line":54}]}
+>>> in
+2024/05/13 Shop 1
+    Expenses:food  $20.00
+    Assets:Bank
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-13","payee":"Shop 1","line":54}],"new_accounts":["Expenses:food"],"warnings":[{"code":"similar-account","message":"Expenses:food is new, and nearly Expenses:Food","file":"j","line":54}]}
+>>> in
+2024/05/13 Shop 1
+    Expenses:Fun  $20.00
+    Assets:Bank
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-13","payee":"Shop 1","line":54}],"new_accounts":["Expenses:Fun"],"warnings":[]}
+>>> in
+2024/05/13 Shop 1
+    Expenses:Food:Bar  $20.00
+    Assets:Bank2
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-13","payee":"Shop 1","line":54}],"new_accounts":["Expenses:Food:Bar","Assets:Bank2"],"warnings":[]}
+>>> in
+2024/05/13 Swap
+    Assets:Euro  100 EUR
+    Assets:Bank  $-1100.00
+$ add --json --dry-run < in
+{"note":"Nothing was added."}
+{"error":{"code":"no-rate","message":"2024-05-13 Swap: No rate for this exchange: write what one EUR costs, as in \"100 EUR @ $1.10\", or all of it, as in \"100 EUR @@ $110.00\"","hint":"Add \"@ RATE\" or \"@@ TOTAL\" from the receipt or the statement, and do not work it out from the other amount","file":null,"line":null,"context":null}}
+[exit 1]
+>>> k
+2024/01/01 Open
+    Assets:Bank  $5000.00
+    Assets:Shares  10 ABC {$5.00} [2023/06/01] @ $5.00
+    Equity:Open
+
+2024/05/01 Shop 1
+    Expenses:Food  $11.00
+    Assets:Bank
+
+2024/05/02 Shop 0
+    Expenses:Food  $12.00
+    Assets:Bank
+
+2024/05/03 Shop 1
+    Expenses:Food  $13.00
+    Assets:Bank
+
+2024/05/04 Shop 0
+    Expenses:Food  $14.00
+    Assets:Bank
+
+2024/05/05 Shop 1
+    Expenses:Food  $15.00
+    Assets:Bank
+
+2024/05/06 Shop 0
+    Expenses:Food  $16.00
+    Assets:Bank
+
+2024/05/07 Shop 1
+    Expenses:Food  $17.00
+    Assets:Bank
+
+2024/05/08 Shop 0
+    Expenses:Food  $18.00
+    Assets:Bank
+
+2024/05/09 Shop 1
+    Expenses:Food  $19.00
+    Assets:Bank
+
+2024/05/10 Shop 0
+    Expenses:Food  $110.00
+    Assets:Bank
+
+2024/05/11 Shop 1
+    Expenses:Food  $111.00
+    Assets:Bank
+
+2024/05/12 Shop 0
+    Expenses:Food  $112.00
+    Assets:Bank
+
+2024/05/13 Swap
+    Assets:Euro  100 EUR
+    Assets:Bank  $-1100.00
+$ -f k check --json
+{"warnings":[{"code":"possible-repeat","message":"The same amount as in 2024/01/01 Open (line 1)","file":"k","line":1},{"code":"possible-repeat","message":"The same amount as in 2024/05/01 Shop 1 (line 6)","file":"k","line":6},{"code":"possible-repeat","message":"The same amount as in 2024/05/02 Shop 0 (line 10)","file":"k","line":10},{"code":"possible-repeat","message":"The same amount as in 2024/05/03 Shop 1 (line 14)","file":"k","line":14},{"code":"possible-repeat","message":"The same amount as in 2024/05/04 Shop 0 (line 18)","file":"k","line":18},{"code":"possible-repeat","message":"The same amount as in 2024/05/05 Shop 1 (line 22)","file":"k","line":22},{"code":"possible-repeat","message":"The same amount as in 2024/05/06 Shop 0 (line 26)","file":"k","line":26},{"code":"possible-repeat","message":"The same amount as in 2024/05/07 Shop 1 (line 30)","file":"k","line":30},{"code":"possible-repeat","message":"The same amount as in 2024/05/08 Shop 0 (line 34)","file":"k","line":34},{"code":"possible-repeat","message":"The same amount as in 2024/05/09 Shop 1 (line 38)","file":"k","line":38},{"code":"possible-repeat","message":"The same amount as in 2024/05/10 Shop 0 (line 42)","file":"k","line":42},{"code":"possible-repeat","message":"The same amount as in 2024/05/11 Shop 1 (line 46)","file":"k","line":46},{"code":"possible-repeat","message":"The same amount as in 2024/05/12 Shop 0 (line 50)","file":"k","line":50},{"code":"no-rate","message":"No rate for this exchange: write what one EUR costs, as in \"100 EUR @ $1.10\", or all of it, as in \"100 EUR @@ $110.00\"","file":"k","line":54}]}
+>>> in
+2024/05/13 Swap
+    Assets:Euro  100 EUR @ $1.10
+    Assets:Bank
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-13","payee":"Swap","line":54}],"new_accounts":["Assets:Euro"],"warnings":[]}
+>>> in
+2024/05/13 Swap
+    Assets:Euro  100 EUR @@ $110.00
+    Assets:Bank  $-110.00
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-13","payee":"Swap","line":54}],"new_accounts":["Assets:Euro"],"warnings":[]}
+>>> in
+2024/05/13 Trip
+    Expenses:Trip  100 EUR
+    Assets:Euro
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-13","payee":"Trip","line":54}],"new_accounts":["Expenses:Trip","Assets:Euro"],"warnings":[]}
+>>> in
+2024/05/13 Buy
+    Assets:Shares  10 ABC {$6.00} [2024/05/13]
+    Assets:Bank
+$ add --json --dry-run < in
+{"note":"Nothing was added."}
+{"error":{"code":"no-rate","message":"2024-05-13 Buy: No rate for this exchange: Assets:Bank would change by -10 ABC itself. Write the price, as in \"10 ABC @ $5.00\"","hint":"Add \"@ RATE\" or \"@@ TOTAL\" from the receipt or the statement, and do not work it out from the other amount","file":null,"line":null,"context":null}}
+[exit 1]
+>>> k
+2024/01/01 Open
+    Assets:Bank  $5000.00
+    Assets:Shares  10 ABC {$5.00} [2023/06/01] @ $5.00
+    Equity:Open
+
+2024/05/01 Shop 1
+    Expenses:Food  $11.00
+    Assets:Bank
+
+2024/05/02 Shop 0
+    Expenses:Food  $12.00
+    Assets:Bank
+
+2024/05/03 Shop 1
+    Expenses:Food  $13.00
+    Assets:Bank
+
+2024/05/04 Shop 0
+    Expenses:Food  $14.00
+    Assets:Bank
+
+2024/05/05 Shop 1
+    Expenses:Food  $15.00
+    Assets:Bank
+
+2024/05/06 Shop 0
+    Expenses:Food  $16.00
+    Assets:Bank
+
+2024/05/07 Shop 1
+    Expenses:Food  $17.00
+    Assets:Bank
+
+2024/05/08 Shop 0
+    Expenses:Food  $18.00
+    Assets:Bank
+
+2024/05/09 Shop 1
+    Expenses:Food  $19.00
+    Assets:Bank
+
+2024/05/10 Shop 0
+    Expenses:Food  $110.00
+    Assets:Bank
+
+2024/05/11 Shop 1
+    Expenses:Food  $111.00
+    Assets:Bank
+
+2024/05/12 Shop 0
+    Expenses:Food  $112.00
+    Assets:Bank
+
+2024/05/13 Buy
+    Assets:Shares  10 ABC {$6.00} [2024/05/13]
+    Assets:Bank
+$ -f k check --json
+{"warnings":[{"code":"possible-repeat","message":"The same amount as in 2024/01/01 Open (line 1)","file":"k","line":1},{"code":"possible-repeat","message":"The same amount as in 2024/05/01 Shop 1 (line 6)","file":"k","line":6},{"code":"possible-repeat","message":"The same amount as in 2024/05/02 Shop 0 (line 10)","file":"k","line":10},{"code":"possible-repeat","message":"The same amount as in 2024/05/03 Shop 1 (line 14)","file":"k","line":14},{"code":"possible-repeat","message":"The same amount as in 2024/05/04 Shop 0 (line 18)","file":"k","line":18},{"code":"possible-repeat","message":"The same amount as in 2024/05/05 Shop 1 (line 22)","file":"k","line":22},{"code":"possible-repeat","message":"The same amount as in 2024/05/06 Shop 0 (line 26)","file":"k","line":26},{"code":"possible-repeat","message":"The same amount as in 2024/05/07 Shop 1 (line 30)","file":"k","line":30},{"code":"possible-repeat","message":"The same amount as in 2024/05/08 Shop 0 (line 34)","file":"k","line":34},{"code":"possible-repeat","message":"The same amount as in 2024/05/09 Shop 1 (line 38)","file":"k","line":38},{"code":"possible-repeat","message":"The same amount as in 2024/05/10 Shop 0 (line 42)","file":"k","line":42},{"code":"possible-repeat","message":"The same amount as in 2024/05/11 Shop 1 (line 46)","file":"k","line":46},{"code":"possible-repeat","message":"The same amount as in 2024/05/12 Shop 0 (line 50)","file":"k","line":50},{"code":"no-rate","message":"No rate for this exchange: Assets:Bank would change by -10 ABC itself. Write the price, as in \"10 ABC @ $5.00\"","file":"k","line":54}]}
+>>> in
+2024/05/13 Buy
+    Assets:Shares  10 ABC {$6.00} [2024/05/13]
+    Assets:Bank  $-60.00
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-13","payee":"Buy","line":54}],"new_accounts":[],"warnings":[]}
+>>> in
+2024/05/13 Buy
+    Assets:Shares  10 ABC {$6.00} [2024/05/13]
+    Equity:Open
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-13","payee":"Buy","line":54}],"new_accounts":[],"warnings":[]}
+>>> in
+2024/05/13 Buy
+    Assets:Shares  10 ABC @ $6.00
+    Assets:Bank
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-13","payee":"Buy","line":54}],"new_accounts":[],"warnings":[]}
+>>> in
+2024/05/13 Move
+    Assets:Other  4 ABC {$5.00} [2023/06/01]
+    Assets:Shares
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-13","payee":"Move","line":54}],"new_accounts":["Assets:Other"],"warnings":[]}
+>>> in
+2024/05/13 Move
+    Assets:Other  40 ABC {$5.00} [2023/06/01]
+    Assets:Shares
+$ add --json --dry-run < in
+{"note":"Nothing was added."}
+{"error":{"code":"no-rate","message":"2024-05-13 Move: No rate for this exchange: Assets:Shares would change by -40 ABC itself. Write the price, as in \"10 ABC @ $5.00\"","hint":"Add \"@ RATE\" or \"@@ TOTAL\" from the receipt or the statement, and do not work it out from the other amount","file":null,"line":null,"context":null}}
+[exit 1]
+>>> k
+2024/01/01 Open
+    Assets:Bank  $5000.00
+    Assets:Shares  10 ABC {$5.00} [2023/06/01] @ $5.00
+    Equity:Open
+
+2024/05/01 Shop 1
+    Expenses:Food  $11.00
+    Assets:Bank
+
+2024/05/02 Shop 0
+    Expenses:Food  $12.00
+    Assets:Bank
+
+2024/05/03 Shop 1
+    Expenses:Food  $13.00
+    Assets:Bank
+
+2024/05/04 Shop 0
+    Expenses:Food  $14.00
+    Assets:Bank
+
+2024/05/05 Shop 1
+    Expenses:Food  $15.00
+    Assets:Bank
+
+2024/05/06 Shop 0
+    Expenses:Food  $16.00
+    Assets:Bank
+
+2024/05/07 Shop 1
+    Expenses:Food  $17.00
+    Assets:Bank
+
+2024/05/08 Shop 0
+    Expenses:Food  $18.00
+    Assets:Bank
+
+2024/05/09 Shop 1
+    Expenses:Food  $19.00
+    Assets:Bank
+
+2024/05/10 Shop 0
+    Expenses:Food  $110.00
+    Assets:Bank
+
+2024/05/11 Shop 1
+    Expenses:Food  $111.00
+    Assets:Bank
+
+2024/05/12 Shop 0
+    Expenses:Food  $112.00
+    Assets:Bank
+
+2024/05/13 Move
+    Assets:Other  40 ABC {$5.00} [2023/06/01]
+    Assets:Shares
+$ -f k check --json
+{"warnings":[{"code":"possible-repeat","message":"The same amount as in 2024/01/01 Open (line 1)","file":"k","line":1},{"code":"possible-repeat","message":"The same amount as in 2024/05/01 Shop 1 (line 6)","file":"k","line":6},{"code":"possible-repeat","message":"The same amount as in 2024/05/02 Shop 0 (line 10)","file":"k","line":10},{"code":"possible-repeat","message":"The same amount as in 2024/05/03 Shop 1 (line 14)","file":"k","line":14},{"code":"possible-repeat","message":"The same amount as in 2024/05/04 Shop 0 (line 18)","file":"k","line":18},{"code":"possible-repeat","message":"The same amount as in 2024/05/05 Shop 1 (line 22)","file":"k","line":22},{"code":"possible-repeat","message":"The same amount as in 2024/05/06 Shop 0 (line 26)","file":"k","line":26},{"code":"possible-repeat","message":"The same amount as in 2024/05/07 Shop 1 (line 30)","file":"k","line":30},{"code":"possible-repeat","message":"The same amount as in 2024/05/08 Shop 0 (line 34)","file":"k","line":34},{"code":"possible-repeat","message":"The same amount as in 2024/05/09 Shop 1 (line 38)","file":"k","line":38},{"code":"possible-repeat","message":"The same amount as in 2024/05/10 Shop 0 (line 42)","file":"k","line":42},{"code":"possible-repeat","message":"The same amount as in 2024/05/11 Shop 1 (line 46)","file":"k","line":46},{"code":"possible-repeat","message":"The same amount as in 2024/05/12 Shop 0 (line 50)","file":"k","line":50},{"code":"no-rate","message":"No rate for this exchange: Assets:Shares would change by -40 ABC itself. Write the price, as in \"10 ABC @ $5.00\"","file":"k","line":54}]}
+>>> in
+2024/05/13 Sell
+    Assets:Shares  -4 ABC {$5.00} [2023/06/01]
+    Assets:Bank  $28.00
+    Income:Gain
+$ add --json --dry-run < in
+{"note":"Nothing was added."}
+{"error":{"code":"no-rate","message":"2024-05-13 Sell: No rate for this exchange: Income:Gain would change by 4 ABC itself. Write the price, as in \"10 ABC @ $5.00\"","hint":"Add \"@ RATE\" or \"@@ TOTAL\" from the receipt or the statement, and do not work it out from the other amount","file":null,"line":null,"context":null}}
+[exit 1]
+>>> k
+2024/01/01 Open
+    Assets:Bank  $5000.00
+    Assets:Shares  10 ABC {$5.00} [2023/06/01] @ $5.00
+    Equity:Open
+
+2024/05/01 Shop 1
+    Expenses:Food  $11.00
+    Assets:Bank
+
+2024/05/02 Shop 0
+    Expenses:Food  $12.00
+    Assets:Bank
+
+2024/05/03 Shop 1
+    Expenses:Food  $13.00
+    Assets:Bank
+
+2024/05/04 Shop 0
+    Expenses:Food  $14.00
+    Assets:Bank
+
+2024/05/05 Shop 1
+    Expenses:Food  $15.00
+    Assets:Bank
+
+2024/05/06 Shop 0
+    Expenses:Food  $16.00
+    Assets:Bank
+
+2024/05/07 Shop 1
+    Expenses:Food  $17.00
+    Assets:Bank
+
+2024/05/08 Shop 0
+    Expenses:Food  $18.00
+    Assets:Bank
+
+2024/05/09 Shop 1
+    Expenses:Food  $19.00
+    Assets:Bank
+
+2024/05/10 Shop 0
+    Expenses:Food  $110.00
+    Assets:Bank
+
+2024/05/11 Shop 1
+    Expenses:Food  $111.00
+    Assets:Bank
+
+2024/05/12 Shop 0
+    Expenses:Food  $112.00
+    Assets:Bank
+
+2024/05/13 Sell
+    Assets:Shares  -4 ABC {$5.00} [2023/06/01]
+    Assets:Bank  $28.00
+    Income:Gain
+$ -f k check --json
+{"warnings":[{"code":"possible-repeat","message":"The same amount as in 2024/01/01 Open (line 1)","file":"k","line":1},{"code":"possible-repeat","message":"The same amount as in 2024/05/01 Shop 1 (line 6)","file":"k","line":6},{"code":"possible-repeat","message":"The same amount as in 2024/05/02 Shop 0 (line 10)","file":"k","line":10},{"code":"possible-repeat","message":"The same amount as in 2024/05/03 Shop 1 (line 14)","file":"k","line":14},{"code":"possible-repeat","message":"The same amount as in 2024/05/04 Shop 0 (line 18)","file":"k","line":18},{"code":"possible-repeat","message":"The same amount as in 2024/05/05 Shop 1 (line 22)","file":"k","line":22},{"code":"possible-repeat","message":"The same amount as in 2024/05/06 Shop 0 (line 26)","file":"k","line":26},{"code":"possible-repeat","message":"The same amount as in 2024/05/07 Shop 1 (line 30)","file":"k","line":30},{"code":"possible-repeat","message":"The same amount as in 2024/05/08 Shop 0 (line 34)","file":"k","line":34},{"code":"possible-repeat","message":"The same amount as in 2024/05/09 Shop 1 (line 38)","file":"k","line":38},{"code":"possible-repeat","message":"The same amount as in 2024/05/10 Shop 0 (line 42)","file":"k","line":42},{"code":"possible-repeat","message":"The same amount as in 2024/05/11 Shop 1 (line 46)","file":"k","line":46},{"code":"possible-repeat","message":"The same amount as in 2024/05/12 Shop 0 (line 50)","file":"k","line":50},{"code":"no-rate","message":"No rate for this exchange: Income:Gain would change by 4 ABC itself. Write the price, as in \"10 ABC @ $5.00\"","file":"k","line":54}]}
+>>> in
+2024/05/13 Sell
+    Assets:Shares  -4 ABC {$5.00} [2023/06/01] @ $7.00
+    Assets:Bank  $28.00
+    Income:Gain
+$ add --json --dry-run < in
+{"saved":false,"added":[{"date":"2024-05-13","payee":"Sell","line":54}],"new_accounts":["Income:Gain"],"warnings":[]}
+
+### import guesses the other account
+>>> j
+2024/01/01 Open
+    Assets:Bank  $100.00
+    Equity:Open
+2024/01/02 Corner Shop
+    Expenses:Food  $5.00
+    Assets:Bank
+2024/01/03 Gas Station
+    Expenses:Car  $9.00
+    Assets:Bank
+2024/01/04 Corner Shop
+    Expenses:Home  $6.00
+    Assets:Cash
+>>> rules
+account Assets:Bank
+columns date, payee, debit, credit, code
+currency $
+skip 1
+>>> f
+date,payee,out,in,code
+2024-02-01,CORNER SHOP,1.00,,7
+2024-02-02,Gas Berlin,2.00,,
+2024-02-03,Zoo,3.00,,
+2024-02-04,Boss,, + $1000.50 ,
+$ import f --rules rules --auto-match
+Added 2024/02/01 CORNER SHOP (line 14)
+Added 2024/02/02 Gas Berlin (line 18)
+Added 2024/02/03 Zoo (line 22)
+Added 2024/02/04 Boss (line 26)
+New account: Expenses:Unknown
+New account: Income:Unknown
+4 new, 0 already imported, 0 held back.
+2 went to an Unknown account. To sort such payees by themselves, put "payee PATTERN" below "account NAME" in the journal.
+[j is now]
+2024/01/01 Open
+    Assets:Bank  $100.00
+    Equity:Open
+2024/01/02 Corner Shop
+    Expenses:Food  $5.00
+    Assets:Bank
+2024/01/03 Gas Station
+    Expenses:Car  $9.00
+    Assets:Bank
+2024/01/04 Corner Shop
+    Expenses:Home  $6.00
+    Assets:Cash
+
+2024/02/01 * (7) CORNER SHOP
+    Assets:Bank                                 $-1.00  ; Import: 2024-02-01 -1 CORNER SHOP 7
+    Expenses:Food
+
+2024/02/02 * Gas Berlin
+    Assets:Bank                                 $-2.00  ; Import: 2024-02-02 -2 Gas Berlin
+    Expenses:Car
+
+2024/02/03 * Zoo
+    Assets:Bank                                 $-3.00  ; Import: 2024-02-03 -3 Zoo
+    Expenses:Unknown
+
+2024/02/04 * Boss
+    Assets:Bank                               $1000.50  ; Import: 2024-02-04 1000.50 Boss
+    Income:Unknown
+$ reg -b 2024/02/01
+24-Feb-01 CORNER SHOP           Assets:Bank                  $-1.00       $-1.00
+                                Expenses:Food                 $1.00            0
+24-Feb-02 Gas Berlin            Assets:Bank                  $-2.00       $-2.00
+                                Expenses:Car                  $2.00            0
+24-Feb-03 Zoo                   Assets:Bank                  $-3.00       $-3.00
+                                Expenses:Unknown              $3.00            0
+24-Feb-04 Boss                  Assets:Bank                $1000.50     $1000.50
+                                Income:Unknown            $-1000.50            0
+
+### a late cheque is known unless two could be meant
+>>> j
+2024/01/01 * Open
+    Assets:Bank  $100.00
+    Equity:Open
+2024/02/05 Cheque
+    Expenses:Rent  $20.00
+    Assets:Bank
+>>> rules
+account Assets:Bank
+columns date, payee, debit, credit, code
+currency $
+skip 1
+>>> f
+date,payee,out,in,code
+2024-02-28,CHEQUE,20.00,,
+$ reconcile f --rules rules --json --balance 81
+{"agrees":false,"saved":false,"bank_balance":{"commodity":"$","quantity":"81.00"},"journal_balance":{"commodity":"$","quantity":"80.00"},"difference":{"commodity":"$","quantity":"1.00"},"matched":1,"earlier_assumed":0,"corrected_later":0,"marked":0,"only_at_bank":[],"only_in_journal":[]}
+{"note":"Every row and every entry has its pair, so look at the --balance, and at the first balance in the journal"}
+{"note":"Nothing was changed."}
+{"error":{"code":"does-not-reconcile","message":"Assets:Bank does not match the bank: the bank has $81.00, the entries it knows of make $80.00, a difference of $1.00","hint":"Add what is only at the bank, and check what is only in the journal","file":null,"line":null,"context":null}}
+[exit 1]
+$ reconcile f --rules rules --json --balance 80
+{"agrees":true,"saved":true,"bank_balance":{"commodity":"$","quantity":"80.00"},"journal_balance":{"commodity":"$","quantity":"80.00"},"difference":{"commodity":"$","quantity":"0.00"},"matched":1,"earlier_assumed":0,"corrected_later":0,"marked":1,"only_at_bank":[],"only_in_journal":[]}
+[j is now]
+2024/01/01 * Open
+    Assets:Bank  $100.00
+    Equity:Open
+2024/02/05 Cheque
+    Expenses:Rent  $20.00
+    * Assets:Bank
+>>> j
+2024/01/01 * Open
+    Assets:Bank  $100.00
+    Equity:Open
+2024/02/05 Cheque
+    Expenses:Rent  $20.00
+    Assets:Bank
+2024/02/06 Cheque
+    Expenses:Rent  $20.00
+    Assets:Bank
+$ reconcile f --rules rules --json --balance 80
+{"agrees":false,"saved":false,"bank_balance":{"commodity":"$","quantity":"80.00"},"journal_balance":{"commodity":"$","quantity":"100.00"},"difference":{"commodity":"$","quantity":"-20.00"},"matched":0,"earlier_assumed":0,"corrected_later":0,"marked":0,"only_at_bank":[{"date":"2024-02-28","payee":"CHEQUE","amount":{"commodity":"$","quantity":"-20.00"}}],"only_in_journal":[{"date":"2024-02-05","payee":"Cheque","amount":{"commodity":"$","quantity":"-20.00"},"cleared":false,"line":6},{"date":"2024-02-06","payee":"Cheque","amount":{"commodity":"$","quantity":"-20.00"},"cleared":false,"line":9}]}
+{"note":"Nothing was changed."}
+{"error":{"code":"does-not-reconcile","message":"Assets:Bank does not match the bank: the bank has $80.00, the entries it knows of make $100.00, a difference of $-20.00","hint":"Add what is only at the bank, and check what is only in the journal","file":null,"line":null,"context":null}}
+[exit 1]
+>>> j
+2024/01/01 * Open
+    Assets:Bank  $100.00
+    Equity:Open
+2024/02/05 Cheque
+    Expenses:Rent  $20.00
+    Assets:Bank
+$ correct 4
+Added 2024/02/05 Cheque (line 8)
+[j is now]
+2024/01/01 * Open
+    Assets:Bank  $100.00
+    Equity:Open
+2024/02/05 Cheque
+    Expenses:Rent  $20.00
+    Assets:Bank
+
+2024/02/05 Cheque
+    ; Reverses: 2024/02/05 Cheque
+    Expenses:Rent                              $-20.00
+    Assets:Bank                                 $20.00
+$ reconcile --account Assets:Bank --balance 100 --json
+{"agrees":true,"saved":true,"bank_balance":{"commodity":"$","quantity":"100.00"},"journal_balance":{"commodity":"$","quantity":"100.00"},"difference":{"commodity":"$","quantity":"0.00"},"matched":0,"earlier_assumed":0,"corrected_later":0,"marked":2,"only_at_bank":[],"only_in_journal":[]}
+[j is now]
+2024/01/01 * Open
+    Assets:Bank  $100.00
+    Equity:Open
+2024/02/05 Cheque
+    Expenses:Rent  $20.00
+    * Assets:Bank
+
+2024/02/05 Cheque
+    ; Reverses: 2024/02/05 Cheque
+    Expenses:Rent                              $-20.00
+    * Assets:Bank                               $20.00
+
+### corrections say which entry they mean
+>>> j
+2024/03/04 Shop [2024/99/99]
+    Food  $5
+    Assets:Bank
+
+2024/03/04 Shop [2024/99/99]
+    Food  $7
+    Assets:Bank
+
+2024/03/04 Shop [2024/99/99]
+    Food  $7
+    Assets:Bank
+>>> in
+2024/03/04 Shop
+    Fun  $1
+    Assets:Bank
+$ correct 1 --json < in
+{"saved":true,"added":[{"date":"2024-03-04","payee":"Shop [2024/99/99]","line":13},{"date":"2024-03-04","payee":"Shop","line":18}],"new_accounts":["Fun"],"warnings":[]}
+[j is now]
+2024/03/04 Shop [2024/99/99]
+    Food  $5
+    Assets:Bank
+
+2024/03/04 Shop [2024/99/99]
+    Food  $7
+    Assets:Bank
+
+2024/03/04 Shop [2024/99/99]
+    Food  $7
+    Assets:Bank
+
+2024/03/04 Shop [2024/99/99]
+    ; Reverses: 2024/03/04 Shop (2024/99/99)
+    Food                                           $-5
+    Assets:Bank                                     $5
+
+2024/03/04 Shop
+    ; Corrects: 2024/03/04 Shop (2024/99/99)
+    Fun  $1
+    Assets:Bank
+$ correct 1 --json < in
+{"note":"Nothing was changed."}
+{"error":{"code":"already-corrected","message":"This entry was reversed before, on line 13","hint":"Correct the entry that replaced it instead","file":null,"line":null,"context":null}}
+[exit 1]
+$ correct 5 --json < in
+{"saved":true,"added":[{"date":"2024-03-04","payee":"Shop [2024/99/99]","line":23},{"date":"2024-03-04","payee":"Shop","line":28}],"new_accounts":[],"warnings":[{"code":"possible-repeat","message":"The same amount as in 2024/03/04 Shop (line 18)","file":"j","line":28}]}
+[j is now]
+2024/03/04 Shop [2024/99/99]
+    Food  $5
+    Assets:Bank
+
+2024/03/04 Shop [2024/99/99]
+    Food  $7
+    Assets:Bank
+
+2024/03/04 Shop [2024/99/99]
+    Food  $7
+    Assets:Bank
+
+2024/03/04 Shop [2024/99/99]
+    ; Reverses: 2024/03/04 Shop (2024/99/99)
+    Food                                           $-5
+    Assets:Bank                                     $5
+
+2024/03/04 Shop
+    ; Corrects: 2024/03/04 Shop (2024/99/99)
+    Fun  $1
+    Assets:Bank
+
+2024/03/04 Shop [2024/99/99]
+    ; Reverses: 2024/03/04 Shop (2024/99/99)
+    Food                                           $-7
+    Assets:Bank                                     $7
+
+2024/03/04 Shop
+    ; Corrects: 2024/03/04 Shop (2024/99/99)
+    Fun  $1
+    Assets:Bank
+$ correct 9 --json < in
+{"saved":true,"added":[{"date":"2024-03-04","payee":"Shop [2024/99/99]","line":33},{"date":"2024-03-04","payee":"Shop","line":38}],"new_accounts":[],"warnings":[{"code":"possible-repeat","message":"The same amount as in 2024/03/04 Shop (line 18)","file":"j","line":38}]}
+[j is now]
+2024/03/04 Shop [2024/99/99]
+    Food  $5
+    Assets:Bank
+
+2024/03/04 Shop [2024/99/99]
+    Food  $7
+    Assets:Bank
+
+2024/03/04 Shop [2024/99/99]
+    Food  $7
+    Assets:Bank
+
+2024/03/04 Shop [2024/99/99]
+    ; Reverses: 2024/03/04 Shop (2024/99/99)
+    Food                                           $-5
+    Assets:Bank                                     $5
+
+2024/03/04 Shop
+    ; Corrects: 2024/03/04 Shop (2024/99/99)
+    Fun  $1
+    Assets:Bank
+
+2024/03/04 Shop [2024/99/99]
+    ; Reverses: 2024/03/04 Shop (2024/99/99)
+    Food                                           $-7
+    Assets:Bank                                     $7
+
+2024/03/04 Shop
+    ; Corrects: 2024/03/04 Shop (2024/99/99)
+    Fun  $1
+    Assets:Bank
+
+2024/03/04 Shop [2024/99/99]
+    ; Reverses: 2024/03/04 Shop (2024/99/99)
+    Food                                           $-7
+    Assets:Bank                                     $7
+
+2024/03/04 Shop
+    ; Corrects: 2024/03/04 Shop (2024/99/99)
+    Fun  $1
+    Assets:Bank
+$ correct 5 --json < in
+{"note":"Nothing was changed."}
+{"error":{"code":"already-corrected","message":"This entry was reversed before, on line 23","hint":"Correct the entry that replaced it instead","file":null,"line":null,"context":null}}
+[exit 1]
+$ correct 9 --json < in
+{"note":"Nothing was changed."}
+{"error":{"code":"already-corrected","message":"This entry was reversed before, on line 23","hint":"Correct the entry that replaced it instead","file":null,"line":null,"context":null}}
+[exit 1]
+$ bal --flat --no-total
+                 $-3  Assets:Bank
+                  $3  Fun
+
+### reconcile knows which correction belongs to which
+>>> j
+2024/03/04 Shop
+    Food  $5
+    Assets:Bank
+
+2024/03/04 Shop
+    Food  $7
+    Assets:Bank
+>>> in
+2024/04/20 Shop
+    Fun  $7
+    Assets:Bank
+$ correct 5 < in
+Added 2024/04/20 Shop (line 9)
+Added 2024/04/20 Shop (line 14)
+New account: Fun
+[j is now]
+2024/03/04 Shop
+    Food  $5
+    Assets:Bank
+
+2024/03/04 Shop
+    Food  $7
+    Assets:Bank
+
+2024/04/20 Shop
+    ; Reverses: 2024/03/04 Shop
+    Food                                           $-7
+    Assets:Bank                                     $7
+
+2024/04/20 Shop
+    ; Corrects: 2024/03/04 Shop
+    Fun  $7
+    Assets:Bank
+>>> in
+2024/04/20 Shop
+    Food  $6
+    Assets:Bank
+$ correct 1 < in
+Added 2024/04/20 Shop (line 19)
+Added 2024/04/20 Shop (line 24)
+[j is now]
+2024/03/04 Shop
+    Food  $5
+    Assets:Bank
+
+2024/03/04 Shop
+    Food  $7
+    Assets:Bank
+
+2024/04/20 Shop
+    ; Reverses: 2024/03/04 Shop
+    Food                                           $-7
+    Assets:Bank                                     $7
+
+2024/04/20 Shop
+    ; Corrects: 2024/03/04 Shop
+    Fun  $7
+    Assets:Bank
+
+2024/04/20 Shop
+    ; Reverses: 2024/03/04 Shop
+    Food                                           $-5
+    Assets:Bank                                     $5
+
+2024/04/20 Shop
+    ; Corrects: 2024/03/04 Shop
+    Food  $6
+    Assets:Bank
+>>> rules
+account Assets:Bank
+columns date, payee, amount
+currency $
+skip 1
+>>> f
+date,payee,amount
+2024-03-04,SHOP,-6.00
+2024-03-04,SHOP,-7.00
+$ reconcile f --rules rules --balance -13 -e 2024/03/10
+2 of 2 bank rows are in the journal.
+Assets:Bank agrees with the bank: $-13.00. 6 newly marked as cleared.
+This counts 4 corrections dated 2024-03-10 or later. Without them, balance -e 2024-03-10 shows what Assets:Bank held before they were made
+[j is now]
+2024/03/04 Shop
+    Food  $5
+    * Assets:Bank
+
+2024/03/04 Shop
+    Food  $7
+    * Assets:Bank
+
+2024/04/20 Shop
+    ; Reverses: 2024/03/04 Shop
+    Food                                           $-7
+    * Assets:Bank                                   $7
+
+2024/04/20 Shop
+    ; Corrects: 2024/03/04 Shop
+    Fun  $7
+    * Assets:Bank
+
+2024/04/20 Shop
+    ; Reverses: 2024/03/04 Shop
+    Food                                           $-5
+    * Assets:Bank                                   $5
+
+2024/04/20 Shop
+    ; Corrects: 2024/03/04 Shop
+    Food  $6
+    * Assets:Bank
+
+### rows noted with a code are still known
+>>> j
+2024/03/04 * A
+    Assets:Bank  $-6.00  ; Import: 7b07f13fc9cb
+    Food
+>>> rules
+account Assets:Bank
+columns date, payee, amount
+currency $
+skip 1
+>>> f
+date,payee,amount
+2024-03-04,SHOP,-6.00
+2024-03-04,SHOP,-7.00
+$ import f --rules rules
+Added 2024/03/04 SHOP (line 5)
+New account: Expenses:Unknown
+1 new, 1 already imported, 0 held back.
+1 went to an Unknown account. To sort such payees by themselves, put "payee PATTERN" below "account NAME" in the journal.
+[j is now]
+2024/03/04 * A
+    Assets:Bank  $-6.00  ; Import: 7b07f13fc9cb
+    Food
+
+2024/03/04 * SHOP
+    Assets:Bank                                 $-7.00  ; Import: 2024-03-04 -7 SHOP
+    Expenses:Unknown
+$ import f --rules rules
+0 new, 2 already imported, 0 held back.
+
+### receipts that are missing, and shares nobody named
+>>> receipts.pdf
+x
+>>> j
+2024/01/01 Buy
+    Assets:Broker  10 ACME @ $5
+    Assets:Bank
+>>> in
+2024/02/01 Shop  ; File: receipts.pdf
+    Food  $4  ; file: receipts/b.pdf
+    Assets:Bank
+$ add --json < in
+{"saved":true,"added":[{"date":"2024-02-01","payee":"Shop","line":5}],"new_accounts":["Food"],"warnings":[{"code":"missing-file","message":"There is no file \"receipts/b.pdf\"","file":"j","line":5}]}
+[j is now]
+2024/01/01 Buy
+    Assets:Broker  10 ACME @ $5
+    Assets:Bank
+
+2024/02/01 Shop  ; File: receipts.pdf
+    Food  $4  ; file: receipts/b.pdf
+    Assets:Bank
+$ check --json
+{"warnings":[{"code":"missing-file","message":"There is no file \"receipts/b.pdf\"","file":"j","line":5}]}
+>>> in
+2024/03/01 Sell
+    Assets:Broker  -3 ACME @ $7
+    Assets:Bank
+$ add --json < in
+{"saved":true,"added":[{"date":"2024-03-01","payee":"Sell","line":9}],"new_accounts":[],"warnings":[{"code":"which-shares","message":"It does not say which ACME are sold, so there is no gain: use add --sell oldest, or name them","file":"j","line":9}]}
+[j is now]
+2024/01/01 Buy
+    Assets:Broker  10 ACME @ $5
+    Assets:Bank
+
+2024/02/01 Shop  ; File: receipts.pdf
+    Food  $4  ; file: receipts/b.pdf
+    Assets:Bank
+
+2024/03/01 Sell
+    Assets:Broker  -3 ACME @ $7
+    Assets:Bank
+>>> next
+2024/03/02 Sell
+    Assets:Broker  -5 ACME @ $7
+    Assets:Bank  $35
+    Income:Gains
+$ add --json --sell oldest < next
+{"note":"Nothing was added."}
+{"error":{"code":"unknown-shares","message":"Assets:Broker gave away 3 of ACME before without saying which, on 2024-03-01, so it is not known which are left","hint":"Correct the earlier sale so that it names its shares, as in -5 ACME {$10} [2024/01/31] @ $12","file":null,"line":null,"context":null}}
+[exit 1]
+>>> in
+2024/03/01 Sell
+    Assets:Broker  -3 ACME {$5} [2024/01/01] @ $7
+    Assets:Bank  $21
+    Income:Gains
+$ correct 8 < in
+Nothing was changed.
+Error: There is no entry on line 8 of "j"
+[exit 1]
+$ add --json --sell oldest < next
+{"note":"Nothing was added."}
+{"error":{"code":"unknown-shares","message":"Assets:Broker gave away 3 of ACME before without saying which, on 2024-03-01, so it is not known which are left","hint":"Correct the earlier sale so that it names its shares, as in -5 ACME {$10} [2024/01/31] @ $12","file":null,"line":null,"context":null}}
+[exit 1]
+$ bal Broker Gains
+              7 ACME  Assets:Broker
+$ add --sell oldest < next
+Nothing was added.
+Error: Assets:Broker gave away 3 of ACME before without saying which, on 2024-03-01, so it is not known which are left
+[exit 1]

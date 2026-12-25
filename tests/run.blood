@@ -41,7 +41,7 @@ pub fn Case.write(c: Case, dir: str) needs { std.sys.Fs } fails { std.sys.IoErro
 }
 
 /// Nothing of the machine that it runs on may show, such as its time zone or settings.
-pub fn ask(program: str, dir: str, args: [str], input: Option<Vec<u8>>) -> Answer needs { std.sys.Process } fails { std.sys.IoError } {
+pub fn ask(program: str, dir: str, args: [str], input: Option<Vec<u8>>) -> Answer needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let c = std.sys.command(program)
     for a in args { c.args.push(a.clone()) }
     c.cwd = dir.clone()
@@ -53,16 +53,18 @@ pub fn ask(program: str, dir: str, args: [str], input: Option<Vec<u8>>) -> Answe
     }
 }
 
-fn answer_of(c: std.sys.Command, input: Option<Vec<u8>>) -> Answer needs { std.sys.Process } fails { std.sys.IoError } {
+fn answer_of(c: std.sys.Command, input: Option<Vec<u8>>) -> Answer needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let run = c.clone()
     if input is .Some(text) {
-        let child = std.sys.spawn_stdin(c)?
-        // It may stop before it has read all.
-        let _ = try std.sys.PipeChild.write_all(mut child, text)
-        let o = std.sys.PipeChild.close(move child)?
-        return Answer { status: shown(o.status), out: std.bytes.of_str(o.stdout), err: std.bytes.of_str(o.stderr) }
+        // From a file, so that the time limit holds and nobody waits for the other to read.
+        let file = "${c.cwd}.in"
+        std.sys.Fs.write(file, text)?
+        run.program = "/bin/sh"
+        run.args = ["-c", "exec \"$$@\" < \"$$0\"", file, c.program.clone()]
+        for a in c.args { run.args.push(a.clone()) }
     }
     let all: Vec<std.sys.Command> = []
-    all.push(c.clone())
+    all.push(run)
     let done = std.sys.run_capture_batch(all, 1)?
     if done[0].spawn is .Some(e) { fail e.clone() }
     let o = done[0]
@@ -205,12 +207,12 @@ pub fn Place.get(p: Place, name: str) -> str needs { std.sys.Fs } fails { std.sy
 }
 
 /// Ask with words as a shell would take them.
-pub fn Place.say(p: Place, line: str) -> Said needs { std.sys.Process } fails { std.sys.IoError } { p.ask(words(line), "")? }
+pub fn Place.say(p: Place, line: str) -> Said needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } { p.ask(words(line), "")? }
 
 /// The same, with something on standard input.
-pub fn Place.feed(p: Place, line: str, input: str) -> Said needs { std.sys.Process } fails { std.sys.IoError } { p.ask(words(line), input)? }
+pub fn Place.feed(p: Place, line: str, input: str) -> Said needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } { p.ask(words(line), input)? }
 
-pub fn Place.ask(p: Place, args: [str], input: str) -> Said needs { std.sys.Process } fails { std.sys.IoError } {
+pub fn Place.ask(p: Place, args: [str], input: str) -> Said needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let all = p.before.clone()
     for a in args { all.push(a.clone()) }
     let a = ask(p.program, p.dir, all, if input.is_empty() { .None } else { .Some(std.bytes.of_str(input)) })?
@@ -292,3 +294,5 @@ pub fn unended(s: str) -> str {
     while n > 0 && s.byte(n - 1) == '\n' { n -= 1 }
     s[..n].clone()
 }
+
+pub fn after(s: str, at: str) -> str { if cut(s, at) is .Some(c) { c.1.clone() } else { "" } }

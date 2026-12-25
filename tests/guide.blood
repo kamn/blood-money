@@ -1,0 +1,50 @@
+// The journals and the questions in the guide work as they stand there.
+namespace whole
+
+/// The text of the first block with this name, after its three signs.
+fn block(guide: str, name: str) -> str { trial.before(trial.after(guide, "\n```$name\n"), "\n```") }
+
+fn guide(p: trial.Place) -> trial.Score needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let score = trial.Score { bad: [] }
+    let text = p.say("guide")?.out
+    for f in ["ledger money.ledger", "ledger opening.txt", "csv november.csv", "rules bank.rules"] {
+        score.check(!block(text, f).is_empty(), "there is no $f")
+        p.put(f.split(" ")[1], "${block(text, f)}\n")?
+    }
+    // What starts the books works, one line after the other.
+    let last: str = ""
+    for l in block(text, "sh").lines() {
+        if l.starts_with("export") { continue }
+        let line = trial.after(l, "blood-money ")
+        let input = if trial.cut(line, " < ") is .Some(c) { p.get(c.1)? } else { "" }
+        let a = p.feed("-f money.ledger ${trial.before(line, " < ")}", input)?
+        last = a.all()
+        score.check(a.ok && !last.contains("\"warning\"") && !last.contains("Unknown\""), "$l\n$last")
+        if line.contains("reconcile") { score.check(last.contains("\"agrees\":true,\"saved\":true"), "$l\n$last") }
+        if line.contains("import") { score.check(last.contains("\"to_unknown_accounts\":0,\"hint\":null"), "$l\n$last") }
+    }
+    score.check(last.contains("\"quantity\":\"1995.9"), "the last line\n$last")
+    let plan = p.say("-f money.ledger bal Checking --forecast 2027/02/01 --now 2026/12/01")?.all()
+    score.check(plan.contains("$$6495.90") && !plan.contains("Not in the forecast"), plan)
+
+    // All else that is shown of a journal can be read, and all questions work on it.
+    let j: str = ""
+    let blocks = text.split("\n```ledger\n")
+    for i in 1..blocks.len() { j.push("${trial.before(blocks[i], "\n```")}\n\n") }
+    score.same("other blocks", "${blocks.len() - 1}", "5")
+    p.put("j", "${j}2024/01/01 Broker\n    Assets:Broker  10 ABC @ $$5.00\n    Equity:Opening\naccount Income:Gains\n")?
+    let sold = p.feed("-f j add --sell oldest", "${block(text, "ledger sale")}\n")?.all()
+    score.check(sold.contains("Added"), sold)
+    score.check(p.say("-f j gains")?.out.contains("$$8"), "the gain")
+    score.check(p.say("-f j balance Broker -X $$")?.out.contains("$$48"), "the worth of the rest")
+    let asked: u64 = 0
+    for l in trial.before(trial.after(text, "\n## Read"), "\n## Write").lines() {
+        let line = if l.starts_with("| ") { trial.before(trial.after(l, "`"), "`") } else if l.starts_with("blood-money ") { trial.after(l, "blood-money ") } else { "" }
+        if line.is_empty() { continue }
+        asked += 1
+        let a = p.say("-f j $line")?
+        score.check(a.ok && !a.out.is_empty(), "$line\n${a.all()}")
+    }
+    score.same("questions", "$asked", "13")
+    score
+}

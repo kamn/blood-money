@@ -188,15 +188,15 @@ fn same(what: str, a: str, b: str) fails { Broken } {
     if a != b { fail Broken { why: "$what\n--- one\n$a\n--- other\n$b" } }
 }
 
-fn right(p: trial.Place, args: [str], input: str) -> str needs { std.sys.Process } fails { std.sys.IoError, Broken } {
+fn right(p: trial.Place, args: [str], input: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, Broken } {
     let a = p.ask(args, input)?
     if !a.ok { fail Broken { why: "${trial.quoted(args)} failed\n${a.err}" } }
     a.out
 }
 
-fn answer(p: trial.Place, line: str) -> str needs { std.sys.Process } fails { std.sys.IoError, Broken } { right(p, trial.words(line), "")? }
+fn answer(p: trial.Place, line: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, Broken } { right(p, trial.words(line), "")? }
 
-fn balance(p: trial.Place, more: [str]) -> Sums needs { std.sys.Process } fails { std.sys.IoError, Broken } {
+fn balance(p: trial.Place, more: [str]) -> Sums needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, Broken } {
     let args: Vec<str> = ["-f", "j", "bal", "--json"]
     for a in more { args.push(a.clone()) }
     let s = no_sums()
@@ -208,9 +208,9 @@ fn balance(p: trial.Place, more: [str]) -> Sums needs { std.sys.Process } fails 
     s
 }
 
-fn balances(p: trial.Place, line: str) -> str needs { std.sys.Process } fails { std.sys.IoError, Broken } { balance(p, trial.words(line))?.show() }
+fn balances(p: trial.Place, line: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, Broken } { balance(p, trial.words(line))?.show() }
 
-fn register(p: trial.Place, more: [str]) -> Vec<Line> needs { std.sys.Process } fails { std.sys.IoError, Broken } {
+fn register(p: trial.Place, more: [str]) -> Vec<Line> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, Broken } {
     let args: Vec<str> = ["-f", "j", "reg", "--json"]
     for a in more { args.push(a.clone()) }
     let out: Vec<Line> = []

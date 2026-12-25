@@ -104,7 +104,7 @@ fn compare_one(task: Task, run: u64, mut part: Part) needs { std.sys.Process, st
     }
 }
 
-fn answer(program: str, dir: str, c: trial.Case) -> trial.Answer needs { std.sys.Process } fails { std.sys.IoError } {
+fn answer(program: str, dir: str, c: trial.Case) -> trial.Answer needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let args: Vec<str> = ["--args-only", "--now", "2024/06/15", "-f", "j"]
     for a in c.args { args.push(a.clone()) }
     trial.ask(program, dir, args, c.input())?
