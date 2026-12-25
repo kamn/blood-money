@@ -2,4 +2,4 @@
 namespace money
 
 /// SHA-1 as lowercase hex.
-pub fn sha1_hex(data: [u8]) -> str { "" }
+pub fn sha1_hex(data: [u8]) -> str { std.enc.hex_str(std.crypto.sha1(data)) }
