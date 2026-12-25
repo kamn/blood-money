@@ -9,6 +9,7 @@ test "the mark for cleared keeps the amount where it is" {
     assert marked_text("  Assets:Bank") == "  * Assets:Bank"
     assert marked_text("  Assets:Bank    ") == "  * Assets:Bank  "
     assert marked_text("  ") == "  * "
+    assert marked_text("  ! ") == "  * "
 }
 
 priv fn free_entry(x: u32, day: i32, n: i64) -> BankEntry {
@@ -68,6 +69,12 @@ test "an opposite entry cancels what it takes back, or what stood in its place" 
     entries = [free_entry(0, 1, 5), free_entry(1, 1, -5), free_entry(2, 1, 7)]
     cancel_reversed(mut entries, c)
     assert entries[0].gone && entries[1].gone && !entries[2].gone
+    // Each reversal goes with its own correction, and other entries stay.
+    let two = Corrections { all: [], originals: [.None, .None] }
+    for (x, back, n) in [(1u32, true, 0u64), (2, false, 0), (4, true, 1), (5, false, 1)] { two.all.push(Correction { x, back, n }) }
+    entries = [free_entry(9, 1, -5), free_entry(2, 1, 5), free_entry(4, 1, -5), free_entry(5, 1, 5)]
+    cancel_reversed(mut entries, two)
+    assert !entries[0].gone && !entries[1].gone && entries[2].gone && entries[3].gone
     // In whatever order they stand.
     entries = [free_entry(1, 1, -5), free_entry(0, 1, 5)]
     cancel_reversed(mut entries, c)
@@ -218,7 +225,8 @@ test "a file before the journal, the bank second, and no end of the last line" {
     provide { std.sys.Host, std.os.Libc } {
         let j = "include cleared\n2024/03/05 Shop\n    Expenses:Food  $$20\n    Assets:Bank"
         assert bank_answer(j, "", "-15", [])? == "Assets:Bank agrees with the bank: $$-15. 1 newly marked as cleared.\nmarked 4"
-        let own = "2024/03/05 Shop\n    Expenses:Food  $$20\n    Assets:Bank\n"
+        // What is not real tells nothing about the currency.
+        let own = "2024/03/05 Shop\n    Expenses:Food  $$20\n    Assets:Bank\n2024/03/06 Aside\n    (Assets:Bank)  7 EUR\n"
         assert bank_answer(own, "", "-20", [])? == "Assets:Bank agrees with the bank: $$-20. 1 newly marked as cleared.\nmarked 3"
     }
 }
