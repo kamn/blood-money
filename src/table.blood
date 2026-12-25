@@ -27,7 +27,7 @@ pub enum Kind {
 }
 
 priv fn kind_named(s: str) -> Option<Kind> {
-    let s = s.trim_view()
+    let s = trim_white(s)
     for (names, kind) in [
         (["asset", "assets", "cash"], Kind.Asset), (["liability", "liabilities", "debt"], Kind.Liability),
         (["debts", "debts", "debts"], Kind.Liability), (["equity", "equity", "equity"], Kind.Equity),
@@ -45,7 +45,7 @@ pub fn kind_of(j: Journal, a: u32) -> Option<Kind> {
     let up: Option<u32> = .Some(a)
     while up is .Some(i) {
         for t in j.accounts[i].notes {
-            let note = j.s(t).trim_view()
+            let note = trim_white(j.s(t))
             if note.starts_with("type:") && kind_named(note[5..]) is .Some(k) { return .Some(k) }
         }
         up = j.accounts[i].parent
@@ -179,6 +179,7 @@ needs { std.sys.Stdio, std.sys.Env } fails { Fail } {
     let said: Map<str, u32> = Map.new()
     let row_of: Vec<u32> = Vec.filled(j.accounts.len(), NO_ROW)
     let rows: Vec<TableRow> = []
+    let raw = new_raw()
     for t in posts {
         let x = j.xacts[t.x]
         let p = j.posts[t.p]
@@ -200,7 +201,8 @@ needs { std.sys.Stdio, std.sys.Env } fails { Fail } {
             r = rows.len().to_u32()
             rows.push(TableRow { kind: if changes { .None } else { kind_of(j, p.acct) }, cells: Vec.from_fn(n) { _ => new_raw() } })
         }
-        rows[r].cells[at].plus(amounts.of(j, x, p, t.date)?)
+        amounts.put(j, x, p, t.date, mut raw)?
+        rows[r].cells[at].plus(raw)
     }
 
     let names: Vec<str> = match what {
@@ -331,15 +333,16 @@ pub fn text_table(
         let deep: u64 = if l.cells.is_empty() { 1 } else { 0 }
         for c in l.cells { deep = std.num.max(deep, c.len()) }
         for i in 0..deep {
-            let start = out.len()
-            justify(mut out, if i == 0 { l.name } else { "" }, first, false)
+            // The bar keeps the spaces after it.
+            let line = std.bytes.Bytes.new()
+            line.push_byte('|')
+            justify(mut line, if i == 0 { l.name } else { "" }, first, false)
             for c in 0..std.num.min(widths.len(), l.cells.len()) {
-                out.push_str("  ")
-                justify(mut out, if i < l.cells[c].len() { l.cells[c][i] } else { "" }, widths[c], true)
+                line.push_str("  ")
+                justify(mut line, if i < l.cells[c].len() { l.cells[c][i] } else { "" }, widths[c], true)
             }
-            let end = out.len()
-            while end > start && is_space(out.byte(end - 1)) { end -= 1 }
-            out.truncate(end)
+            let whole = line.to_str() ?? ""
+            out.push_str(trim_white(whole)[1..])
             out.push_byte('\n')
         }
     }
@@ -419,10 +422,12 @@ needs { std.sys.Stdio, std.sys.Env } fails { Fail } {
     }
     if o.period(j.now)?.step is .Some(_) { fail failed("other", "close takes one period at a time") }
     let sums = no_sums(j.accounts.len())
+    let raw = new_raw()
     for t in take_postings(j, f)? {
         let p = j.posts[t.p]
         if !p.has(VIRTUAL) && (kind_of(j, p.acct) is .Some(.Income | .Expense)) {
-            sums[p.acct].plus(amounts.of(j, j.xacts[t.x], p, t.date)?.sum)
+            amounts.put(j, j.xacts[t.x], p, t.date, mut raw)?
+            sums[p.acct].plus(raw.sum)
         }
     }
     let lines = std.bytes.Bytes.new()
