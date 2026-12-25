@@ -18,6 +18,7 @@ struct Task {
 
 struct Found {
     command: str
+    slow: bool
     dir: str
     case: trial.Case
 }
@@ -96,7 +97,7 @@ fn compare_one(task: Task, run: u64, mut part: Part) needs { std.sys.Process, st
         }
         let old = answer(task.old, dir, c)?
         if old.status == "0" { part.answered += 1 }
-        if new != old { part.found.push(Found { command: name, dir: dir.clone(), case: c }) }
+        if new != old { part.found.push(Found { command: name, slow: new.status == "too slow", dir: dir.clone(), case: c }) }
     }
 }
 
@@ -143,7 +144,7 @@ fn report(task: Task, parts: [Part]) -> u8 needs { std.sys.Process, std.sys.Fs, 
         for i in 0..most { if i < found.len() { show.push(found[i].clone()) } }
     }
     show.truncate(SHOWN)
-    let small = std.tasks.par_map(show) { f => trial.shrink(f.case.clone()) { c => differ(task, f.dir, c) } }
+    let small = std.tasks.par_map(show) { f => trial.shrink(f.case.clone(), if f.slow { 30 } else { 600 }) { c => differ(task, f.dir, c) } }
     for i in 0..small.len() {
         let c = small[i]
         c.write(show[i].dir)?

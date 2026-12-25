@@ -46,7 +46,14 @@ pub fn ask(program: str, dir: str, args: [str], input: Option<Vec<u8>>) -> Answe
     for a in args { c.args.push(a.clone()) }
     c.cwd = dir.clone()
     c.env = .Some(["TZ=UTC", "COLUMNS=80", "HOME=$dir", "PATH=/usr/bin:/bin"])
-    c.timeout_ns = 20_000_000_000
+    c.timeout_ns = 8_000_000_000
+    answer_of(c, input) catch {
+        std.sys.IoError { kind, .. } if kind is .TimedOut => Answer { status: "too slow", out: [], err: [] }
+        _ => ?
+    }
+}
+
+fn answer_of(c: std.sys.Command, input: Option<Vec<u8>>) -> Answer needs { std.sys.Process } fails { std.sys.IoError } {
     if input is .Some(text) {
         let child = std.sys.spawn_stdin(c)?
         // It may stop before it has read all.
@@ -55,7 +62,7 @@ pub fn ask(program: str, dir: str, args: [str], input: Option<Vec<u8>>) -> Answe
         return Answer { status: shown(o.status), out: std.bytes.of_str(o.stdout), err: std.bytes.of_str(o.stderr) }
     }
     let all: Vec<std.sys.Command> = []
-    all.push(c)
+    all.push(c.clone())
     let done = std.sys.run_capture_batch(all, 1)?
     if done[0].spawn is .Some(e) { fail e.clone() }
     let o = done[0]
@@ -71,8 +78,8 @@ fn shown(e: std.sys.Exit) -> str {
 }
 
 /// Leave out files, lines, parts of lines and arguments as long as it still fails.
-pub fn shrink(move c: Case, fails_still: Case -> bool) -> Case {
-    let tries: u64 = 600
+pub fn shrink(move c: Case, tries: u64, fails_still: Case -> bool) -> Case {
+    let tries = tries
     let better = true
     while better && tries > 0 {
         better = false
