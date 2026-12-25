@@ -1,5 +1,7 @@
 Package {
     name: "blood-money"
     entry: "money.main"
+    // For the owner of a file, which std.sys does not tell.
+    ffi: Ffi {}
     deps: [Dep { name: "regex", source: .Blood, caps: [] }]
 }

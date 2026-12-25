@@ -1,6 +1,6 @@
 // Compare with the bank, and mark what agrees.
 namespace money
 
-pub fn reconcile_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+pub fn reconcile_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host, std.os.Libc } fails { Fail } {
     fail failed("other", "not written yet")
 }

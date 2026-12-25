@@ -1,37 +1,682 @@
 // Add and correct entries, and save the journal so that nothing is lost.
 namespace money
 
-/// What a save did.
-pub struct Saved {
-    before: str
-    after: str
-    json: str
-    text: str
+/// Milliseconds to wait for standard input to begin.
+priv const PATIENCE: i32 = 10_000
+
+/// Without the spaces at its end, those of other scripts too.
+priv fn trim_tail(s: view str) -> view str {
+    let n = s.len()
+    loop {
+        n = s[0..n].trim_end_view().len()
+        if n == 0 { break }
+        let from = s.floor_char_boundary(n - 1)
+        if !std.text.is_whitespace(std.text.decode_char(s, from).c) { break }
+        n = from
+    }
+    s[0..n]
 }
 
+priv fn starts_with_digit(s: str) -> bool {
+    let b: [u8] = s
+    b.len() > 0 && b[0] >= '0' && b[0] <= '9'
+}
+
+/// Each dated entry of a text, without the space at line ends.
+priv fn each_entry(text: str, f: str -> () from { f }) {
+    let e: str = ""
+    let lines = std.text.lines_views(text)
+    for l in lines {
+        if starts_with_digit(l) {
+            if !e.is_empty() { f(e) }
+            e.clear()
+            e.push(trim_tail(l))
+        } else if !e.is_empty() && (l.starts_with(" ") || l.starts_with("\t")) && !trim_tail(l).is_empty() {
+            e.push("\n")
+            e.push(trim_tail(l))
+        } else if !e.is_empty() {
+            f(e)
+            e.clear()
+        }
+    }
+    if !e.is_empty() { f(e) }
+}
+
+priv fn entries_in(text: str) -> Vec<str> {
+    let all: Vec<str> = []
+    each_entry(text, { e => all.push(e.clone()) })
+    all
+}
+
+/// All of standard input. Agents often run commands with one that is open but never written to,
+/// so this does not wait for ever for a beginning.
+priv fn standard_input() -> Vec<u8> needs { std.os.Libc } fails { Fail } {
+    if std.os.term_poll(0, std.os.POLLIN, PATIENCE) == 0 {
+        fail failed("no-input", "Nothing came on standard input for ${PATIENCE / 1000} seconds. For no entries at all, end the command with \"< /dev/null\"")
+    }
+    let all = std.bytes.Bytes.new()
+    let input = std.os.from_raw(0)
+    let done = try { while all.read_from_fd(input, 65_536)? > 0 {} }
+    let _ = std.os.into_raw(move input)
+    // It may be closed.
+    if done is .Err(e) && e.code != std.os.EBADF { fail failed("file", "Cannot read standard input: ${os_error(e)}") }
+    std.bytes.Bytes.into_vec(move all)
+}
+
+priv struct NewEntries {
+    /// The text they are in.
+    text: Vec<u8>
+    all: Vec<str>
+}
+
+priv fn given_entries() -> NewEntries needs { std.os.Libc } fails { Fail } {
+    let new = standard_input()?
+    let given = text_of(new.clone())
+    let lines = std.text.lines_views(given)
+    for l in lines {
+        if l.starts_with(LOCK) { fail failed("not-an-entry", "Only dated entries can be saved, not \"$l\"") }
+    }
+    // Anything else, such as an open "comment", could change what other entries mean.
+    for l in lines {
+        if trim_tail(l).is_empty() || starts_with_digit(l) || " \t;#%|*".contains(l[0..l.floor_char_boundary(1)]) && l.byte(0) < 0x80 { continue }
+        fail failed("not-an-entry", "Only dated entries can be saved, not \"$l\"")
+    }
+    let all = entries_in(given)
+    if all.is_empty() && !trim_tail(given).is_empty() { fail failed("not-an-entry", "No entries on standard input") }
+    NewEntries { text: new, all }
+}
+
+pub fn add_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host, std.os.Libc } fails { Fail } {
+    if !o.args.is_empty() || std.sys.Stdio.is_tty(0) {
+        fail failed("other", "add takes no arguments: give it entries, as they are to stand in the journal, on standard input")
+    }
+    let given = given_entries()?
+    if given.all.is_empty() { fail failed("not-an-entry", "No entries on standard input") }
+
+    let target = Target.open(o)?
+    if o.get("sell") is .Some(how) {
+        given.text = pick_lots(o, target.old, given.text, how)?
+        given.all = entries_in(text_of(given.text.clone()))
+    }
+    let wanted: Set<str> = []
+    for e in given.all { let _ = wanted.insert(e.clone()) }
+    let there: Set<str> = []
+    each_entry(text_of(target.old.clone()), { e => if wanted.contains(e) { let _ = there.insert(e.clone()) } })
+
+    let is_there = there.contains(given.all[0])
+    let repeated: Vec<u64> = []
+    for i in 0..given.all.len() {
+        if !there.insert(given.all[i].clone()) { repeated.push(i) }
+    }
+    if repeated.len() == given.all.len() && is_there {
+        let note = "Already in the journal, nothing to add. If this happened twice, tell them apart with a (code) or a note."
+        out.push_str(if o.has("json") { "{${no_save().json()},\"note\":${quoted(note)}}\n" } else { "$note\n" })
+        return
+    }
+    if !repeated.is_empty() {
+        fail failed("repeated-entry", "This entry is a repeat, while others are new. If it happened twice, tell them apart with a (code) or a note:\n${given.all[repeated[0]]}")
+    }
+    let saved = target.save(o, given.text, given.all.len(), true, { _, _ => {} })?
+    saved.show(o, mut out)
+}
+
+pub struct SavedEntry {
+    date: Date
+    payee: str
+    line: u32
+}
+
+/// What was saved, or would be with --dry-run.
+@derive(Default)
+pub struct Saved {
+    added: Vec<SavedEntry>
+    new_accounts: Vec<str>
+    warnings: Vec<Warning>
+    done: bool
+}
+
+pub fn no_save() -> Saved { Saved { added: [], new_accounts: [], warnings: [], done: false } }
+
+/// The fields of an object.
+pub fn Saved.json(s: Saved) -> str {
+    let added = [("{\"date\":\"${iso(e.date)}\",\"payee\":${quoted(e.payee)},\"line\":${e.line}}") for e in s.added]
+    let accounts = [quoted(a) for a in s.new_accounts]
+    let warnings = [w.json() for w in s.warnings]
+    "\"saved\":${s.done},\"added\":${json_list(added)},\"new_accounts\":${json_list(accounts)},\"warnings\":${json_list(warnings)}"
+}
+
+pub fn Saved.show(s: Saved, o: Options, mut out: std.bytes.Bytes) {
+    if o.has("json") {
+        out.push_str("{${s.json()}}\n")
+        return
+    }
+    if s.done {
+        for e in s.added { out.push_str("Added ${written(e.date)} ${e.payee} (line ${e.line})\n") }
+        for a in s.new_accounts { out.push_str("New account: $a\n") }
+    } else {
+        out.push_str("Correct, but not added (--dry-run).\n")
+    }
+    for w in s.warnings { out.push_str("Look again at ${w.text()}\n") }
+}
+
+// --- correct ------------------------------------------------------------------
+
+/// Marks an entry that takes back another.
 pub const REVERSES: str = "Reverses"
 
+/// Marks an entry in the place of another.
 pub const CORRECTS: str = "Corrects"
 
-/// A text that can stand in a note, on one line.
-pub fn in_note(s: str) -> str { "" }
+/// Text that is safe in a note, where brackets can hold dates.
+pub fn in_note(s: str) -> str { s.replace("[", "(").replace("]", ")") }
 
-/// The short name of an entry, from what it says.
-pub fn entry_name(j: Journal, x: Xact) -> str { "" }
+/// What the tags call an entry: its day and payee. Which of several is meant shows from the amounts.
+pub fn entry_name(j: Journal, x: Xact) -> str {
+    let name = in_note("${written(x.date)} ${j.s(x.payee)}")
+    trim_tail(name).to_owned()
+}
 
-pub fn old_name(j: Journal, x: Xact) -> str { "" }
+/// What they were called at first. ponytail: only for journals with such tags, drop it one day.
+pub fn old_name(j: Journal, x: Xact) -> str {
+    let s: str = ""
+    for c in j.s(x.text).chars() {
+        let n: u32 = c
+        if n == '*' || n == '!' || std.text.is_whitespace(c) { continue }
+        s.push_scalar(c)
+    }
+    let hex = sha1_hex(s)
+    clip(hex, 8).to_owned()
+}
 
-/// Lines of the journal to change: so many bytes from the start of one on, which must be `old`, become `new`.
+/// An account, and what it gets of each commodity.
+priv struct NamedEffect {
+    account: str
+    sum: str
+}
+
+/// By names, as accounts and commodities have other numbers in another reading.
+priv fn named_effects(j: Journal, all: Vec<Effect>) -> Vec<NamedEffect> {
+    let out: Vec<NamedEffect> = []
+    for e in all {
+        let parts: Vec<str> = []
+        for a in e.sum { parts.push("${a.n.key()} ${j.comms.info(a.c).symbol}") }
+        parts.sort()
+        out.push(NamedEffect { account: j.accounts[e.acct].name.clone(), sum: std.text.join(parts, "\n") })
+    }
+    out
+}
+
+/// The first account of `a` that has another sum in `b`.
+priv fn first_difference(a: Vec<NamedEffect>, b: Vec<NamedEffect>) -> Option<str> {
+    for x in a {
+        let same = false
+        for y in b {
+            if x.account == y.account { same = x.sum == y.sum }
+        }
+        if !same { return .Some(x.account.clone()) }
+    }
+    .None
+}
+
+/// The entry that takes back `x`, on the given day.
+priv fn reversal(j: Journal, x: Xact, day: str) -> str {
+    let mark = match x.state {
+        .Cleared => "* ",
+        .Pending => "! ",
+        .None => "",
+    }
+    let s = "$day $mark${j.s(x.payee)}\n    ; $REVERSES: ${entry_name(j, x)}\n"
+    for i in x.first..x.end {
+        let p = j.posts[i]
+        // Not what rules added, as they do it again.
+        if p.has(GENERATED) || p.amount.is_zero() { continue }
+        let a = std.bytes.Bytes.new()
+        a.push_str(j.comms.full(p.amount.neg(), p.comm))
+        let has_lot = false
+        if p.extra is .Some(e) {
+            if e.view().lot is .Some(lot) {
+                write_written_lot(mut a, j.comms, lot, .None)
+                has_lot = true
+            }
+        }
+        if !has_lot && p.has(LEFT_OUT | FURTHER) { j.comms.write_lot(mut a, p.comm) }
+        let amount = a.to_str() ?? ""
+        let account = j.shown_account(p)
+        s.push("    $account")
+        for _ in std.text.char_count(account)..34 { s.push(" ") }
+        s.push("  ")
+        for _ in std.text.char_count(amount)..14 { s.push(" ") }
+        s.push(amount)
+        if p.extra is .Some(e) {
+            if e.view().rate is .Some(r) {
+                let total = if r.total { r.n.clone() } else { r.n.mul(p.amount.abs()) }
+                s.push(" @@ ${j.comms.full(total, r.c)}")
+            }
+        }
+        s.push("\n")
+    }
+    s
+}
+
+priv fn line_number(s: str) -> Option<u32> {
+    let digits: view str = if s.starts_with("+") { s[1..] } else { s[0..] }
+    let b: [u8] = digits
+    for c in b {
+        if c < '0' || c > '9' { return .None }
+    }
+    let n = std.num.parse_u64(digits) ?? std.u64.MAX
+    if n <= std.u32.MAX.to_u64() { .Some(n.to_u32()) } else { .None }
+}
+
+/// `correct LINE`: take back an entry with an opposite one, and add what is on
+/// standard input in its place. The old one stays, for all to see.
+pub fn correct_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host, std.os.Libc } fails { Fail } {
+    if o.has("sell") { fail failed("other", "--sell works with add, not with correct: name the shares in the entry") }
+    if o.args.len() != 1 {
+        fail failed("other", "correct takes the line of the entry, as add and register --json show it, and what replaces it on standard input")
+    }
+    let at = o.args[0].clone()
+    let wanted: Vec<str> = if std.sys.Stdio.is_tty(0) { [] } else { given_entries()?.all }
+    let target = Target.open(o)?
+    let j = read_journal(o, .Some(target.old.clone()))?
+    let file = target.name.clone()
+    let number = at.clone()
+    if (try std.text.rfind(at, ":")) is .Ok(i) {
+        file = full_path(at[0..i])
+        number = at[i + 1..].clone()
+    }
+    let .Some(line) = line_number(number) else { fail failed("other", "\"$at\" is not a line, such as 45 or 2024.ledger:45") }
+    let found: Option<u64> = .None
+    for i in 0..j.xacts.len() {
+        let x = j.xacts[i]
+        if line >= x.line && line <= x.last_line && j.files[x.file].path == file {
+            found = .Some(i)
+            break
+        }
+    }
+    let .Some(which) = found else { fail failed("other", "There is no entry on line $line of \"$file\"") }
+    let x = j.xacts[which]
+    let id = entry_name(j, x)
+    let old = old_name(j, x)
+    let now = effect(j, x)
+    let back = opposite(j, x)
+    // There may be two of the same, and then both can be wrong.
+    let same: u64 = 0
+    let reversed: Vec<u32> = []
+    for other in j.xacts {
+        if other.date == x.date && j.s(other.payee) == j.s(x.payee) && effect(j, other) == now { same += 1 }
+        if j.tag(REVERSES, other, .None) is .Some(t) {
+            if (j.s(t) == id || j.s(t) == old) && effect(j, other) == back { reversed.push(other.line) }
+        }
+    }
+    if reversed.len() >= same { fail failed("already-corrected", "This entry was reversed before, on line ${reversed[0]}") }
+
+    // On the day of what replaces it, so that no other period changes. If nothing does, on its own day, as if it
+    // had never been there, or today if that day is locked.
+    let day: str = if !wanted.is_empty() {
+        let b: [u8] = wanted[0]
+        let n: u64 = 0
+        while n < b.len() && b[n] != ' ' && b[n] != '\t' && b[n] != '=' && b[n] != '\n' { n += 1 }
+        wanted[0][0..n].clone()
+    } else {
+        written(if is_locked(j, locked_until(target.old)?, x) { j.now.today } else { x.date })
+    }
+    let new = reversal(j, x, day)
+    for e in wanted {
+        let end = e.find("\n") ?? e.len()
+        new.push("\n${e[0..end]}")
+        if end < e.len() { new.push("\n    ; $CORRECTS: $id${e[end..]}") }
+        new.push("\n")
+    }
+    let before = named_effects(j, back)
+    let saved = target.save(o, std.bytes.of_str(new), 1 + wanted.len(), true, { k, added =>
+        let after = named_effects(k, effect(k, k.xacts[added[0]]))
+        let odd = first_difference(before, after)
+        if odd is .None { odd = first_difference(after, before) }
+        if odd is .Some(a) {
+            fail failed("other", "The opposite entry would not leave $a as it was before: write one yourself, and use add")
+        }
+    })?
+    if !saved.done && !o.has("json") { out.push_str(new) }
+    saved.show(o, mut out)
+}
+
+// --- saving -------------------------------------------------------------------
+
+/// What a failed call to the system says.
+pub fn os_error(e: std.os.Errno) -> str { "${e.message()} (os error ${e.code})" }
+
+/// The journal file, locked until the program ends, so that two at once cannot check against the
+/// same text.
+pub struct Target {
+    name: str
+    /// The file itself, if the name is a link to it.
+    to: std.path.OsPath
+    /// Its folder is locked as well, as a save puts another file in place of the locked one, by way of
+    /// files beside it. Nothing where the system cannot do that.
+    folder: Option<i32>
+    /// The file as it was before it was read.
+    was: std.sys.CStat
+    old: Vec<u8>
+}
+
+/// Lines of the journal to change: from the start of one on, `old` becomes `new`.
 pub struct Edit {
     at: u64
     old: Vec<u8>
     new: Vec<u8>
 }
 
-pub fn add_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
-    fail failed("other", "not written yet")
+/// A program can be started with its standard output or error closed. What it opens next must not
+/// take their place, or messages would go into the journal.
+priv fn fill_standard_streams() needs { std.os.Libc } fails { std.os.Errno } {
+    loop {
+        let fd = std.os.open_bytes("/dev/null", std.os.O_RDWR, 0)?
+        let raw = std.os.into_raw(move fd)
+        if raw > 2 {
+            std.os.close_quiet(std.os.from_raw(raw))
+            return
+        }
+    }
 }
 
-pub fn correct_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
-    fail failed("other", "not written yet")
+priv fn locked_folder(of: std.path.OsPath) -> Option<i32> needs { std.os.Libc } {
+    let dir = std.path.OsPath.from_bytes(of.parent() ?? b".")
+    let fd = std.os.open_bytes(dir.view_of(), std.os.O_RDONLY, 0) catch { _ => return .None }
+    if (try std.os.flock(fd, .Exclusive)) is .Err(_) {
+        std.os.close_quiet(move fd)
+        return .None
+    }
+    .Some(std.os.into_raw(move fd))
+}
+
+priv fn is_same_file(a: std.sys.CStat, b: std.sys.CStat) -> bool { std.sys.stat_ino(a) == std.sys.stat_ino(b) }
+
+/// The text of a file, once it is locked, and what the file was before it was read. Nothing if
+/// another one has taken its place, as whoever had the lock may have done.
+priv struct LockedText {
+    was: std.sys.CStat
+    text: Vec<u8>
+}
+
+priv fn read_locked(to: std.path.OsPath) -> Option<LockedText> needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = std.os.open_bytes(to.view_of(), std.os.O_RDWR | std.os.O_APPEND, 0)?
+    errdefer std.os.close_quiet(move fd)
+    std.os.flock(fd, .Exclusive)?
+    let was = fd.fstat()?
+    if !is_same_file(std.os.stat_bytes(to.view_of())?, was) {
+        std.os.close_quiet(move fd)
+        return .None
+    }
+    let text = std.bytes.Bytes.with_capacity(std.sys.stat_size(was).to_u64() + 1)
+    while text.read_from_fd(fd, 1)? > 0 {}
+    // It stays open, and so locked.
+    let _ = std.os.into_raw(move fd)
+    .Some(LockedText { was, text: std.bytes.Bytes.into_vec(move text) })
+}
+
+pub fn Target.open(o: Options) -> Target needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { Fail } {
+    if o.files.is_empty() { fail failed("no-journal", "No journal file: name it with -f FILE, or in LEDGER_FILE") }
+    if o.files.len() > 1 || o.files[0] == "-" { fail failed("other", "This needs exactly one journal file (use -f)") }
+    let name = full_path(o.files[0])
+    try { open_target(name)? } catch {
+        // Not made here, as a slip in the name would start another journal.
+        std.os.Errno { code } if code == std.os.ENOENT => {
+            fail failed("file", "There is no journal \"$name\". To start one, make an empty file of that name")
+        }
+        std.os.Errno { code } => fail failed("file", "Cannot add to \"$name\": ${os_error(std.os.Errno { code })}"),
+    }
+}
+
+pub fn open_target(name: str) -> Target needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.os.Errno } {
+    fill_standard_streams()?
+    let to = path_of(name)
+    // ponytail: a link whose name or target is no UTF-8 is not followed, and what is behind it is written in place.
+    let is_link = !is_same_file(std.os.lstat_bytes(to.view_of())?, std.os.stat_bytes(to.view_of())?)
+    if std.bytes.is_valid_utf8(to.view_of()) && (try std.sys.Fs.resolve(name)) is .Ok(real) {
+        to = std.path.OsPath.from_str(real)
+        is_link = false
+    }
+    let folder = if is_link { Option<i32>.None } else { locked_folder(to) }
+    let waited = false
+    loop {
+        let .Some(file) = read_locked(to)? else { continue }
+        // Some editors empty the file before they write it.
+        if file.text.is_empty() && !waited {
+            waited = true
+            let age = std.sys.Clock.wall().ns - std.sys.stat_meta(file.was).modified.ns
+            if age >= 0 && age < 2_000_000_000 {
+                std.sys.Clock.sleep(std.time.millis(50))
+                continue
+            }
+        }
+        return Target { name: name.clone(), to, folder, was: file.was, old: file.text }
+    }
+}
+
+/// Append entries if the journal is right with them and `check` agrees, which gets them by their places.
+pub fn Target.save(t: Target, o: Options, new: [u8], count: u64, only_known: bool, check: (Journal, Vec<u32>) -> () from { check } fails E) -> Saved
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { Fail, E } {
+    let size = t.old.len()
+    let more = std.bytes.Bytes.new()
+    if size > 0 { more.push_str(if t.old[size - 1] == '\n' { "\n" } else { "\n\n" }) }
+    more.push_bytes(std.bytes.trim_ascii_end(new))
+    more.push_byte('\n')
+    let first_line: u64 = 1
+    for c in t.old {
+        if c == '\n' { first_line += 1 }
+    }
+    if size > 0 && t.old[size - 1] != '\n' { first_line += 1 }
+    let j = read_journal(o, .Some(joined(t.old, more)))?
+
+    let added: Vec<u32> = []
+    let before: Vec<u32> = []
+    for i in 0..j.xacts.len() {
+        let x = j.xacts[i]
+        // What is included has a number above zero.
+        if x.file == 0 && x.line >= first_line { added.push(i.to_u32()) } else { before.push(i.to_u32()) }
+    }
+    if added.len() != count { fail failed("not-an-entry", "Only ${added.len()} of $count entries would be read") }
+    check(j, added)?
+    refuse_locked(j, locked_until(t.old)?, added)?
+    for i in added {
+        let x = j.xacts[i]
+        if no_rate(j, x) is .Some(why) { fail failed("no-rate", "${iso(x.date)} ${j.s(x.payee)}: $why") }
+    }
+    // Worth a look: a misspelt account is a new account. Where accounts are declared, a new one must be, too.
+    let known: Vec<bool> = Vec.filled(j.accounts.len(), false)
+    let some_declared = false
+    for i in 0..j.accounts.len() {
+        if j.accounts[i].declared {
+            known[i] = true
+            some_declared = true
+        }
+    }
+    for i in before {
+        for p in j.xacts[i].first..j.xacts[i].end { known[j.posts[p].acct] = true }
+    }
+    let fresh: Vec<u32> = []
+    for i in added {
+        for p in j.xacts[i].first..j.xacts[i].end {
+            let a = j.posts[p].acct
+            if !known[a] { fresh.push(a) }
+            known[a] = true
+        }
+    }
+    if only_known && some_declared && !fresh.is_empty() {
+        let name = j.accounts[fresh[0]].name.clone()
+        fail failed("unknown-account", "Unknown account '$name': correct it, or declare it in the journal with \"account $name\"")
+    }
+    let saved = no_save()
+    for i in added {
+        let x = j.xacts[i]
+        saved.added.push(SavedEntry { date: x.date, payee: j.s(x.payee).to_owned(), line: x.line })
+    }
+    for a in fresh { saved.new_accounts.push(j.accounts[a].name.clone()) }
+    saved.warnings = warnings_of(j, before, added, fresh)
+    if !o.has("dry-run") {
+        t.write(more, size)?
+        saved.done = true
+    }
+    saved
+}
+
+/// Replace some lines, in the order of the text, if the journal is right with that and `check` agrees. The answer is
+/// whether it was done.
+pub fn Target.edit(t: Target, o: Options, lines: Vec<Edit>, check: Journal -> () from { check } fails E) -> bool
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { Fail, E } {
+    let old: [u8] = t.old
+    let from = if lines.is_empty() { old.len() } else { lines[0].at }
+    let more = std.bytes.Bytes.new()
+    let done = from
+    for l in lines {
+        more.push_bytes(old[done..l.at])
+        more.push_bytes(l.new)
+        done = l.at + l.old.len()
+    }
+    more.push_bytes(old[done..])
+    check(read_journal(o, .Some(joined(old[0..from], more)))?)?
+    if o.has("dry-run") || lines.is_empty() { return false }
+    t.write(more, from)?
+    true
+}
+
+priv fn joined(a: [u8], b: [u8]) -> Vec<u8> {
+    let all = std.bytes.Bytes.with_capacity(a.len() + b.len())
+    all.push_bytes(a)
+    all.push_bytes(b)
+    std.bytes.Bytes.into_vec(move all)
+}
+
+/// Put `more` in place of all that the journal has after `from`. The new text is made ready in a file beside it,
+/// which then takes its name: a crash of the computer leaves one or the other.
+pub fn Target.write(t: Target, more: [u8], from: u64) needs { std.os.Libc } fails { Fail } {
+    let leaf = std.bytes.Bytes.new()
+    leaf.push_byte('.')
+    leaf.push_bytes(t.to.file_name() ?? [])
+    leaf.push_str(".blood-money")
+    let dir = std.path.OsPath.from_bytes(t.to.parent() ?? [])
+    let beside = dir.join(leaf)
+    leaf.push_str("-old")
+    let aside = dir.join(leaf)
+    try {
+        t.write_beside(beside, aside, more, from) catch {
+            e => {
+                let _ = try std.os.unlink_bytes(beside.view_of())
+                fail e
+            }
+        }
+    } catch {
+        std.os.Errno { code } if code == std.os.EACCES || code == std.os.EPERM || code == std.os.EROFS || code == std.os.EBUSY || code == std.os.EXDEV => {
+            t.write_in_place(more, from) catch {
+                std.os.Errno { code } => fail t.unsaved(os_error(std.os.Errno { code })),
+                f => fail f,
+            }
+        }
+        std.os.Errno { code } => fail t.unsaved(os_error(std.os.Errno { code })),
+        f => fail f,
+    }
+}
+
+priv fn Target.unsaved(t: Target, why: str) -> Fail { failed("file", "Cannot change \"${t.name}\": $why") }
+
+/// Fails if something that takes no lock has changed this file since it was read.
+priv fn Target.unchanged(t: Target, now: std.sys.CStat) fails { Fail } {
+    let a = std.sys.stat_meta(now)
+    let b = std.sys.stat_meta(t.was)
+    if a.inode != b.inode || a.len != b.len || a.modified != b.modified {
+        fail t.unsaved("it was changed by something else in this moment, so try again")
+    }
+}
+
+priv fn Target.write_beside(t: Target, beside: std.path.OsPath, aside: std.path.OsPath, more: [u8], from: u64)
+needs { std.os.Libc } fails { std.os.Errno, Fail } {
+    let to: [u8] = t.to.view_of()
+    let .Some(folder) = t.folder else { fail std.os.Errno { code: std.os.EXDEV } }
+    // What a crash has left.
+    unlink_left(beside)?
+    unlink_left(aside)?
+    // Another name of the file, or its owner, would be lost.
+    if std.sys.stat_nlink(std.os.stat_bytes(to)?) > 1 { fail std.os.Errno { code: std.os.EXDEV } }
+    t.copy_with(beside, more, from)?
+    // What an editor saves in the meantime is not lost: the old file is kept until it is
+    // clear that nothing was written to it up to the moment when it was replaced.
+    t.unchanged(std.os.stat_bytes(to)?)?
+    // Not every disk has such second names.
+    let kept = (try std.os.link_bytes(to, aside.view_of())) is .Ok(_)
+    std.os.rename_bytes(beside.view_of(), to)?
+    // The name is on the disk as well, where the system can do that.
+    let dir = std.os.from_raw(folder)
+    let _ = try std.os.sync(dir)
+    let _ = std.os.into_raw(move dir)
+    // The last look is as late as can be, for one who had opened the old file by then.
+    if kept {
+        let now = std.os.stat_bytes(aside.view_of())?
+        t.unchanged(now) catch {
+            f => {
+                std.os.rename_bytes(aside.view_of(), to)?
+                fail f
+            }
+        }
+        let _ = try std.os.unlink_bytes(aside.view_of())
+    }
+}
+
+priv fn unlink_left(path: std.path.OsPath) needs { std.os.Libc } fails { std.os.Errno } {
+    std.os.unlink_bytes(path.view_of()) catch { std.os.Errno { code } => if code != std.os.ENOENT { fail std.os.Errno { code } } }
+}
+
+/// A copy of the journal with `more` after `from`, safe on the disk.
+priv fn Target.copy_with(t: Target, beside: std.path.OsPath, more: [u8], from: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    let is_cloned = false
+    // A clone has the same permissions, and the system makes it without writing the text again.
+    if (try std.text.from_utf8_slice(beside.view_of())) is .Ok(path) {
+        let source = std.os.open_bytes(t.to.view_of(), std.os.O_RDONLY, 0)?
+        defer std.os.close_quiet(move source)
+        is_cloned = std.os.clone_file_fd_to_path(source, path)?
+    }
+    let mode = (std.sys.stat_mode(t.was) & 0o7777).to_u32()
+    let how = if is_cloned { std.os.O_WRONLY } else { std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL }
+    let fd = std.os.open_bytes(beside.view_of(), how, mode)?
+    defer std.os.close_quiet(move fd)
+    let made = fd.fstat()?
+    if std.sys.stat_uid(made) != std.sys.stat_uid(t.was) || std.sys.stat_gid(made) != std.sys.stat_gid(t.was) {
+        fail std.os.Errno { code: std.os.EXDEV }
+    }
+    if !is_cloned {
+        std.os.fchmod(fd.borrow().raw_fd(), mode)?
+        write_at(fd, t.old.view_of()[0..from], 0)?
+    }
+    put_text(mut fd, more, from)?
+}
+
+/// ponytail: for a file with several names or another owner, or in a folder that takes no new file. If
+/// the computer crashes within this, what stands after `from` may be damaged.
+priv fn Target.write_in_place(t: Target, more: [u8], from: u64) needs { std.os.Libc } fails { std.os.Errno, Fail } {
+    let fd = std.os.open_bytes(t.to.view_of(), std.os.O_WRONLY, 0)?
+    defer std.os.close_quiet(move fd)
+    t.unchanged(fd.fstat()?)?
+    put_text(mut fd, more, from) catch {
+        e => {
+            // Such as a full disk: there was room for what was there.
+            let _ = try put_text(mut fd, t.old.view_of()[from..], from)
+            fail e
+        }
+    }
+}
+
+priv fn write_at(fd: std.os.Fd, all: [u8], from: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    let done: u64 = 0
+    while done < all.len() {
+        let n = fd.pwrite(all[done..], from + done)?
+        if n == 0 { fail std.os.Errno { code: std.os.EIO } }
+        done += n
+    }
+}
+
+/// Write this from there on, as the end of the file, and wait until it is on the disk.
+priv fn put_text(mut fd: std.os.Fd, all: [u8], from: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    write_at(fd, all, from)?
+    std.os.ftruncate(mut fd, from + all.len())?
+    std.os.sync(fd)?
 }

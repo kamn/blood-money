@@ -6,6 +6,6 @@ pub const IMPORT_TAG: str = "Import"
 /// How far apart the two sides of a transfer, or our date and the bank's, may be.
 pub const DAYS_APART: i32 = 5
 
-pub fn import_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+pub fn import_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host, std.os.Libc } fails { Fail } {
     fail failed("other", "not written yet")
 }

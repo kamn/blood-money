@@ -644,6 +644,6 @@ pub fn is_locked(j: Journal, lock: Option<Date>, x: Xact) -> bool {
     if lock is .Some(l) { first_day(j, x) <= l } else { false }
 }
 
-pub fn lock_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+pub fn lock_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host, std.os.Libc } fails { Fail } {
     fail failed("other", "not written yet")
 }
