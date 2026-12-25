@@ -69,3 +69,9 @@ priv fn any_num(mut r: std.rand.Rng) -> Num {
     for _ in 0..1 + r.below(most) { digits.push('0' + r.below(10).to_u8()) }
     num_of_digits(digits, r.below(digits.len() + 3), r.below(2) == 0)
 }
+
+test "a sum that fits keeps its places, though a part of it does not fit" {
+    let sum = Num.Dec(93, 0).add(Num.Dec(-9_000_000_000_000_000_000, 17))
+    assert (sum.places() ?? 0) == 17
+    assert sum.cmp(whole_num(3)) is .Equal
+}

@@ -154,6 +154,10 @@ priv fn scaled(n: i64, by: u8) -> Option<i64> {
     (try n.checked_mul(TEN[by])).ok()
 }
 
+priv fn big_units(n: i64, by: u8) -> std.bigint.BigInt {
+    std.bigint.BigInt.from_i64(n).mul(std.bigint.BigInt.from_i64(TEN[by]))
+}
+
 pub fn Num.add(a: Num, b: Num) -> Num {
     if a is .Dec(x, p) && b is .Dec(y, q) {
         let most = if p > q { p } else { q }
@@ -162,6 +166,10 @@ pub fn Num.add(a: Num, b: Num) -> Num {
             // The lowest one has no opposite.
             if sum is .Some(n) && n != std.i64.MIN { return Num.Dec(n, most) }
         }
+        // The sum can fit where a part of it does not.
+        let sum = big_units(x, most - p).add(big_units(y, most - q))
+        let small = (try sum.to_i64_checked()).ok()
+        if small is .Some(n) && n != std.i64.MIN { return Num.Dec(n, most) }
     }
     let l = num_parts(a)
     let r = num_parts(b)
