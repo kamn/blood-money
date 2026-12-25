@@ -210,3 +210,12 @@ test "envelopes keep what is left" {
         assert shown == "Envelopes, 2024-02\n               Before  Added  Spent  Left\nExpenses:Food     $50   $400   $420   $30\nTotal             $50   $400   $420   $30\nSpent without an envelope: $7\n"
     }
 }
+
+test "what is owned and owed, earned and spent" {
+    let s = "2024/01/05 p\n    Assets:Bank  $100\n    Income:Pay\n\n2024/02/03 p\n    Expenses:Food  $30\n    Liabilities:Card  $-20\n    Assets:Bank\n"
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        assert table_of(s, ["bs", "-M"])? == "                    2024-01-31  2024-02-29\nAssets\n  Assets:Bank             $100         $90\n  Total                   $100         $90\nLiabilities\n  Liabilities:Card           0         $20\n  Total                      0         $20\nNet                       $100         $70\n"
+        assert table_of(s, ["is", "-M"])? == "                 2024-01  2024-02  Total\nIncome\n  Income:Pay        $100        0   $100\n  Total             $100        0   $100\nExpenses\n  Expenses:Food        0      $30    $30\n  Total                0      $30    $30\nNet                 $100     $-30    $70\n"
+        assert table_of(s, ["is", "-p", "2024", "--json"])? == "{\"report\":\"incomestatement\",\n\"periods\":[{\"first_day\":\"2024-01-01\",\"last_day\":\"2024-12-31\"}],\n\"sections\":[\n{\"name\":\"Income\",\"accounts\":[\n  {\"account\":\"Income:Pay\",\"amounts\":[[{\"commodity\":\"$\",\"quantity\":\"100\"}]]}],\n \"sum\":{\"amounts\":[[{\"commodity\":\"$\",\"quantity\":\"100\"}]]}},\n{\"name\":\"Expenses\",\"accounts\":[\n  {\"account\":\"Expenses:Food\",\"amounts\":[[{\"commodity\":\"$\",\"quantity\":\"30\"}]]}],\n \"sum\":{\"amounts\":[[{\"commodity\":\"$\",\"quantity\":\"30\"}]]}}],\n\"net\":{\"amounts\":[[{\"commodity\":\"$\",\"quantity\":\"70\"}]]},\n\"left_out\":[]}\n"
+    }
+}
