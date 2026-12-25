@@ -54,19 +54,50 @@ test "amounts have one order" {
     let r = std.rand.seeded(7)
     let k = Comms.new()
     let of: Vec<Comm> = [k.of("B"), k.of("A"), k.of("C")]
+    // The same symbol, as a lot.
+    of.push(k.with_lot(of[1], Lot { price: .Some(Amount { n: whole_num(2), c: of[0] }) }))
     let sums: Vec<Vec<Amount>> = []
-    for _ in 0..60 {
+    for i in 0..60 {
         let s = Sum.new()
-        for _ in 0..r.below(4) { s.add(whole_num(r.below(7).to_i64() - 3), of[r.below(3)]) }
+        for c in of { if r.below(2) == 0 { s.add(whole_num(r.below(5).to_i64() - 2), c) } }
         sums.push(s.sorted(k))
     }
     for a in sums {
         assert cmp_amounts(k, a, a) is .Equal
-        for b in sums { assert cmp_amounts(k, a, b) == cmp_amounts(k, b, a).reverse() }
+        for b in sums {
+            assert cmp_amounts(k, a, b) == cmp_amounts(k, b, a).reverse()
+            // Only what is the same counts as the same.
+            assert (cmp_amounts(k, a, b) is .Equal) == (a == b)
+            if cmp_amounts(k, a, b) is .Greater { continue }
+            for c in sums { assert cmp_amounts(k, b, c) is .Greater || !(cmp_amounts(k, a, c) is .Greater) }
+        }
     }
-    let one = sum_of(whole_num(1), of[0]).sorted(k)
-    let debt = sum_of(whole_num(-1), of[0]).sorted(k)
-    assert cmp_amounts(k, debt, []) is .Less && cmp_amounts(k, one, []) is .Greater
+    let back = sums.clone()
+    back.reverse()
+    sums.sort_by { a, b => cmp_amounts(k, a, b) }
+    back.sort_by { a, b => cmp_amounts(k, a, b) }
+    assert sums == back
+}
+
+test "amounts of one commodity are sorted as numbers" {
+    let r = std.rand.seeded(9)
+    let k = Comms.new()
+    let c = k.of("B")
+    for _ in 0..500 {
+        let x = r.below(9).to_i64() - 4
+        let y = r.below(9).to_i64() - 4
+        assert cmp_amounts(k, sum_of(whole_num(x), c).sorted(k), sum_of(whole_num(y), c).sorted(k)) == x.cmp(y)
+    }
+}
+
+test "amounts of several commodities go by the first that differs" {
+    let k = Comms.new()
+    let eur = k.of("EUR")
+    let usd = k.of("USD")
+    let few = sum_of(whole_num(1), eur).sorted(k)
+    let much = sum_of(whole_num(100), usd).sorted(k)
+    let debt = sum_of(whole_num(-100), usd).sorted(k)
+    assert cmp_amounts(k, much, few) is .Less && cmp_amounts(k, debt, []) is .Less && cmp_amounts(k, [], much) is .Less
 }
 
 test "--head and --tail leave the ends" {

@@ -126,16 +126,19 @@ priv fn cmp_by_keys(keys: Vec<SortBy>, one: SortKey -> Ordering) -> Ordering {
     .Equal
 }
 
-/// By amount: one commodity after another, and each by its quantity. Nothing is a zero of whatever
-/// stands on the other side.
+/// By amount: one commodity after another that either has, in the order they are shown. One that is
+/// missing is zero, and the first difference decides.
 priv fn cmp_amounts(k: Comms, a: Vec<Amount>, b: Vec<Amount>) -> Ordering {
-    if a.is_empty() { return if b.is_empty() { .Equal } else { zero().cmp(b[0].n) } }
-    if b.is_empty() { return a[0].n.cmp(zero()) }
-    for i in 0..std.num.min(a.len(), b.len()) {
-        let by_both = k.order(a[i].c, b[i].c).then(a[i].n.cmp(b[i].n))
-        if !(by_both is .Equal) { return by_both }
+    for i in 0..std.num.max(a.len(), b.len()) {
+        let next: Ordering = if i == a.len() { .Greater } else if i == b.len() { .Less } else { k.order(a[i].c, b[i].c) }
+        let found = match next {
+            .Less => return a[i].n.cmp(zero()),
+            .Greater => return zero().cmp(b[i].n),
+            .Equal => a[i].n.cmp(b[i].n),
+        }
+        if !(found is .Equal) { return found }
     }
-    a.len().cmp(b.len())
+    .Equal
 }
 
 /// Which groups --head and --tail leave, for each of these in turn.
