@@ -18,7 +18,7 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: test "v$(sed -n 's/^.*const VERSION.* = "\(.*\)"/\1/p' src/main.blood)" = "$GITHUB_REF_NAME"
       - uses: ./.github/actions/blood
       - run: blood check
@@ -57,7 +57,7 @@ jobs:
           file=blood-money-$TARGET.tar.gz
           tar -czf "$file" blood-money LICENSE LIBRARIES
           shasum -a 256 "$file" > "$file.sha256"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
           path: blood-money-*.tar.gz*
@@ -67,7 +67,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
       - run: gh release create "$GITHUB_REF_NAME" blood-money-* --repo "$GITHUB_REPOSITORY" --generate-notes

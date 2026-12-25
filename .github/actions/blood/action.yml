@@ -18,10 +18,11 @@ runs:
           RUNNER_TEMP=$(cygpath "$RUNNER_TEMP")
         fi
         curl -fsSL "https://github.com/anomalyco/blood/releases/download/$tag/blood-${tag#v}-$host.$end" -o "$RUNNER_TEMP/blood.$end"
-        echo "$sum  $RUNNER_TEMP/blood.$end" | shasum -a 256 -c
+        if command -v sha256sum >/dev/null; then check=sha256sum; else check="shasum -a 256"; fi
+        echo "$sum  $RUNNER_TEMP/blood.$end" | $check -c
         mkdir "$RUNNER_TEMP/blood"
         if [ "$end" = zip ]; then
-          unzip -q "$RUNNER_TEMP/blood.zip" -d "$RUNNER_TEMP/blood"
+          "$SYSTEMROOT/System32/tar.exe" -xf "$(cygpath -w "$RUNNER_TEMP/blood.zip")" -C "$(cygpath -w "$RUNNER_TEMP/blood")"
           cygpath -w "$(dirname "$(find "$RUNNER_TEMP/blood" -name blood.exe)")" >> "$GITHUB_PATH"
         else
           tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
