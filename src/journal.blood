@@ -20,6 +20,15 @@ pub enum State {
     Cleared
 }
 
+/// As it stands before a payee or an account.
+pub fn State.mark(s: State) -> view str {
+    match s {
+        .Cleared => "* ",
+        .Pending => "! ",
+        .None => "",
+    }
+}
+
 /// (Account), and [Account], which has BRACKET, too.
 pub const VIRTUAL: u16 = 1
 
@@ -366,6 +375,15 @@ pub fn Journal.tags_in(j: Journal, line: Txt, mut out: Vec<Tag>) {
     }
 }
 
+/// The tags of a note.
+pub fn Journal.note_tags(j: Journal, note: Txt) -> Vec<Tag> {
+    let out: Vec<Tag> = []
+    let lines: Vec<Txt> = []
+    j.lines_of(note, mut lines)
+    for l in lines { j.tags_in(l, mut out) }
+    out
+}
+
 /// The tags of a posting, or of an entry, in the order of the text.
 pub fn Journal.tags(j: Journal, x: Xact, p: Option<view Post>) -> Vec<Tag> {
     let out: Vec<Tag> = []
@@ -438,26 +456,6 @@ pub fn Journal.nearest<T>(j: Journal, a: u32, f: Account -> Option<T>) -> Option
     let up: Option<u32> = .Some(a)
     while up is .Some(i) {
         if f(j.accounts[i]) is .Some(t) { return .Some(t) }
-        up = j.accounts[i].parent
-    }
-    .None
-}
-
-/// The first day of the nearest account from this one up that has one.
-pub fn Journal.opened(j: Journal, a: u32) -> Option<Date> {
-    let up: Option<u32> = .Some(a)
-    while up is .Some(i) {
-        if j.accounts[i].opened is .Some(d) { return .Some(d) }
-        up = j.accounts[i].parent
-    }
-    .None
-}
-
-/// The last day of the nearest account from this one up that has one.
-pub fn Journal.closed(j: Journal, a: u32) -> Option<Date> {
-    let up: Option<u32> = .Some(a)
-    while up is .Some(i) {
-        if j.accounts[i].closed is .Some(d) { return .Some(d) }
         up = j.accounts[i].parent
     }
     .None

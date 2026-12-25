@@ -1,9 +1,6 @@
 // Plans and what became of them, where cash went, and what was gained by selling.
 namespace money
 
-/// No row yet, or no account.
-priv const NOWHERE: u32 = std.u32.MAX
-
 // --- plans --------------------------------------------------------------------
 
 /// What was planned for an account, and what it came to.
@@ -41,8 +38,7 @@ priv fn budget_cells(k: Comms, c: Vec<Sum>) -> str {
 pub fn budget_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
     let f = new_filter(o, mut j, [])?
     let amounts = new_amounts(o, mut j)?
-    let wanted: Vec<Pattern> = []
-    for a in o.args { wanted.push(pattern(a)?) }
+    let wanted = patterns(o.args)?
     let col = one_period(o, j, mut f)?
     let taken = take_postings(j, f)?
     let first = col.from
@@ -94,7 +90,7 @@ pub fn budget_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs
         for r in rows {
             if budget_part(r) != part { continue }
             let name = j.accounts[r.acct].name.clone()
-            if !wanted.is_empty() && wanted.find_index({ w => w.fits(name) }) is .None { continue }
+            if !any_fits(wanted, name) { continue }
             let flip = r.kind is .Some(.Income) || r.kind is .Some(.Liability)
             let plan = if flip { r.plan.neg() } else { r.plan.clone() }
             let real = if flip { r.real.neg() } else { r.real.clone() }
@@ -204,8 +200,7 @@ pub fn is_cash(j: Journal, a: u32) -> bool {
 
 /// The column of a day, if it is in one.
 priv fn column_at(cols: Vec<Column>, span: Limits, d: Date) -> Option<u64> {
-    if span.begin is .Some(b) && d < b { return .None }
-    if span.end is .Some(e) && d >= e { return .None }
+    if !span.has(d) { return .None }
     let i: u64 = 0
     let end = cols.len()
     while i < end {
@@ -257,8 +252,7 @@ pub fn cashflow_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) nee
             let p = j.posts[i]
             if p.has(VIRTUAL) || !cash[p.acct] { continue }
             let d = j.date(x, p)
-            if span.begin is .Some(b) && d < b { continue }
-            if span.end is .Some(e) && d >= e { continue }
+            if !span.has(d) { continue }
             let s = days ?? Span { from: d, to: d }
             days = .Some(Span { from: if d < s.from { d } else { s.from }, to: if d > s.to { d } else { s.to } })
         }

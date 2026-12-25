@@ -7,7 +7,8 @@ priv const CLOSING: str = "Closing"
 /// The row of --pivot for what has no such tag.
 priv const NO_TAG: str = "(none)"
 
-priv const NO_ROW: u32 = std.u32.MAX
+/// No row yet, or no account.
+priv const NOWHERE: u32 = std.u32.MAX
 
 @derive(Copy, Eq)
 pub enum What {
@@ -177,7 +178,7 @@ needs { std.sys.Stdio, std.sys.Env } fails { Fail } {
         fail failed("other", "--depth is about accounts, so it does not work with --pivot")
     }
     let said: Map<str, u32> = Map.new()
-    let row_of: Vec<u32> = Vec.filled(j.accounts.len(), NO_ROW)
+    let row_of: Vec<u32> = Vec.filled(j.accounts.len(), NOWHERE)
     let rows: Vec<TableRow> = []
     let raw = new_raw()
     for t in posts {
@@ -187,17 +188,17 @@ needs { std.sys.Stdio, std.sys.Env } fails { Fail } {
         if at == n || t.date < cols[at].from && !sheet {
             fail failed("other", "A posting of ${iso(t.date)} is outside the period")
         }
-        let r = NO_ROW
+        let r = NOWHERE
         if pivot is .Some(tag) {
             let value = j.s(j.tag(tag, x, .Some(p)) ?? NO_TEXT)
             let name: view str = if value.is_empty() { NO_TAG } else { value }
-            r = said.lookup_str(name) ?? NO_ROW
-            if r == NO_ROW { said.insert(name.to_owned(), rows.len().to_u32()) }
+            r = said.lookup_str(name) ?? NOWHERE
+            if r == NOWHERE { said.insert(name.to_owned(), rows.len().to_u32()) }
         } else {
             r = row_of[to[p.acct]]
-            if r == NO_ROW { row_of[to[p.acct]] = rows.len().to_u32() }
+            if r == NOWHERE { row_of[to[p.acct]] = rows.len().to_u32() }
         }
-        if r == NO_ROW {
+        if r == NOWHERE {
             r = rows.len().to_u32()
             rows.push(TableRow { kind: if changes { .None } else { kind_of(j, p.acct) }, cells: Vec.from_fn(n) { _ => new_raw() } })
         }
@@ -226,7 +227,7 @@ needs { std.sys.Stdio, std.sys.Env } fails { Fail } {
         order.sort_by { a, b => a.0.cmp(b.0) }
     } else {
         for a in j.chart() {
-            if row_of[a] != NO_ROW { order.push((j.accounts[a].name.clone(), row_of[a])) }
+            if row_of[a] != NOWHERE { order.push((j.accounts[a].name.clone(), row_of[a])) }
         }
     }
     for (account, r) in order {
@@ -403,15 +404,6 @@ pub fn json_table(
 
 // --- the year-end close -------------------------------------------------------
 
-/// Fill up with spaces to so many letters, however wide they are.
-priv fn pad_letters(mut out: std.bytes.Bytes, s: str, to: u64, right: bool) {
-    let n: u64 = 0
-    for _ in s.chars() { n += 1 }
-    if right { spaces(mut out, to.saturating_sub(n)) }
-    out.push_str(s)
-    if !right { spaces(mut out, to.saturating_sub(n)) }
-}
-
 /// Print the entry that moves income and expenses into equity.
 pub fn close_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes)
 needs { std.sys.Stdio, std.sys.Env } fails { Fail } {
@@ -430,17 +422,17 @@ needs { std.sys.Stdio, std.sys.Env } fails { Fail } {
             sums[p.acct].plus(raw.sum)
         }
     }
-    let lines = std.bytes.Bytes.new()
+    let lines: str = ""
     for a in j.chart() {
         let sum = Sum.new()
         for s in sums[a].all { sum.add(s.n.neg(), j.comms.base(s.c)) }
         sum.all.sort_by { a, b => j.comms.order(a.c, b.c) }
         for s in sum.all {
-            lines.push_str("    ")
-            pad_letters(mut lines, j.accounts[a].name, 38, false)
-            lines.push_str("  ")
-            pad_letters(mut lines, j.comms.full(s.n, s.c), 14, true)
-            lines.push_byte('\n')
+            lines.push("    ")
+            lines.push_pad_end(j.accounts[a].name, 38, SPACE)
+            lines.push("  ")
+            lines.push_pad_start(j.comms.full(s.n, s.c), 14, SPACE)
+            lines.push("\n")
         }
     }
     if lines.is_empty() {
@@ -449,7 +441,7 @@ needs { std.sys.Stdio, std.sys.Env } fails { Fail } {
     }
     let day = written(end.add_days(-1))
     out.push_str("$day * Closing\n    ; $CLOSING: $day\n")
-    out.push_bytes(lines)
+    out.push_str(lines)
     out.push_str("    Equity:Retained Earnings\n")
 }
 
@@ -498,13 +490,12 @@ priv fn json_envelope(k: Comms, c: Vec<Sum>) -> str {
 pub fn envelopes_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) fails { Fail } {
     let f = new_filter(o, mut j, [])?
     let amounts = new_amounts(o, mut j)?
-    let wanted: Vec<Pattern> = []
-    for a in o.args { wanted.push(pattern(a)?) }
+    let wanted = patterns(o.args)?
     let col = one_period(o, j, mut f)?
 
     let posts = take_postings(j, f)?
     let first: Option<Date> = if days_taken(posts) is .Some(d) { .Some(d.from) } else { .None }
-    let row_of: Vec<u32> = Vec.filled(j.accounts.len(), NO_ROW)
+    let row_of: Vec<u32> = Vec.filled(j.accounts.len(), NOWHERE)
     let rows: Vec<Envelope> = []
     for plan in j.plans {
         let days = plan_days(j, plan, first, col.to)?
@@ -512,7 +503,7 @@ pub fn envelopes_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) fa
             // The other side is where the money comes from.
             if p.amount.sign() <= 0 || p.has(LEFT_OUT) && kind_of(j, p.acct) != .Some(Kind.Expense) { continue }
             for day in days {
-                if row_of[p.acct] == NO_ROW {
+                if row_of[p.acct] == NOWHERE {
                     row_of[p.acct] = rows.len().to_u32()
                     rows.push(Envelope { acct: p.acct, cells: no_sums(4), since: day })
                 }
@@ -535,7 +526,7 @@ pub fn envelopes_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) fa
         let up: Option<u32> = .Some(p.acct)
         while up is .Some(a) {
             let r = row_of[a]
-            if r != NO_ROW {
+            if r != NOWHERE {
                 if t.date >= rows[r].since {
                     if t.date < col.from { rows[r].cells[0].minus(sum) } else { rows[r].cells[2].plus(sum) }
                 }
@@ -549,7 +540,7 @@ pub fn envelopes_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) fa
     let all = Section { name: "", rows: [], total: no_sums(4) }
     for r in mut rows {
         let name = j.accounts[r.acct].name
-        if !wanted.is_empty() && wanted.find_index({ m => m.fits(name) }) is .None { continue }
+        if !any_fits(wanted, name) { continue }
         let left = r.cells[0].clone()
         left.plus(r.cells[1])
         left.minus(r.cells[2])

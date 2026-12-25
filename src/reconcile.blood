@@ -117,7 +117,7 @@ priv fn match_rows(j: Journal, mut entries: Vec<BankEntry>, rows: Vec<BankRow>) 
                 let e = entries[i]
                 if !e.is_free() { continue }
                 let days = row.date.days - e.date.days
-                let far = if days < 0 { -days } else { days }
+                let far = days.abs()
                 let fits = match pass {
                     0 => e.import is .Some(t) && (j.s(t) == row.id || j.s(t) == row.old),
                     1 => far <= DAYS_APART && e.amount.cmp(row.amount.n) is .Equal,
@@ -220,8 +220,6 @@ pub fn reconcile_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.H
         if !replaced.contains(a.x) && about.originals[a.n] is .Some(o) { replaced.insert(a.x, j.xacts[o].date) }
     }
     let entries: Vec<BankEntry> = []
-    let tags: Vec<Tag> = []
-    let note: Vec<Txt> = []
     for i in 0..j.xacts.len() {
         let x = j.xacts[i]
         for n in x.first..x.end {
@@ -229,14 +227,8 @@ pub fn reconcile_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.H
             if p.acct != bank || p.has(VIRTUAL) || j.comms.base(p.comm) != comm { continue }
             let date = replaced.lookup(i.to_u32()) ?? j.date(x, p)
             if !is_before(date, end) { continue }
-            tags.clear()
-            note.clear()
-            j.lines_of(p.note, mut note)
-            for l in note { j.tags_in(l, mut tags) }
-            let import: Option<Txt> = .None
-            if tags.find_index({ t => std.text.eq_ignore_ascii_case(j.s(t.name), IMPORT_TAG) }) is .Some(t) { import = tags[t].value }
             entries.push(BankEntry {
-                x: i.to_u32(), p: n, date, amount: p.amount.clone(), import, cleared: state_of(x, p) is .Cleared
+                x: i.to_u32(), p: n, date, amount: p.amount.clone(), import: import_note(j, p), cleared: state_of(x, p) is .Cleared
             })
         }
     }

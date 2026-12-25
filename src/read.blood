@@ -535,17 +535,10 @@ priv fn Reader.end_note(mut r: Reader, mut x: Xact, of_post: bool) fails { Fail 
     }
     r.note.clear()
     if r.j.s(note).contains("::") {
-        let lines: Vec<Txt> = []
-        r.j.lines_of(note, mut lines)
-        for l in lines {
-            let tags: Vec<Tag> = []
-            r.j.tags_in(l, mut tags)
-            for t in tags {
-                if t.computed && t.value is .Some(v) {
-                    let e = parse_expr(r.j.text[v.from..v.to], mut r.j.comms, r.j.now)?
-                    r.j.computed.insert(v.from, e)
-                    break
-                }
+        for t in r.j.note_tags(note) {
+            if t.computed && t.value is .Some(v) {
+                let e = parse_expr(r.j.text[v.from..v.to], mut r.j.comms, r.j.now)?
+                r.j.computed.insert(v.from, e)
             }
         }
     }
@@ -1086,13 +1079,10 @@ priv fn Reader.check_names(mut r: Reader, x: Xact, last: u32) fails { Fail } {
         r.complain(last, "unknown-payee", "Unknown payee '${r.j.s(x.payee)}'")?
     }
     if r.declared_tags.is_empty() { return }
-    let lines: Vec<Txt> = []
-    r.j.lines_of(x.note, mut lines)
+    let tags = r.j.note_tags(x.note)
     for i in x.first..r.j.posts.len().to_u32() {
-        if !r.j.posts[i].has(GENERATED | FURTHER) { r.j.lines_of(r.j.posts[i].note, mut lines) }
+        if !r.j.posts[i].has(GENERATED | FURTHER) { tags.append_move(r.j.note_tags(r.j.posts[i].note)) }
     }
-    let tags: Vec<Tag> = []
-    for l in lines { r.j.tags_in(l, mut tags) }
     for t in tags {
         if !r.declared_tags.contains(r.j.s(t.name)) {
             r.complain(last, "unknown-tag", "Unknown metadata tag '${r.j.s(t.name)}'")?
@@ -1358,9 +1348,9 @@ priv fn Reader.limits(mut r: Reader) {
             let day = p.own_date() ?? x.date
             let code = "account-closed"
             let message = ""
-            if r.j.opened(p.acct) is .Some(d) && day < d {
+            if r.j.nearest(p.acct, { a => a.opened }) is .Some(d) && day < d {
                 message = "$name was not open yet on ${iso(day)}: it opens on ${iso(d)}"
-            } else if r.j.closed(p.acct) is .Some(d) && day > d {
+            } else if r.j.nearest(p.acct, { a => a.closed }) is .Some(d) && day > d {
                 message = "$name was closed by ${iso(day)}: its last day is ${iso(d)}"
             } else if r.j.limited(p.acct) is .Some(of) && !p.amount.is_zero() {
                 let base = r.j.comms.base(p.comm)

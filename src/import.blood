@@ -548,13 +548,8 @@ priv fn probable_account(g: Guesses, payee: str) -> Option<u32> {
 
 /// What the bank said of a posting.
 priv fn import_note(j: Journal, p: Post) -> Option<Txt> {
-    if p.note.is_empty() { return .None }
-    let lines: Vec<Txt> = []
-    j.lines_of(p.note, mut lines)
-    let tags: Vec<Tag> = []
-    for l in lines { j.tags_in(l, mut tags) }
-    for t in tags {
-        if std.text.eq_ignore_ascii_case(j.s(t.name), IMPORT_TAG) { return .Some(j.trimmed(t.value ?? NO_TEXT)) }
+    for t in j.note_tags(p.note) {
+        if std.text.eq_ignore_ascii_case(j.s(t.name), IMPORT_TAG) { return .Some(t.value ?? NO_TEXT) }
     }
     .None
 }
@@ -601,9 +596,7 @@ priv fn bank_side(j: Journal, bank: u32) -> BankSide {
             let c = j.comms.base(p.comm)
             if !p.amount.is_zero() && !out.used.contains(c) { out.used.push(c) }
             if import_note(j, p) is .Some(t) {
-                let at = out.imported.ensure(j.s(t).to_owned(), 0)
-                let counts = out.imported.values_view_mut()
-                counts[at] += 1
+                count_name(mut out.imported, j.s(t))
             } else if !corrects_one(j, x, from_bank) && entry_tag(j, x, REVERSES) is .None && !gone.contains(x.first) {
                 out.by_hand.push(ByHand { date: j.date(x, p), amount: Amount { n: p.amount.clone(), c }, line: p.line })
             }

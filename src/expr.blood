@@ -300,6 +300,12 @@ pub fn pattern(s: view str) -> Pattern fails { Fail } {
     fail wrong_pattern(s, why)
 }
 
+/// A pattern for each of some words.
+pub fn patterns(words: Vec<str>) -> Vec<Pattern> fails { Fail } { [pattern(w)? for w in words] }
+
+/// Whether one of them fits, or there is none.
+pub fn any_fits(all: Vec<Pattern>, s: str) -> bool { all.is_empty() || all.any({ p => p.fits(s) }) }
+
 priv fn wrong_pattern(s: str, why: str) -> Fail {
     failed("bad-expression", "Cannot use the pattern \"${clip(s, 60)}\": $why")
 }

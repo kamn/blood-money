@@ -156,15 +156,10 @@ priv fn has_accounts_of(j: Journal, x: Xact, o: Xact) -> bool {
 }
 
 priv fn is_imported(j: Journal, x: Xact) -> bool {
-    let tags: Vec<Tag> = []
     for p in j.posts[x.first..x.end] {
-        if p.note.is_empty() { continue }
-        let lines: Vec<Txt> = []
-        j.lines_of(p.note, mut lines)
-        for l in lines { j.tags_in(l, mut tags) }
-    }
-    for t in tags {
-        if j.s(t.name) == IMPORT_TAG { return true }
+        for t in j.note_tags(p.note) {
+            if j.s(t.name) == IMPORT_TAG { return true }
+        }
     }
     false
 }
@@ -456,12 +451,7 @@ priv fn held_before(j: Journal, before: Vec<u32>, p: Post) -> Num {
 priv fn missing_files(j: Journal, x: Xact, mut out: Vec<Warning>) needs { std.sys.Fs } {
     let tags: Vec<Tag> = []
     if !x.note.is_empty() || !j.applied[x.applied].is_empty() { tags = j.tags(x, .None) }
-    for p in j.posts[x.first..x.end] {
-        if p.note.is_empty() { continue }
-        let lines: Vec<Txt> = []
-        j.lines_of(p.note, mut lines)
-        for l in lines { j.tags_in(l, mut tags) }
-    }
+    for p in j.posts[x.first..x.end] { tags.append_move(j.note_tags(p.note)) }
     for t in tags {
         if !std.text.eq_ignore_ascii_case(j.s(t.name), "File") { continue }
         let name = j.s(t.value ?? NO_TEXT)

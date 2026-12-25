@@ -202,12 +202,7 @@ priv fn first_difference(a: Vec<NamedEffect>, b: Vec<NamedEffect>) -> Option<str
 
 /// The entry that takes back `x`, on the given day.
 priv fn reversal(j: Journal, x: Xact, day: str) -> str {
-    let mark = match x.state {
-        .Cleared => "* ",
-        .Pending => "! ",
-        .None => "",
-    }
-    let s = "$day $mark${j.s(x.payee)}\n    ; $REVERSES: ${entry_name(j, x)}\n"
+    let s = "$day ${x.state.mark()}${j.s(x.payee)}\n    ; $REVERSES: ${entry_name(j, x)}\n"
     for i in x.first..x.end {
         let p = j.posts[i]
         // Not what rules added, as they do it again.
@@ -223,12 +218,10 @@ priv fn reversal(j: Journal, x: Xact, day: str) -> str {
         }
         if !has_lot && p.has(LEFT_OUT | FURTHER) { j.comms.write_lot(mut a, p.comm) }
         let amount = a.to_str() ?? ""
-        let account = j.shown_account(p)
-        s.push("    $account")
-        for _ in std.text.char_count(account)..34 { s.push(" ") }
+        s.push("    ")
+        s.push_pad_end(j.shown_account(p), 34, SPACE)
         s.push("  ")
-        for _ in std.text.char_count(amount)..14 { s.push(" ") }
-        s.push(amount)
+        s.push_pad_start(amount, 14, SPACE)
         if p.extra is .Some(e) {
             if e.view().rate is .Some(r) {
                 let total = if r.total { r.n.clone() } else { r.n.mul(p.amount.abs()) }

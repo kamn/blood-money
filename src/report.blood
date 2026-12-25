@@ -929,14 +929,7 @@ priv fn write_notes(mut out: std.bytes.Bytes, note: str, inline_note: bool) {
 }
 
 /// The mark of a posting that has another one than its entry.
-priv fn own_mark(x: Xact, p: Post) -> view str {
-    if p.state == x.state { return "" }
-    match p.state {
-        .Cleared => "* ",
-        .Pending => "! ",
-        .None => "",
-    }
-}
+priv fn own_mark(x: Xact, p: Post) -> view str { if p.state == x.state { "" } else { p.state.mark() } }
 
 priv fn write_entry(mut out: std.bytes.Bytes, j: Journal, x: Xact) {
     let k = j.comms
@@ -945,13 +938,9 @@ priv fn write_entry(mut out: std.bytes.Bytes, j: Journal, x: Xact) {
         out.push_byte('=')
         write_date(mut out, d, '/')
     }
-    out.push_str(match x.state {
-        .Cleared => " *",
-        .Pending => " !",
-        .None => "",
-    })
-    if !x.code.is_empty() { out.push_str(" (${j.s(x.code)})") }
     out.push_byte(' ')
+    out.push_str(x.state.mark())
+    if !x.code.is_empty() { out.push_str("(${j.s(x.code)}) ") }
     if x.payee.is_empty() { out.push_str("<Unspecified payee>") } else { out.push_str(j.s(x.payee)) }
     write_notes(mut out, j.s(x.note), x.inline_note)
     let to: u64 = 36
@@ -1041,11 +1030,7 @@ pub fn csv_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { 
             out.push_str("\",\"")
             n.write(mut out, n.places() ?? 10, '.', 0)
             out.push_str("\",\"")
-            out.push_str(match state_of(x, p) {
-                .Cleared => "*",
-                .Pending => "!",
-                .None => "",
-            })
+            out.push_str(state_of(x, p).mark().trim_end_view())
             out.push_str("\",\"")
             push_escaped(mut out, j.s(p.note))
             if !p.note.is_empty() && !x.note.is_empty() { out.push_str("\\n") }
@@ -1096,8 +1081,7 @@ priv fn count_name(mut used: Map<str, u64>, name: view str) {
 pub fn prices_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Stdio } fails { Fail } {
     let span = o.span(j.now)?
     j.comms.unround = o.has("unround")
-    let wanted: Vec<Pattern> = []
-    for a in o.args { wanted.push(pattern(a)?) }
+    let wanted = patterns(o.args)?
     let k = j.comms
     // Of what the journal has, not of all that a list of prices may hold. The oldest first.
     let has: Vec<bool> = Vec.filled(k.list.len(), false)
@@ -1123,14 +1107,8 @@ pub fn prices_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs
             let next = j.prices[all[i + 1]]
             if next.of == p.of && next.date == p.date { continue }
         }
-        if span.begin is .Some(b) && p.date < b { continue }
-        if span.end is .Some(e) && p.date >= e { continue }
         let of = k.info(p.of)
-        let fits = wanted.is_empty()
-        for w in wanted {
-            if w.fits(of.symbol) { fits = true }
-        }
-        if !fits { continue }
+        if !span.has(p.date) || !any_fits(wanted, of.symbol) { continue }
         write_date(mut out, p.date, '/')
         out.push_byte(' ')
         justify(mut out, of.name, 8, false)

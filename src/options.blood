@@ -466,6 +466,12 @@ pub struct Limits {
     end: Option<Date> = .None
 }
 
+pub fn Limits.has(s: Limits, day: Date) -> bool {
+    if s.begin is .Some(b) && day < b { return false }
+    if s.end is .Some(e) && day >= e { return false }
+    true
+}
+
 /// The first day that is asked for, and the first after it.
 pub fn Options.span(o: Options, now: Now) -> Limits fails { Fail } {
     let p = o.period(now)?
