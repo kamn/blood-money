@@ -400,6 +400,16 @@ pub fn Journal.chart(j: Journal) -> Vec<u32> {
     all
 }
 
+/// What the nearest account from this one up says about something.
+pub fn Journal.nearest<T>(j: Journal, a: u32, f: Account -> Option<T>) -> Option<T> {
+    let up: Option<u32> = .Some(a)
+    while up is .Some(i) {
+        if f(j.accounts[i]) is .Some(t) { return .Some(t) }
+        up = j.accounts[i].parent
+    }
+    .None
+}
+
 /// The first day of the nearest account from this one up that has one.
 pub fn Journal.opened(j: Journal, a: u32) -> Option<Date> {
     let up: Option<u32> = .Some(a)

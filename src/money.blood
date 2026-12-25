@@ -2,7 +2,7 @@
 namespace money
 
 /// Go on with the plans up to this day.
-pub fn forecast(mut j: Journal, until: str) fails { Fail } { fail failed("other", "not written yet") }
+pub fn forecast(mut j: Journal, until: str, mut out: std.bytes.Bytes) needs { std.sys.Stdio, std.sys.Env } fails { Fail } { fail failed("other", "not written yet") }
 
 pub fn sells_any(p: Post) -> bool { false }
 

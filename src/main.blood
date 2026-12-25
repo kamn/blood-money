@@ -2,3 +2,27 @@
 namespace money
 
 pub fn main() -> u8 { 0 }
+
+/// Read the journal of the options, or this text in place of its file.
+pub fn read_journal(o: Options, move given: Option<Vec<u8>>) -> Journal
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Fail } {
+    if o.files.is_empty() { fail failed("no-journal", "No journal file: name it with -f FILE, or in LEDGER_FILE") }
+    read_files(o.files, move given, o.now()?, o.checks())?
+}
+
+/// Whether --json is on the command line, which is known before the options are read.
+pub fn json_asked() -> bool needs { std.sys.Env } { std.os.args().contains("--json") }
+
+/// Write a line to standard error, after what is on its way to standard output.
+pub fn say(mut out: std.bytes.Bytes, s: str) needs { std.sys.Stdio } {
+    // Nobody may be listening.
+    let _ = try flush(mut out)
+    let line = raw_bytes(s)
+    line.push('\n')
+    let _ = try std.sys.Stdio.write_err_bytes(line)
+}
+
+/// Something to say on standard error, for people or as JSON.
+pub fn complain(mut out: std.bytes.Bytes, s: str) needs { std.sys.Stdio, std.sys.Env } {
+    say(mut out, if json_asked() { "{\"note\":${quoted(s)}}" } else { s.clone() })
+}
