@@ -1,0 +1,91 @@
+The journals behind the examples of docs/index.html, each for the sections that it names.
+
+### mistakes reconcile correct envelopes
+~ Monthly
+    Expenses:Food           $400
+    Expenses:Fun            $100
+    Assets:Checking
+
+2024/01/01 Opening
+    Assets:Checking      $5000.00
+    Equity:Opening
+
+2024/01/12 Corner Shop
+    Expenses:Food         $350.00
+    Assets:Checking
+
+2024/02/09 Corner Shop
+    Expenses:Food         $420.00
+    Assets:Checking
+
+2024/02/17 Concert
+    Expenses:Fun          $230.00
+    Assets:Checking
+
+2024/03/04 Corner Shop
+    Expenses:Food          $45.10
+    Assets:Checking
+
+2024/03/08 Landlord
+    Expenses:Rent         $900.00
+    Assets:Checking
+
+2024/03/29 Cheque to Bob
+    Expenses:Presents      $20.00
+    Assets:Checking
+
+; The card is paid in April.
+
+2024/03/29 Bus
+    Expenses:Travel         $3.00
+    Liabilities:Card
+
+2024/03/30 Bus
+    Expenses:Travel         $3.00
+    Liabilities:Card
+
+### plan
+~ Monthly
+    Income:Job             $-3200
+    Expenses:Food            $400
+    Expenses:Fun             $100
+    Expenses:Rent            $900
+    Assets:Savings           $500
+    Assets:Checking
+
+2024/01/01 Opening
+    Assets:Checking         $2000
+    Equity:Opening
+
+2024/01/31 Boss
+    Assets:Checking         $3200
+    Income:Job
+
+2024/02/05 Landlord
+    Expenses:Rent            $900
+    Assets:Checking
+
+2024/02/10 Corner Shop
+    Expenses:Food            $430
+    Assets:Checking
+
+2024/02/12 Cinema
+    Expenses:Fun              $60
+    Assets:Checking
+
+2024/02/20 To savings
+    Assets:Savings           $500
+    Assets:Checking
+
+2024/02/29 Boss
+    Assets:Checking         $3200
+    Income:Job
+
+### shares
+2023/01/10 Broker
+    Assets:Broker    10 ACME @ $10.00
+    Assets:Checking
+
+2023/06/10 Broker
+    Assets:Broker    5 ACME @ $20.00
+    Assets:Checking

@@ -51,10 +51,9 @@ Only at the bank, so add or import them:
   2024-03-05 CORNER SHOP 0117  $-54.10
 Only in the journal, so on their way to the bank, or wrong:
   2024-03-29 Cheque to Bob  $-20.00  (line 32)
+<b class="r">Nothing was changed.</b>
 Error: Assets:Checking does not match the bank: the bank has $3045.90,
-the entries it knows of make $3054.90, a difference of <b class="stamp">$-9.00</b>
-
-<b class="r">Nothing was changed.</b></pre></div><div role="tabpanel" id="r-p1" aria-labelledby="r-1" hidden><div class="scroll"><svg class="rec" viewBox="0 0 860 190" role="img" aria-label="Both bank rows match an entry; the cheque is still on its way."><text class="dim" x="0" y="20">bank.csv</text><text class="dim" x="510" y="20">books.ledger</text><text x="0" y="62">03-05 CORNER SHOP</text><text x="330" y="62" text-anchor="end" class="">-54.10</text><path class="link" d="M348 57 C400 57 440 57 492 57"/><circle class="dot" cx="348" cy="57" r="4"/><circle class="dot" cx="492" cy="57" r="4"/><text x="0" y="112">03-09 LANDLORD</text><text x="330" y="112" text-anchor="end" class="">-900.00</text><path class="link" d="M348 107 C400 107 440 107 492 107"/><circle class="dot" cx="348" cy="107" r="4"/><circle class="dot" cx="492" cy="107" r="4"/><text x="510" y="62" class=""><tspan class="red">* </tspan>03-04 Corner Shop</text><text x="860" y="62" text-anchor="end" class="">-54.10</text><text x="510" y="112" class=""><tspan class="red">* </tspan>03-08 Landlord</text><text x="860" y="112" text-anchor="end" class="">-900.00</text><text x="510" y="162" class="dim"><tspan class="red"></tspan>03-29 Cheque to Bob</text><text x="860" y="162" text-anchor="end" class="dim">-20.00</text></svg></div><pre><span class="dim">$ </span>blood-money reconcile bank.csv --account Assets:Checking --balance 3045.90
+the entries it knows of make $3054.90, a difference of <b class="stamp">$-9.00</b></pre></div><div role="tabpanel" id="r-p1" aria-labelledby="r-1" hidden><div class="scroll"><svg class="rec" viewBox="0 0 860 190" role="img" aria-label="Both bank rows match an entry; the cheque is still on its way."><text class="dim" x="0" y="20">bank.csv</text><text class="dim" x="510" y="20">books.ledger</text><text x="0" y="62">03-05 CORNER SHOP</text><text x="330" y="62" text-anchor="end" class="">-54.10</text><path class="link" d="M348 57 C400 57 440 57 492 57"/><circle class="dot" cx="348" cy="57" r="4"/><circle class="dot" cx="492" cy="57" r="4"/><text x="0" y="112">03-09 LANDLORD</text><text x="330" y="112" text-anchor="end" class="">-900.00</text><path class="link" d="M348 107 C400 107 440 107 492 107"/><circle class="dot" cx="348" cy="107" r="4"/><circle class="dot" cx="492" cy="107" r="4"/><text x="510" y="62" class=""><tspan class="red">* </tspan>03-04 Corner Shop</text><text x="860" y="62" text-anchor="end" class="">-54.10</text><text x="510" y="112" class=""><tspan class="red">* </tspan>03-08 Landlord</text><text x="860" y="112" text-anchor="end" class="">-900.00</text><text x="510" y="162" class="dim"><tspan class="red"></tspan>03-29 Cheque to Bob</text><text x="860" y="162" text-anchor="end" class="dim">-20.00</text></svg></div><pre><span class="dim">$ </span>blood-money reconcile bank.csv --account Assets:Checking --balance 3045.90
 2 of 2 bank rows are in the journal.
 None before them is cleared yet, so all 4 count as being at the bank.
 Only in the journal, so on their way to the bank, or wrong:
@@ -104,7 +103,7 @@ Expenses
 Loans and equity
   Equity:Opening    $2000        0   $2000
   Total             $2000        0   $2000
-Net                 $5200    <b class="stamp in">$1810</b>   $7010</pre></div><div role="tabpanel" id="p-p2" aria-labelledby="p-2" hidden><pre><span class="dim">$ </span>blood-money balancesheet -M --forecast 2024/06/01
+Net                 $5200    <b class="stamp in">$1810</b>   $7010</pre></div><div role="tabpanel" id="p-p2" aria-labelledby="p-2" hidden><pre><span class="dim">$ </span>blood-money balancesheet -M -b 2024/02/01 --forecast 2024/06/01
                    2024-02-29  2024-03-31  2024-04-30  2024-05-31
 Assets
   Assets:Checking       $6510       $7810       $9110      $10410

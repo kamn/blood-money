@@ -1,0 +1,186 @@
+// What README.md and docs/index.html show: each command is run, as a shell takes it, and where the page has an answer, it
+// is the answer. guide.blood does the same for the guide.
+namespace whole
+
+struct Pages {
+    top: str
+}
+
+fn pages(top: str, program: str) -> trial.Score needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let w = Pages { top: top.clone() }
+    std.sys.Fs.make_dir_all("$top/bin")?
+    w.shell("$top/bin", "ln -s '$program' blood-money")?
+    let score = trial.Score { bad: [] }
+    links(mut score)?
+    w.readme(mut score)?
+    w.site(mut score)?
+    score
+}
+
+fn Pages.folder(w: Pages, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = "${w.top}/$name"
+    std.sys.Fs.make_dir_all(dir)?
+    dir
+}
+
+/// Both outputs of some lines of shell, without the name of the folder.
+fn Pages.shell(w: Pages, dir: str, line: str) -> trial.Said needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command("/bin/sh")
+    for a in ["-ec", "exec 2>&1\n$line"] { c.args.push(a.clone()) }
+    c.cwd = dir.clone()
+    c.env = .Some(["TZ=UTC", "COLUMNS=80", "HOME=$dir", "PATH=${w.top}/bin:/usr/bin:/bin"])
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true })?
+    let o = std.sys.IoChild.close(move child)?
+    let status = match o.status {
+        .Code(n) => "$n"
+        _ => "a signal"
+    }
+    trial.Said { ok: status == "0", status, out: o.stdout.replace("$dir/", ""), err: "" }
+}
+
+/// The parts of a text between two marks.
+fn between(s: str, from: str, to: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = s.split(from)
+    for i in 1..parts.len() { if trial.cut(parts[i], to) is .Some(c) { out.push(c.0.clone()) } }
+    out
+}
+
+fn doc(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text(name)? }
+
+fn links(mut score: trial.Score) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for name in ["docs/index.html", "docs/guide.html"] {
+        let page = doc(name)?
+        let all = between(page, "href=\"", "\"")
+        all.append_move(between(page, "src=\"", "\""))
+        for id in between(page, "aria-controls=\"", "\"") { all.push("#$id") }
+        for l in all {
+            if l.starts_with("https:") { continue }
+            let there = if l.starts_with("#") { page.contains("id=\"${l[1..]}\"") } else { std.sys.Fs.exists("docs/$l")? }
+            score.check(there, "$name: nothing at $l")
+        }
+    }
+    let readme = doc("README.md")?
+    let all = between(readme, "](", ")")
+    all.append_move(between(readme, "src=\"", "\""))
+    for l in all { if !l.starts_with("https:") { score.check(std.sys.Fs.exists(l)?, "README.md: nothing at $l") } }
+}
+
+/// Commands that stand in the text between backticks. They may name what is not there, but not what cannot be.
+fn Pages.mentioned(w: Pages, dir: str, text: str, mut score: trial.Score) needs { std.sys.Process } fails { std.sys.IoError } {
+    let parts = text.split("`")
+    for i in 0..parts.len() / 2 {
+        let c = parts[i * 2 + 1].clone()
+        let words = trial.words(c)
+        if words.len() < 2 || !trial.among(words[0], trial.COMMANDS) || trial.among(words[words.len() - 1], ["-e"]) { continue }
+        let a = w.shell(dir, "blood-money -f copy.ledger ${c.replace("COMMAND", "balance").replace("LINE", "1")} --dry-run --json")?
+        let b = w.shell(dir, "blood-money -f copy.ledger ${c.replace("LINE", "1")} --json")?
+        for code in ["unknown-command", "unknown-option", "bad-query", "bad-expression", "bad-date"] {
+            score.check(!a.out.contains("\"code\":\"$code\"") || !b.out.contains("\"code\":\"$code\""), "`$c`: ${b.out}")
+        }
+    }
+}
+
+/// The same but for white space, and for what "…" stands for.
+fn is_shown(got: str, want: str) -> bool {
+    let got = std.text.join(got.split_whitespace(), "")
+    let at: u64 = 0
+    for part in std.text.join(want.split_whitespace(), "").split("…") {
+        at = got.find_from(part, at) catch { _ => return false }
+        at += part.len()
+    }
+    true
+}
+
+fn Pages.readme(w: Pages, mut score: trial.Score) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let dir = w.folder("readme")?
+    let text = doc("README.md")?
+    trial.put("$dir/money.ledger", std.bytes.of_str(between(text, "```ledger\n", "```")[0]))?
+    trial.put("$dir/lunch.txt", b"2026/12/05 Lunch with Ana\n    Expenses:Eating Out  $18.40\n    Assets:Checking\n")?
+    trial.put("$dir/coffee.txt", b"2026/12/06 Coffee\n    Expenses:Food  $4.00\n    Assets:Checking  $4.00\n")?
+    let before: str = ""
+    for block in between(text, "```console\n", "```") {
+        let asks = "\n$block".split("\n$$ ")
+        for i in 1..asks.len() {
+            let .Some(ask) = trial.cut("${asks[i]}\n", "\n") else { continue }
+            if ask.0.starts_with("export ") {
+                before = "${ask.0}\n"
+                continue
+            }
+            let a = w.shell(dir, "$before${ask.0}")?
+            score.check(is_shown(a.out, ask.1), "README.md: ${ask.0}\n${a.out}")
+        }
+    }
+    w.shell(dir, "cp money.ledger copy.ledger")?
+    let .Some(table) = trial.cut(text, "## What it does") else { return }
+    w.mentioned(dir, trial.before(table.1, "\n## "), mut score)?
+    // The guide without its blocks.
+    let parts = "\n${doc("docs/agent-guide.md")?}".split("\n```")
+    for i in 0..parts.len() { if i % 2 == 0 { w.mentioned(dir, parts[i], mut score)? } }
+    for c in ["balance", "register", "incomestatement", "balancesheet", "cashflow", "budget -p 2026/12", "envelopes", "gains", "prices", "balance -X '$$'", "balance --forecast 2027/03/01"] {
+        score.check(w.shell(dir, "blood-money -f copy.ledger $c")?.ok, "README.md: $c")
+    }
+}
+
+/// The text of some HTML.
+fn plain(html: str) -> str {
+    let out: str = ""
+    for part in html.split("<") { out.push(if trial.cut(part, ">") is .Some(c) { c.1.clone() } else { part.clone() }) }
+    out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
+}
+
+const RIGHT: str = "2024/03/04 Corner Shop\n    Expenses:Food          $54.10\n    Assets:Checking\n"
+
+fn Pages.site(w: Pages, mut score: trial.Score) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let books = doc("tests/books.txt")?.split("\n### ")
+    let sections = doc("docs/index.html")?.split("<section id=\"")
+    let tried: u64 = 0
+    for i in 1..sections.len() {
+        let id = trial.before(sections[i], "\"")
+        let dir = w.folder("site-$id")?
+        let fresh: str = ""
+        for b in books { if trial.cut(b, "\n") is .Some(c) && trial.among(id, c.0.split(" ")) { fresh = "${trial.unended(c.1)}\n" } }
+        trial.put("$dir/bank.csv", b"Date,Payee,Amount\n2024-03-05,CORNER SHOP 0117,-54.10\n2024-03-09,LANDLORD,-900.00\n")?
+        trial.put("$dir/right", std.bytes.of_str(RIGHT))?
+        trial.put("$dir/books.ledger", std.bytes.of_str(fresh))?
+        let shown = between(sections[i], "<pre>", "</pre>")
+        for k in 0..shown.len() {
+            let text = plain(shown[k])
+            if id == "correct" {
+                let a = w.shell(dir, "blood-money -f books.ledger correct 22 < right\ncat books.ledger")?
+                let .Some(added) = trial.cut(text, "\n\n") else { continue }
+                score.check(is_shown(a.out, added.1), "the site, $id:\n${a.out}")
+                tried += 1
+                continue
+            }
+            let .Some(c) = trial.cut(text, "$$ blood-money ") else { continue }
+            let .Some(ask) = trial.cut(c.1, "\n") else { continue }
+            let want = ask.1.clone()
+            let line = "blood-money -f books.ledger ${ask.0}"
+            if ask.0.starts_with("add") {
+                trial.put("$dir/books.ledger", std.bytes.of_str(fresh))?
+                let .Some(parts) = trial.cut(ask.1, "\n\n") else { continue }
+                trial.put("$dir/new", std.bytes.of_str("${parts.0}\n"))?
+                want = parts.1.replace("in the journal:\n", "")
+                line = "$line < new || true\ncat books.ledger"
+            }
+            if id == "time" { trial.put("$dir/books.ledger", std.bytes.of_str(c.0))? }
+            if id == "reconcile" && k == 1 { score.check(w.shell(dir, "blood-money -f books.ledger correct 22 < right")?.ok, "the site: correct 22") }
+            let a = w.shell(dir, line)?
+            score.check(is_shown(a.out, want), "the site, $id: ${ask.0}\n--- want\n$want\n--- got\n${a.out}")
+            tried += 1
+        }
+        if id == "envelopes" {
+            let months = sections[i].split("role=\"tabpanel\"")
+            for m in 1..months.len() {
+                let a = w.shell(dir, "blood-money -f books.ledger envelopes -p 2024/0$m")?
+                for sum in between(months[m], "<span class=\"t\">", "</span>") {
+                    let sum = plain(sum).replace(" left", "").replace("overspent $$", "$$-")
+                    score.check(a.out.contains(" $sum\n"), "the site: $sum is not left in month $m\n${a.out}")
+                    tried += 1
+                }
+            }
+        }
+    }
+    score.check(tried == 17, "the site: $tried examples were found")
+}
