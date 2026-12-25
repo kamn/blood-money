@@ -63,7 +63,7 @@ priv struct Written {
     has: Map<str, i64>
 }
 
-priv fn random_entries(mut r: std.rand.Rng, n: u64) -> Written {
+priv fn balanced_entries(mut r: std.rand.Rng, n: u64) -> Written {
     let w = Written { entries: [], has: Map.new() }
     for i in 0..n {
         let c = if r.below(2) == 0 { "USD" } else { "EUR" }
@@ -90,7 +90,7 @@ test "accounts have what a sum kept apart says, in whatever order the entries ar
     let r = std.rand.seeded(1)
     for _ in 0..60 {
         let n = 1 + r.below(20)
-        let w = random_entries(mut r, n)
+        let w = balanced_entries(mut r, n)
         assert cents_of(read_text_of(std.text.join(w.entries, "\n"))?) == w.has
         r.shuffle(mut w.entries)
         assert cents_of(read_text_of(std.text.join(w.entries, "\n"))?) == w.has
@@ -100,7 +100,7 @@ test "accounts have what a sum kept apart says, in whatever order the entries ar
 test "how lines end does not matter, nor does a mark at the start" {
     let r = std.rand.seeded(2)
     for _ in 0..30 {
-        let s = std.text.join(random_entries(mut r, 6).entries, "\n")
+        let s = std.text.join(balanced_entries(mut r, 6).entries, "\n")
         let want = shown_journal(read_text_of(s)?)
         assert shown_journal(read_text_of(s.replace("\n", "\r\n"))?) == want
         assert shown_journal(read_text_of("\u{feff}$s")?) == want
@@ -111,7 +111,7 @@ test "how lines end does not matter, nor does a mark at the start" {
 test "a journal in pieces is the journal" {
     let r = std.rand.seeded(3)
     for _ in 0..40 {
-        let entries = random_entries(mut r, 12).entries
+        let entries = balanced_entries(mut r, 12).entries
         let whole = read_text_of(std.text.join(entries, "\n"))?
         let files: Vec<(str, str)> = [("/a/j", "")]
         for i in 0..entries.len() {
@@ -148,7 +148,7 @@ test "each mistake is told, with its line, and none hides another" {
         for _ in 0..1 + r.below(12) {
             let piece: str = ""
             if r.below(2) == 0 {
-                piece = random_entries(mut r, 1).entries[0].clone()
+                piece = balanced_entries(mut r, 1).entries[0].clone()
             } else {
                 let w = wrong[r.below(wrong.len())]
                 piece = w.0.clone()
