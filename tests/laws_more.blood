@@ -438,7 +438,9 @@ fn rates_lead_to_every_currency(p: trial.Place, mut r: std.rand.Rng) needs { std
         let a = r.below(c)
         for _ in 0..1 + r.below(4) {
             let day = 1 + r.below(28)
-            if rate_of(rates, a, c, day) is .Some(_) { if rates[rates.len() - 1].day >= day { continue } }
+            let twice = false
+            for x in rates { if x.day == day && x.from + x.to == a + c && (x.from == a || x.to == a) { twice = true } }
+            if twice { continue }
             let (from, to) = if trial.once(mut r, 2) { (a, c) } else { (c, a) }
             rates.push(Rate { from, to, day, cents: r.range_i64(1, 9999) })
         }
