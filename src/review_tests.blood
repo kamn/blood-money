@@ -169,6 +169,9 @@ test "the last lock counts, wherever it stands" {
         if lock_line(text)? is .Some(l) { assert std.bytes.of_str(text).view_of()[l.at..l.at + l.old.len()].eq(l.old) }
     }
     assert (try locked_until("a\n; Lock: 2024/03")).is_err()
+    // Without the white space of any script around it.
+    let bad = try locked_until("; Lock: \u{A0}nope\u{3000}\n")
+    assert bad is .Err(f) && f.message() == "Cannot read the date of the lock, \"nope\""
     assert locked_until("")? is .None
 }
 

@@ -596,8 +596,8 @@ priv fn lock_line(journal: [u8]) -> Option<LockLine> fails { Fail } {
         let l = journal[at..end]
         if l.len() >= mark.len() && l[..mark.len()].eq(mark) {
             let s = text_of(l[mark.len()..].to_vec())
-            let .Some(day) = full_date(s.trim_view()) else {
-                fail failed("bad-date", "Cannot read the date of the lock, \"${s.trim_view()}\"")
+            let .Some(day) = full_date(trim_white(s)) else {
+                fail failed("bad-date", "Cannot read the date of the lock, \"${trim_white(s)}\"")
             }
             let later = if found is .Some(f) { f.day < day } else { true }
             if later { found = .Some(LockLine { day, at, old: l.to_vec() }) }
