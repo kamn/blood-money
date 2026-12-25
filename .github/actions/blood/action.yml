@@ -17,7 +17,7 @@ runs:
           end=zip
           RUNNER_TEMP=$(cygpath "$RUNNER_TEMP")
         fi
-        curl -fsSL "https://github.com/anomalyco/blood/releases/download/$tag/blood-${tag#v}-$host.$end" -o "$RUNNER_TEMP/blood.$end"
+        curl -fsSL --retry 5 "https://github.com/anomalyco/blood/releases/download/$tag/blood-${tag#v}-$host.$end" -o "$RUNNER_TEMP/blood.$end"
         check="shasum -a 256"; command -v shasum >/dev/null || check=sha256sum
         echo "$sum  $RUNNER_TEMP/blood.$end" | $check -c
         mkdir "$RUNNER_TEMP/blood"
