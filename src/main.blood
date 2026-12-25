@@ -1,7 +1,87 @@
 // A ledger for agents: plain-text journals in, answers and safe changes out.
 namespace money
 
-pub fn main() -> u8 { 0 }
+priv const VERSION: str = "0.1.0"
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        // Writing to `| head` fails then, and does not kill.
+        std.sys.Process.ignore_sigpipe()
+        let words: Vec<str> = []
+        for a in move std.os.args_bytes() { words.push(text_of(std.bytes.Bytes.into_vec(move a))) }
+        let out = std.bytes.Bytes.new()
+        let done = try run(words, mut out)
+        let read = try flush(mut out)
+        if read is .Err(_) { return 0 }
+        match done {
+            .Ok(status) => status,
+            .Err(f) => {
+                for p in f.problems { show_error(mut out, p) }
+                std.num.min(f.problems.len(), 99).to_u8()
+            }
+        }
+    }
+}
+
+priv fn run(words: Vec<str>, mut out: std.bytes.Bytes) -> u8 needs { std.sys.Host } fails { Fail } {
+    let o = read_options(words)?
+    if o.has("version") || o.command == "version" && !o.has("help") {
+        out.push_str("blood-money $VERSION\n")
+        return 0
+    }
+    if o.has("help") || o.command == "help" || o.command.is_empty() {
+        write_help(mut out, o.asked())
+        return if o.command.is_empty() && !o.has("help") { 1 } else { 0 }
+    }
+    match o.command {
+        "guide" => out.push_str(GUIDE[1..]),
+        "add" => add_command(o, mut out) catch { f => fail nothing_done(mut out, move f, "added") },
+        "correct" => correct_command(o, mut out) catch { f => fail nothing_done(mut out, move f, "changed") },
+        "import" => import_command(o, mut out) catch { f => fail nothing_done(mut out, move f, "imported") },
+        "reconcile" => reconcile_command(o, mut out) catch { f => fail nothing_done(mut out, move f, "changed") },
+        "lock" => lock_command(o, mut out)?,
+        _ => report(o, mut out)?,
+    }
+    0
+}
+
+priv fn nothing_done(mut out: std.bytes.Bytes, move f: Fail, what: str) -> Fail needs { std.sys.Stdio, std.sys.Env } {
+    if !f.problems.is_empty() { complain(mut out, "Nothing was $what.") }
+    f
+}
+
+priv fn report(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+    // What is wrong in the options does not depend on the journal.
+    let _ = o.span(o.now()?)?
+    let j = read_journal(o, .None)?
+    let warnings = std.mem.take(mut j.warnings)
+    if o.get("forecast") is .Some(day) { forecast(mut j, day, mut out)? }
+    let done = try one_report(o, mut j, mut out)
+    if done is .Err(f) && f.problems.is_empty() { return }
+    for w in warnings { warn(mut out, w) }
+    if done is .Err(f) { fail Fail { problems: f.problems.clone() } }
+}
+
+priv fn one_report(o: Options, mut j: Journal, mut out: std.bytes.Bytes) needs { std.sys.Host } fails { Fail } {
+    match o.command {
+        "balance" if o.is_plain_balance() => balance_report(o, mut j, mut out)?,
+        "balance" => table_report(o, mut j, .Changes, mut out)?,
+        "incomestatement" => table_report(o, mut j, .Income, mut out)?,
+        "balancesheet" => table_report(o, mut j, .Sheet, mut out)?,
+        "register" => register_report(o, mut j, mut out)?,
+        "print" => print_entries_report(o, mut j, mut out)?,
+        "csv" => csv_report(o, mut j, mut out)?,
+        "prices" => prices_report(o, mut j, mut out)?,
+        "close" => close_report(o, mut j, mut out)?,
+        "cashflow" => cashflow_report(o, mut j, mut out)?,
+        "gains" => gains_report(o, mut j, mut out)?,
+        "budget" => budget_report(o, mut j, mut out)?,
+        "envelopes" => envelopes_report(o, mut j, mut out)?,
+        "sql" => sql_report(o, mut j, mut out)?,
+        "check" => check_command(o, j, mut out)?,
+        _ => names_report(o, mut j, mut out)?,
+    }
+}
 
 /// Read the journal of the options, or this text in place of its file.
 pub fn read_journal(o: Options, move given: Option<Vec<u8>>) -> Journal
@@ -11,7 +91,12 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Fail } {
 }
 
 /// Whether --json is on the command line, which is known before the options are read.
-pub fn json_asked() -> bool needs { std.sys.Env } { std.os.args().contains("--json") }
+pub fn json_asked() -> bool needs { std.sys.Env } {
+    for a in std.os.args_bytes() {
+        if a.view_of() == b"--json" { return true }
+    }
+    false
+}
 
 /// Write a line to standard error, after what is on its way to standard output.
 pub fn say(mut out: std.bytes.Bytes, s: str) needs { std.sys.Stdio } {
@@ -31,4 +116,17 @@ pub fn complain(mut out: std.bytes.Bytes, s: str) needs { std.sys.Stdio, std.sys
 pub fn warn(mut out: std.bytes.Bytes, p: Problem) needs { std.sys.Stdio, std.sys.Env } {
     let place = if p.file.is_empty() { "" } else { "\"${p.file}\", line ${p.line}: " }
     say(mut out, if json_asked() { json_warning(p) } else { "Warning: $place${p.message}" })
+}
+
+priv fn show_error(mut out: std.bytes.Bytes, p: Problem) needs { std.sys.Stdio, std.sys.Env } {
+    if json_asked() {
+        say(mut out, json_error(p))
+        return
+    }
+    let s: str = ""
+    if !p.file.is_empty() {
+        s.push("\"${p.file}\", line ${p.line}:\n")
+        for l in p.context.lines() { s.push("> $l\n") }
+    }
+    say(mut out, "${s}Error: ${p.message}")
 }

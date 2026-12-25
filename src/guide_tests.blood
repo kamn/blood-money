@@ -1,0 +1,7 @@
+namespace money
+
+test "the guide in the program is the document" {
+    provide { std.sys.Host } {
+        assert GUIDE == "\n${std.sys.Fs.read_text("docs/agent-guide.md")?}"
+    }
+}

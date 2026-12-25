@@ -1,4 +1,80 @@
 // `--help`, for the whole program and for each command.
 namespace money
 
-pub fn write_help(mut out: std.bytes.Bytes, command: str) {}
+/// Name, what follows it, what it does, and an example of what follows. An empty name begins a group.
+priv const HELP: [(str, str, str, str); 29] = [
+    ("", "", "Read", ""),
+    ("balance", "[QUERY]", "What each account holds", "balance Expenses -p 2026/11"),
+    ("register", "[QUERY]", "Each posting, with a running total", "register Expenses:Food --tail 20"),
+    ("print", "[QUERY]", "The entries, as they stand in a journal", "print @Landlord"),
+    ("csv", "[QUERY]", "The postings, for a spreadsheet", "csv -p 2026"),
+    ("incomestatement", "[QUERY]", "What came in and what was spent", "incomestatement -M -p 2026"),
+    ("balancesheet", "[QUERY]", "What is owned and owed", "balancesheet -e 2026/12/01 -X '$'"),
+    ("envelopes", "[QUERY]", "What is left of each budget, with what is left from before", "envelopes -p 2026/11"),
+    ("budget", "[QUERY]", "What was planned for each month, and what it came to", "budget -p 2026/11"),
+    ("cashflow", "[QUERY]", "Where cash came from and went", "cashflow -M"),
+    ("gains", "[QUERY]", "What was sold, and the gain", "gains -p 2026"),
+    ("sql", "QUERY", "Answer one select over the table postings", "sql \"select payee, sum(amount) from postings group by payee\""),
+    ("accounts", "[QUERY]", "The accounts that are used", "accounts Expenses"),
+    ("payees", "[QUERY]", "The payees", "payees --count"),
+    ("commodities", "[QUERY]", "The currencies and shares", "commodities"),
+    ("tags", "[QUERY]", "The tags", "tags"),
+    ("prices", "[COMMODITY]", "The prices that are known", "prices ACME"),
+    ("close", "", "The entry that closes a year. Give it to add", "close -p 2026"),
+    ("", "", "Write", ""),
+    ("add", "", "Add the entries of standard input, if all is right with them", "add --json < entry.txt"),
+    ("import", "BANK.csv", "Add what is new in the bank's file", "import bank.csv --rules bank.rules --dry-run"),
+    ("correct", "LINE", "Reverse the entry on this line, and add those of standard input", "correct 45 < entry.txt"),
+    ("reconcile", "[BANK.csv]", "Compare with the bank, and mark what agrees", "reconcile bank.csv --rules bank.rules --balance 4210.00"),
+    ("lock", "[DATE]", "Let nothing up to this day be changed, or say which day that is", "lock 2026/11/30"),
+    ("", "", "Look", ""),
+    ("check", "", "What looks odd in the journal", "check --json"),
+    ("guide", "", "How an agent keeps books with this", "guide"),
+    ("help", "[COMMAND]", "What a command does, and its options", "help balance"),
+    ("version", "", "The version", "version"),
+];
+
+pub fn write_help(mut out: std.bytes.Bytes, command: str) {
+    let at: u64 = 0
+    while at < HELP.len() && (command.is_empty() || HELP[at].0 != command) { at += 1 }
+    if at == HELP.len() {
+        out.push_str("Usage: blood-money -f JOURNAL COMMAND [OPTIONS] [QUERY]\n")
+        for i in 0..HELP.len() {
+            if HELP[i].0.is_empty() {
+                out.push_byte('\n')
+            } else {
+                out.push_str("  ")
+                justify(mut out, HELP[i].0, 17, false)
+            }
+            out.push_str("${HELP[i].2}\n")
+        }
+        out.push_str("\n\"blood-money COMMAND --help\" lists the options of one, \"blood-money guide\" says how to use them all.\n")
+        return
+    }
+    let (name, args, what, example) = HELP[at]
+    let space = if args.is_empty() { "" } else { " " }
+    out.push_str("$what.\n\nUsage:   blood-money -f JOURNAL $name$space$args [OPTIONS]\nExample: blood-money -f money.ledger $example\n")
+    if args.contains("QUERY") && name != "sql" {
+        out.push_str("\nQUERY is part of an account name, @PAYEE, %TAG, or some of them with and, or, not.\n")
+    }
+    write_options(mut out, "Options", options_of(command, false))
+    write_options(mut out, "For every command", options_of(command, true))
+}
+
+priv fn write_options(mut out: std.bytes.Bytes, title: str, all: Vec<OptionText>) {
+    if !all.is_empty() { out.push_str("\n$title\n") }
+    for o in all {
+        out.push_str("  ")
+        if o.letter == ' ' {
+            out.push_str("    ")
+        } else {
+            out.push_byte('-')
+            out.push_byte(o.letter)
+            out.push_str(", ")
+        }
+        // The value and what it does.
+        let parts = std.text.splitn(o.text, "|", 2)
+        justify(mut out, "--${o.name} ${parts[0]}", 22, false)
+        out.push_str("${parts[1]}\n")
+    }
+}

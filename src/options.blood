@@ -1,34 +1,387 @@
 // The command line and settings files, and what they choose of a journal.
 namespace money
 
+/// Kinds of commands, for which each option says whether it works in them:
+/// b balance, t balances by period or as JSON, i the statements, e envelopes and budget, c close, r register,
+/// p print, v csv, l lists, P prices, a add and correct, k check, h cashflow, G gains, m import, n reconcile, L lock, q sql.
+priv const COMMANDS: [(str, str, u8); 32] = [
+    ("balance", "balance", 'b'),
+    ("bal", "balance", 'b'),
+    ("b", "balance", 'b'),
+    ("register", "register", 'r'),
+    ("reg", "register", 'r'),
+    ("r", "register", 'r'),
+    ("print", "print", 'p'),
+    ("csv", "csv", 'v'),
+    ("accounts", "accounts", 'l'),
+    ("payees", "payees", 'l'),
+    ("commodities", "commodities", 'l'),
+    ("tags", "tags", 'l'),
+    ("prices", "prices", 'P'),
+    ("incomestatement", "incomestatement", 'i'),
+    ("is", "incomestatement", 'i'),
+    ("balancesheet", "balancesheet", 'i'),
+    ("bs", "balancesheet", 'i'),
+    ("close", "close", 'c'),
+    ("envelopes", "envelopes", 'e'),
+    ("cashflow", "cashflow", 'h'),
+    ("gains", "gains", 'G'),
+    ("budget", "budget", 'e'),
+    ("sql", "sql", 'q'),
+    ("add", "add", 'a'),
+    ("correct", "correct", 'a'),
+    ("import", "import", 'm'),
+    ("reconcile", "reconcile", 'n'),
+    ("check", "check", 'k'),
+    ("lock", "lock", 'L'),
+    ("guide", "guide", 'g'),
+    ("help", "help", 'g'),
+    ("version", "version", 'g'),
+];
+
+priv const ALL: str = "*"
+
+priv const REPORTS: str = "btiecrpvlqG"
+
+/// Name, letter, whether a value follows, where it works, and what --help says: "VALUE|what it does".
+priv const OPTIONS: [(str, u8, bool, str, str); 61] = [
+    ("file", 'f', true, ALL, "FILE|The journal. Can be given several times; else LEDGER_FILE names it"),
+    ("init-file", 'i', true, ALL, "FILE|Settings to read in place of .ledgerrc"),
+    ("args-only", ' ', false, ALL, "|Read no settings file"),
+    ("version", ' ', false, ALL, "|Show the version"),
+    ("help", ' ', false, ALL, "|Show this"),
+    ("now", ' ', true, ALL, "DATE|Take this day as today"),
+    ("start-of-week", ' ', true, ALL, "DAY|First day of a week, such as monday (else sunday)"),
+    ("strict", ' ', false, ALL, "|Warn about accounts, currencies and tags that are not declared"),
+    ("pedantic", ' ', false, ALL, "|Refuse them"),
+    ("explicit", ' ', false, ALL, "|Accepted, as in ledger"),
+    ("permissive", ' ', false, ALL, "|Let balance assertions that fail pass"),
+    ("color", ' ', false, ALL, "|Accepted, as in ledger"),
+    ("no-color", ' ', false, ALL, "|Accepted, as in ledger"),
+    ("json", ' ', false, "btierakmnLqhG", "|Answer in JSON"),
+    ("aux-date", ' ', false, "btiecrpvlqhG", "|Use the second date of an entry, 2026/01/02=2026/01/05"),
+    ("begin", 'b', true, "btiecrpvlPqhG", "DATE|From this day on"),
+    ("end", 'e', true, "btiecrpvlPnqhG", "DATE|Up to this day, which is not in it"),
+    ("current", 'c', false, "btiecrpvlPqhG", "|Nothing after today"),
+    ("period", 'p', true, "btiecrpvlPqhG", "PERIOD|Such as 2026, 2026/11, \"last month\" or \"monthly from 2026/01\""),
+    ("daily", 'D', false, "btierh", "|A part for each day"),
+    ("weekly", 'W', false, "btierh", "|A part for each week"),
+    ("monthly", 'M', false, "btierh", "|A part for each month"),
+    ("quarterly", ' ', false, "btierh", "|A part for each quarter"),
+    ("yearly", 'Y', false, "btierh", "|A part for each year"),
+    ("cleared", 'C', false, REPORTS, "|Only what is marked *"),
+    ("uncleared", 'U', false, REPORTS, "|Only what is not marked *"),
+    ("pending", ' ', false, REPORTS, "|Only what is marked !"),
+    ("real", 'R', false, REPORTS, "|Leave out virtual postings, (Account) and [Account]"),
+    ("limit", 'l', true, REPORTS, "EXPR|Only what this is true of, such as \"amount > 100\""),
+    ("basis", 'B', false, "btirqe", "|What shares and currencies cost"),
+    ("cost", ' ', false, "btirqe", "|The same as --basis"),
+    ("market", 'V', false, "btirq", "|What they are worth now"),
+    ("exchange", 'X', true, "btirq", "CURRENCY|What all is worth in this currency"),
+    ("historical", 'H', false, "btirq", "|Use the price of the day of each entry"),
+    ("gain", 'G', false, "br", "|What they gained since they were bought"),
+    ("lots", ' ', false, "btir", "|Show each purchase by itself"),
+    ("unround", ' ', false, "btirP", "|Show all decimals"),
+    ("flat", ' ', false, "bt", "|Full account names, not a tree"),
+    ("depth", ' ', true, "btir", "N|Accounts of N levels, with what is below them"),
+    ("collapse", 'n', false, "btir", "|Only the top level, or one line for each entry"),
+    ("empty", 'E', false, "btierh", "|Also show what is zero"),
+    ("no-total", ' ', false, "btiehG", "|Leave out the total"),
+    ("sort", 'S', true, "brpv", "EXPR|Such as date, amount, payee, or -amount for the largest first"),
+    ("subtotal", 's', false, "r", "|One line for each account"),
+    ("related", 'r', false, "rv", "|Show the other side of each posting"),
+    ("head", ' ', true, "rpv", "N|Only the first N"),
+    ("tail", ' ', true, "rpv", "N|Only the last N"),
+    ("invert", ' ', false, "btirmn", "|Turn the signs around"),
+    ("amount", ' ', true, "btir", "EXPR|Show this in place of the amount"),
+    ("count", ' ', false, "l", "|Also say how often each is used"),
+    ("wide", 'w', false, "r", "|Use 132 columns"),
+    ("columns", ' ', true, "r", "N|Use N columns"),
+    ("date-format", 'y', true, "r", "FORMAT|Such as %Y-%m-%d"),
+    ("rules", ' ', true, "mn", "FILE|How to read the bank's file, see the guide"),
+    ("account", ' ', true, "mn", "ACCOUNT|The account that the bank's file is of"),
+    ("balance", ' ', true, "n", "AMOUNT|What the bank says is in the account"),
+    ("forecast", ' ', true, "btihrpvq", "DATE|Go on with the plans (~) up to this day"),
+    ("sell", ' ', true, "a", "WHICH|Pick the shares to sell: oldest, newest, cheapest or dearest"),
+    ("pivot", ' ', true, "bt", "TAG|Totals by this tag"),
+    ("dry-run", ' ', false, "amnL", "|Check all, and change nothing"),
+    ("auto-match", ' ', false, "m", "|Use the accounts of earlier entries with the same payee"),
+];
+
 pub struct Given {
     name: str
     value: str
 }
 
+@derive(Default)
 pub struct Options {
-    files: Vec<str>
-    given: Vec<Given>
+    files: Vec<str> = []
+    given: Vec<Given> = []
     /// Its full name, or what was written if it is none.
-    command: str
-    kind: u8
-    args: Vec<str>
+    command: str = ""
+    kind: u8 = ' '
+    args: Vec<str> = []
     /// The day where we are.
-    real_today: Date
+    real_today: Date = Date { days: 0 }
 }
 
-pub fn Options.has(o: Options, name: str) -> bool { false }
+priv fn unknown_option(s: str) -> Fail { failed("unknown-option", "Unknown option ${clip(s, 100)}") }
 
-pub fn Options.get(o: Options, name: str) -> Option<str> { .None }
+/// The place in OPTIONS of a name.
+priv fn option_named(name: str) -> Option<u64> {
+    for i in 0..OPTIONS.len() {
+        if OPTIONS[i].0 == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn option_letter(c: u8) -> Option<u64> {
+    for i in 0..OPTIONS.len() {
+        if OPTIONS[i].1 == c && c != ' ' { return .Some(i) }
+    }
+    .None
+}
+
+/// The place in COMMANDS of a name, short or long.
+priv fn command_named(name: str) -> Option<u64> {
+    for i in 0..COMMANDS.len() {
+        if COMMANDS[i].0 == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn has_kind(kinds: str, kind: u8) -> bool {
+    for c in std.bytes.of_str(kinds) {
+        if c == kind { return true }
+    }
+    false
+}
+
+/// The options of some words. What is none is the command or its arguments.
+priv fn Options.take_words(mut o: Options, words: Vec<str>) fails { Fail } {
+    let i: u64 = 0
+    let plain = false
+    while i < words.len() {
+        let w = words[i].clone()
+        i += 1
+        if plain || !w.starts_with("-") || w == "-" {
+            if o.command.is_empty() {
+                o.command = w
+                continue
+            }
+            // Of an expression, nothing is an option.
+            let more = w == "expr" && i < words.len()
+            o.args.push(w)
+            if more {
+                o.args.push(words[i].clone())
+                i += 1
+            }
+            continue
+        }
+        if w == "--" {
+            plain = true
+            continue
+        }
+        let b: [u8] = w
+        if b[1] == '-' {
+            let at = std.bytes.find_byte(b, 0, b.len(), '=')
+            let name: str = ""
+            name.push(w[2..at])
+            name = std.text.replace_ascii_byte(name, '_', '-')
+            let .Some(n) = option_named(name) else { fail unknown_option(w) }
+            let value: str = ""
+            if at < b.len() {
+                if !OPTIONS[n].2 { fail failed("unknown-option", "--$name takes no value") }
+                value = w[at + 1..].clone()
+            } else if OPTIONS[n].2 {
+                value = option_value(words, i, w)?
+                i += 1
+            }
+            o.give(OPTIONS[n].0, value)
+            continue
+        }
+        // Several letters can stand together, the last with its value.
+        for k in 1..b.len() {
+            let .Some(n) = option_letter(b[k]) else { fail unknown_option(w) }
+            if !OPTIONS[n].2 {
+                o.give(OPTIONS[n].0, "")
+                continue
+            }
+            if k + 1 < b.len() {
+                o.give(OPTIONS[n].0, w[k + 1..])
+            } else {
+                o.give(OPTIONS[n].0, option_value(words, i, w)?)
+                i += 1
+            }
+            break
+        }
+    }
+}
+
+priv fn option_value(words: Vec<str>, i: u64, name: str) -> str fails { Fail } {
+    if i >= words.len() { fail failed("unknown-option", "$name needs a value") }
+    words[i].clone()
+}
+
+priv fn Options.give(mut o: Options, name: str, value: view str) {
+    if name == "file" {
+        o.files.push(value.to_owned())
+    } else {
+        o.given.push(Given { name: if name == "cost" { "basis" } else { name.clone() }, value: value.to_owned() })
+    }
+}
+
+pub fn Options.has(o: Options, name: str) -> bool {
+    for g in o.given {
+        if g.name == name { return true }
+    }
+    false
+}
+
+/// The value that was given last.
+pub fn Options.get(o: Options, name: str) -> Option<str> {
+    let found: Option<str> = .None
+    for g in o.given {
+        if g.name == name { found = .Some(g.value.clone()) }
+    }
+    found
+}
 
 /// The last given of some, which take each other's place.
-pub fn Options.last(o: Options, names: [str]) -> Option<str> { .None }
+pub fn Options.last(o: Options, names: [str]) -> Option<str> {
+    let found: Option<str> = .None
+    for g in o.given {
+        for n in names {
+            if g.name == n { found = .Some(n.clone()) }
+        }
+    }
+    found
+}
 
-pub fn Options.number(o: Options, name: str) -> Option<u64> fails { Fail } { fail failed("other", "not written yet") }
+pub fn Options.number(o: Options, name: str) -> Option<u64> fails { Fail } {
+    let .Some(v) = o.get(name) else { return .None }
+    let n = std.text.parse_u64(v) catch {
+        _ => fail failed("other", "--$name needs a number, not \"${clip(v, 60)}\"")
+    }
+    .Some(n)
+}
+
+/// What the system says of an error, as in "Cannot read "x": No such file or directory (os error 2)".
+pub fn io_text(kind: std.sys.IoKind) -> str {
+    let code = match kind {
+        .NotFound => std.os.ENOENT,
+        .Denied => std.os.EACCES,
+        .Exists => std.os.EEXIST,
+        .NotDir => std.os.ENOTDIR,
+        .IsDir => std.os.EISDIR,
+        .NotEmpty => std.os.ENOTEMPTY,
+        .Invalid => std.os.EINVAL,
+        .TimedOut => std.os.ETIMEDOUT,
+        .BrokenPipe => std.os.EPIPE,
+        .WouldBlock => std.os.EAGAIN,
+        .UnexpectedEof => return kind.message(),
+        .Other(code) => code,
+    }
+    "${kind.message()} (os error $code)"
+}
+
+/// Without any white space around it, that of other scripts, too.
+pub fn trim_white(s: view str) -> view str {
+    let from: u64 = 0
+    let to: u64 = 0
+    let i: u64 = 0
+    let begun = false
+    for c in s.chars() {
+        let n: u32 = c
+        i += if n < 0x80 { 1 } else if n < 0x800 { 2 } else if n < 0x1_0000 { 3 } else { 4 }
+        if std.text.is_whitespace(c) {
+            if !begun { from = i }
+        } else {
+            begun = true
+            to = i
+        }
+    }
+    if begun { s[from..to] } else { s[0..0] }
+}
+
+priv fn is_a_file(f: str) -> bool needs { std.sys.Fs } {
+    let st = try std.sys.Fs.stat_os(path_of(f))
+    st is .Ok(s) && s.kind is .File
+}
+
+/// The settings file: the one that is named, or the first one that is there.
+priv fn settings_file(o: Options) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if o.get("init-file") is .Some(f) { return .Some(f) }
+    let all: Vec<str> = ["./.ledgerrc"]
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(c) { all.push("$c/ledger/ledgerrc") }
+    if std.sys.Env.var("HOME") is .Some(h) {
+        all.push("$h/.config/ledger/ledgerrc")
+        all.push("$h/.ledgerrc")
+    }
+    for f in all {
+        if is_a_file(f) { return .Some(f.clone()) }
+    }
+    .None
+}
+
+/// Each line is an option, with or without the "--".
+priv fn read_settings(f: str) -> Options needs { std.sys.Fs } fails { Fail } {
+    let bytes = std.sys.Fs.read_os(path_of(f)) catch {
+        std.sys.IoError { kind, .. } => fail failed("file", "Cannot read \"$f\": ${io_text(kind)}")
+    }
+    let settings = Options {}
+    let n: u32 = 0
+    for l in text_of(move bytes).lines() {
+        n += 1
+        let line: view str = trim_white(l)
+        if line.is_empty() || line.starts_with(";") || line.starts_with("#") { continue }
+        let line = if line.starts_with("-") { line.to_owned() } else { "--$line" }
+        let words: Vec<str> = []
+        let i: u64 = 0
+        for c in line.chars() {
+            let c: u32 = c
+            if c == '=' || std.text.is_whitespace(std.text.Char(c)) {
+                words.push(line[0..i].clone())
+                let rest: view str = trim_white(line[i + std.text.from_scalar(c).len()..])
+                let value = rest.to_owned()
+                words.push(value.trim_matches("\"'"))
+                break
+            }
+            i += std.text.from_scalar(c).len()
+        }
+        if words.is_empty() { words.push(line.clone()) }
+        settings.take_words(words) catch { e => fail e.at(full_path(f), n, line) }
+    }
+    settings
+}
 
 /// Read the command line, and the settings unless that says not to.
 pub fn read_options(words: Vec<str>) -> Options needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Fail } {
-    fail failed("other", "not written yet")
+    let o = Options { real_today: today_here() }
+    o.take_words(words)?
+    let settings = Options {}
+    if !o.has("args-only") && settings_file(o) is .Some(f) { settings = read_settings(f)? }
+    if o.files.is_empty() { o.files = std.mem.take(mut settings.files) }
+    if o.files.is_empty() && std.sys.Env.var_bytes("LEDGER_FILE") is .Some(f) {
+        if !f.is_empty() { o.files.push(text_of(f.view_of().to_vec())) }
+    }
+    let .Some(c) = command_named(o.command) else {
+        if o.command.is_empty() { return o }
+        fail failed("unknown-command", "Unknown command \"${clip(o.command, 60)}\"")
+    }
+    o.command = COMMANDS[c].1
+    o.kind = COMMANDS[c].2
+    // Those of the command line come last, and so they count.
+    let all: Vec<Given> = []
+    for g in settings.given {
+        if o.fits(g.name) { all.push(g.clone()) }
+    }
+    all.append_move(move o.given)
+    o.given = all
+    // A table, one column for each period.
+    if o.kind == 'b' && (o.has("json") || o.has("pivot") || o.period(o.now()?)?.step is .Some(_)) { o.kind = 't' }
+    o.refuse()?
+    o
 }
 
 /// An option as --help shows it. The letter is ' ' if it has none.
@@ -39,19 +392,74 @@ pub struct OptionText {
 }
 
 /// The options of a command. Either those of every command, or its own.
-pub fn options_of(command: str, everywhere: bool) -> Vec<OptionText> { [] }
+pub fn options_of(command: str, everywhere: bool) -> Vec<OptionText> {
+    let kind: u8 = if command_named(command) is .Some(c) { COMMANDS[c].2 } else { ' ' }
+    let out: Vec<OptionText> = []
+    for i in 0..OPTIONS.len() {
+        let on = OPTIONS[i].3
+        // The balance has two kinds.
+        let fits = everywhere || has_kind(on, kind) || kind == 'b' && has_kind(on, 't')
+        if (on == ALL) == everywhere && fits {
+            out.push(OptionText { name: OPTIONS[i].0, letter: OPTIONS[i].1, text: OPTIONS[i].4 })
+        }
+    }
+    out
+}
 
 /// The command that --help or `help` is about, or nothing.
-pub fn Options.asked(o: Options) -> str { "" }
+pub fn Options.asked(o: Options) -> str {
+    if o.command != "help" || o.has("help") { return o.command.clone() }
+    if o.args.is_empty() { return "" }
+    if command_named(o.args[0]) is .Some(c) { COMMANDS[c].1 } else { "" }
+}
 
-pub fn Options.is_plain_balance(o: Options) -> bool { false }
+priv fn Options.fits(o: Options, name: str) -> bool {
+    let .Some(n) = option_named(name) else { return false }
+    OPTIONS[n].3 == ALL || has_kind(OPTIONS[n].3, o.kind)
+}
 
-pub fn Options.now(o: Options) -> Now fails { Fail } { fail failed("other", "not written yet") }
+priv fn Options.refuse(o: Options) fails { Fail } {
+    for g in o.given {
+        if o.fits(g.name) { continue }
+        if g.name == "json" {
+            fail failed(
+                "no-json",
+                "--json works with balance, register, incomestatement, balancesheet, envelopes, budget, cashflow, gains, check, add, import, reconcile, correct, lock and sql, not with ${o.command}"
+            )
+        }
+        fail failed("other", "--${g.name} does not work in this report")
+    }
+}
 
-pub fn Options.checks(o: Options) -> Checks { Checks {} }
+pub fn Options.is_plain_balance(o: Options) -> bool { o.kind == 'b' }
+
+pub fn Options.now(o: Options) -> Now fails { Fail } {
+    let now = Now { today: o.real_today, week_start: 0 }
+    if o.get("now") is .Some(d) { now.today = parse_day(d, now)? }
+    if o.get("start-of-week") is .Some(d) {
+        let day = name_index(DAYS, std.text.lower(d)) ?? (std.text.parse_u64(d) ?? 7)
+        if day > 6 { fail failed("bad-date", "\"${clip(d, 60)}\" is no day of the week") }
+        now.week_start = day.to_u32()
+    }
+    now
+}
+
+pub fn Options.checks(o: Options) -> Checks {
+    Checks {
+        strict: if o.has("pedantic") { 2 } else if o.has("strict") { 1 } else { 0 },
+        permissive: o.has("permissive"), use_aux: o.has("aux-date")
+    }
+}
 
 /// The period of -p, with the length of its parts if there is one.
-pub fn Options.period(o: Options, now: Now) -> Period fails { Fail } { fail failed("other", "not written yet") }
+pub fn Options.period(o: Options, now: Now) -> Period fails { Fail } {
+    let p = if o.get("period") is .Some(s) { parse_period(s, now)? } else { Period {} }
+    if o.last(["daily", "weekly", "monthly", "quarterly", "yearly"]) is .Some(name) { p.step = parse_period(name, now)?.step }
+    if p.step is .Some(_) && !has_kind("btierh", o.kind) {
+        fail failed("other", "--period with parts such as months does not work in this report")
+    }
+    p
+}
 
 pub struct Limits {
     begin: Option<Date> = .None
@@ -59,9 +467,36 @@ pub struct Limits {
 }
 
 /// The first day that is asked for, and the first after it.
-pub fn Options.span(o: Options, now: Now) -> Limits fails { Fail } { fail failed("other", "not written yet") }
+pub fn Options.span(o: Options, now: Now) -> Limits fails { Fail } {
+    let p = o.period(now)?
+    let s = Limits { begin: p.begin, end: p.end }
+    if o.get("begin") is .Some(d) {
+        let day = parse_day(d, now)?
+        if s.begin is .None || (s.begin ?? day) < day { s.begin = .Some(day) }
+    }
+    if o.get("end") is .Some(d) { s.end_by(parse_day(d, now)?) }
+    if o.has("current") { s.end_by(now.today.add_days(1)) }
+    s
+}
 
-pub fn Options.depth(o: Options) -> Option<u64> fails { Fail } { fail failed("other", "not written yet") }
+priv fn Limits.end_by(mut s: Limits, day: Date) {
+    if s.end is .None || (s.end ?? day) > day { s.end = .Some(day) }
+}
+
+pub fn Options.depth(o: Options) -> Option<u64> fails { Fail } {
+    let collapse = o.has("collapse")
+    let .Some(n) = o.number("depth")? else { return if collapse { .Some(1) } else { .None } }
+    if n == 0 { fail failed("other", "--depth needs a number above zero") }
+    if collapse { fail failed("other", "--depth does not work together with --collapse") }
+    .Some(n)
+}
+
+/// The day where we are, by the time zone of the system.
+priv fn today_here() -> Date needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    let secs = t.ns.div_floor(1_000_000_000) + (std.sys.Clock.zone_offset(t) ?? 0)
+    Date { days: secs.div_floor(86_400).to_i32() }
+}
 
 /// Which postings a report is about.
 pub struct Filter {
@@ -74,14 +509,39 @@ pub struct Filter {
 
 /// Of a journal that has been read, so that the patterns can learn its accounts.
 pub fn new_filter(o: Options, mut j: Journal, args: Vec<str>) -> Filter fails { Fail } {
-    fail failed("other", "not written yet")
+    let now = j.now
+    let s = o.span(now)?
+    let f = Filter { begin: s.begin, end: s.end, states: [], real: o.has("real"), also: [] }
+    if o.has("cleared") { f.states.push(.Cleared) }
+    if o.has("uncleared") {
+        f.states.push(.None)
+        f.states.push(.Pending)
+    }
+    if o.has("pending") { f.states.push(.Pending) }
+    for g in o.given {
+        if g.name == "limit" { f.also.push(parse_expr(g.value, mut j.comms, now)?) }
+    }
+    if query(args, mut j.comms, now)? is .Some(e) { f.also.push(e) }
+    for e in mut f.also { e.learn(j) }
+    f
 }
 
 pub fn Filter.keeps(f: Filter, j: Journal, x: Xact, p: Post) -> bool fails { Fail } {
-    fail failed("other", "not written yet")
+    if f.begin is .Some(_) || f.end is .Some(_) {
+        let d = j.date(x, p)
+        if f.begin is .Some(b) && d < b { return false }
+        if f.end is .Some(e) && d >= e { return false }
+    }
+    if f.real && p.has(VIRTUAL) { return false }
+    if !f.states.is_empty() && !f.states.contains(state_of(x, p)) { return false }
+    for e in f.also {
+        if !e.holds(j, x, p)? { return false }
+    }
+    true
 }
 
 /// --amount, if it is given.
 pub fn amount_expr(o: Options, mut k: Comms, now: Now) -> Option<Expr> fails { Fail } {
-    fail failed("other", "not written yet")
+    let .Some(e) = o.get("amount") else { return .None }
+    .Some(parse_expr(e, mut k, now)?)
 }
