@@ -1,6 +1,8 @@
 # A tag such as v0.0.1 tests the program on each system, and makes the downloads for docs/install.sh.
+# Started by hand, it does the same without a release.
 name: release
 on:
+  workflow_dispatch:
   push:
     tags: ["v*"]
 permissions:
@@ -20,6 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: test "v$(sed -n 's/^.*const VERSION.* = "\(.*\)"/\1/p' src/main.blood)" = "$GITHUB_REF_NAME"
+        if: github.ref_type == 'tag'
       - uses: ./.github/actions/blood
       - run: blood check
       - run: blood test
@@ -62,6 +65,7 @@ jobs:
           name: ${{ matrix.target }}
           path: blood-money-*.tar.gz*
   release:
+    if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-24.04
     permissions:
