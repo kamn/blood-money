@@ -107,8 +107,6 @@ pub struct Section {
     total: Vec<Sum>
 }
 
-pub fn no_sums(n: u64) -> Vec<Sum> { Vec.from_fn(n) { _ => Sum.new() } }
-
 pub fn plus_all(mut sums: Vec<Sum>, more: Vec<Sum>) {
     for i in 0..std.num.min(sums.len(), more.len()) { sums[i].plus(more[i]) }
 }
