@@ -10,14 +10,1617 @@ pub struct Checks {
     use_aux: bool = false
 }
 
+/// The lines of a file, by where they are in the text of the journal.
+priv struct Lines {
+    at: u32
+    end: u32
+    n: u32
+}
+
+/// The next line, without the spaces at its end.
+priv fn Lines.next(mut l: Lines, b: [u8]) -> Option<Txt> {
+    if l.at >= l.end { return .None }
+    let from = l.at
+    let to = std.bytes.find_byte(b, from.to_u64(), l.end.to_u64(), '\n').to_u32()
+    l.at = to + 1
+    l.n += 1
+    while to > from && (b[to - 1] == ' ' || b[to - 1] == '\t' || b[to - 1] == '\r') { to -= 1 }
+    .Some(Txt { from, to })
+}
+
+/// The next line, if it is indented and not empty.
+priv fn Lines.below(mut l: Lines, b: [u8]) -> Option<Txt> {
+    if l.at >= l.end || b[l.at] != ' ' && b[l.at] != '\t' { return .None }
+    let at = l.at
+    let n = l.n
+    let t = blank_off(b, l.next(b) ?? NO_TEXT)
+    if t.is_empty() {
+        l.at = at
+        l.n = n
+        return .None
+    }
+    .Some(t)
+}
+
+/// Where the text up to the next line ends.
+priv fn Lines.done(l: Lines) -> u32 { if l.at < l.end { l.at } else { l.end } }
+
+@derive(Copy, Eq)
+priv enum Block {
+    Entry
+    Rule
+    Plan
+}
+
+/// `= QUERY` and what it adds.
+priv struct Rule {
+    when: Expr
+    note: Txt
+    /// The accounts, which can have $account in them.
+    names: Vec<str>
+    posts: Vec<Post>
+}
+
+/// Block `apply` changes, to go back to it.
+priv struct Applied {
+    kind: str
+    prefix: str
+    tags: u32
+    year: i32
+    fixed: u64
+}
+
+/// "apply fixed": what one of these always costs.
+priv struct FixedPrice {
+    of: Comm
+    price: Amount
+}
+
+priv struct PayeeAlias {
+    pattern: Pattern
+    payee: Txt
+}
+
+/// Work that has begun: when, for which account, on what, and the line that says so.
+@derive(Copy)
+priv struct Clock {
+    day: Date
+    seconds: u32
+    acct: u32
+    payee: Txt
+    note: Txt
+    line: u32
+}
+
+/// Block an account holds so far.
+priv struct AccountSums {
+    real: Sum
+    all: Sum
+}
+
+priv struct Reader {
+    /// The file being read.
+    file: u32
+    j: Journal
+    checks: Checks
+    problems: Vec<Problem>
+    now: Applied
+    before: Vec<Applied>
+    aliases: Map<str, str>
+    /// Accounts as they were written, until something changes what that means.
+    known: Map<str, u32>
+    bucket: Option<u32>
+    fixed: Vec<FixedPrice>
+    payees: Map<str, Txt>
+    payee_aliases: Vec<PayeeAlias>
+    declared_payees: Set<str>
+    declared_tags: Set<str>
+    rules: Vec<Rule>
+    clocks: Vec<Clock>
+    balances: Vec<AccountSums>
+    /// The lines of the note that is being read.
+    note: Vec<Txt>
+    /// The files that are being read, one in the other.
+    open: Vec<str>
+    /// The line that a mistake in this entry is on, and where the text to show with it ends.
+    line: u32
+    shown: u32
+    /// Block the postings of an entry add up to, without and with brackets.
+    sums: AccountSums
+}
+
+priv fn new_account_sums() -> AccountSums { AccountSums { real: Sum.new(), all: Sum.new() } }
+
 /// Read files one after another. The first can come with its text, if that is not what it has on disk.
 pub fn read_files(files: Vec<str>, move given: Option<Vec<u8>>, now: Now, checks: Checks) -> Journal
 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Fail } {
-    fail failed("other", "not written yet")
+    let r = Reader {
+        file: 0, j: Journal.new(now, checks.use_aux), checks, problems: [],
+        now: Applied { kind: "", prefix: "", tags: 0, year: now.today.ymd().y, fixed: 0 },
+        before: [], aliases: Map.new(), known: Map.new(), bucket: .None, fixed: [], payees: Map.new(), payee_aliases: [],
+        declared_payees: Set.new(), declared_tags: Set.new(), rules: [], clocks: [], balances: [], note: [], open: [],
+        line: 0, shown: 0, sums: new_account_sums()
+    }
+    for f in files {
+        r.read_file(f, std.mem.take(mut given)) catch { Fail { problems } => r.problems.append_cloned(problems) }
+    }
+    r.limits()
+    if !r.problems.is_empty() { fail Fail { problems: std.mem.take(mut r.problems) } }
+    let Reader { j, .. } = move r
+    j
 }
 
+// --- text ---------------------------------------------------------------------
+
 /// Two spaces or a tab end a name, or the line does.
-pub fn name_end(s: str) -> u64 { 0 }
+pub fn name_end(s: str) -> u64 { name_stop(s, 0, s.len().to_u32()).to_u64() }
+
+priv fn name_stop(b: [u8], from: u32, to: u32) -> u32 {
+    let i = from
+    while i < to {
+        if b[i] == '\t' || b[i] == ' ' && i + 1 < to && (b[i + 1] == ' ' || b[i + 1] == '\t') { return i }
+        i += 1
+    }
+    to
+}
+
+/// Without the spaces and tabs at its start.
+priv fn blank_off(b: [u8], t: Txt) -> Txt {
+    let from = t.from
+    while from < t.to && (b[from] == ' ' || b[from] == '\t') { from += 1 }
+    Txt { from, to: t.to }
+}
+
+/// The first byte, or 0 if there is none.
+priv fn first_byte(b: [u8], t: Txt) -> u8 { if t.is_empty() { 0 } else { b[t.from] } }
+
+/// Without its first bytes.
+priv fn Txt.after(t: Txt, n: u32) -> Txt { Txt { from: t.from + n, to: t.to } }
+
+/// Where a byte is in it, or its end.
+priv fn where_is(b: [u8], t: Txt, c: u8) -> u32 {
+    std.bytes.find_byte(b, t.from.to_u64(), t.to.to_u64(), c).to_u32()
+}
+
+/// The first word, and what follows it.
+@derive(Copy)
+priv struct Words {
+    first: Txt
+    rest: Txt
+}
+
+priv fn split_first(b: [u8], t: Txt) -> Words {
+    let i = t.from
+    while i < t.to && b[i] != ' ' && b[i] != '\t' { i += 1 }
+    Words { first: Txt { from: t.from, to: i }, rest: blank_off(b, Txt { from: i, to: t.to }) }
+}
+
+/// The end of a pair of parentheses at the start, with others inside.
+priv fn closing(b: [u8], t: Txt) -> Option<u32> {
+    let depth: u32 = 0
+    let quote: u8 = 0
+    for i in t.from..t.to {
+        let c = b[i]
+        if quote != 0 {
+            if c == quote { quote = 0 }
+        } else if c == '"' || c == '\'' {
+            quote = c
+        } else if c == '(' {
+            depth += 1
+        } else if c == ')' {
+            depth -= 1
+            if depth == 0 { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// A number of few digits.
+priv fn small_number(s: str) -> Option<u32> {
+    let b: [u8] = s
+    let n: u32 = 0
+    let from: u64 = if b.len() > 1 && b[0] == '+' { 1 } else { 0 }
+    if b.is_empty() || b.len() > 9 { return .None }
+    for c in b[from..] {
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_u32()
+    }
+    .Some(n)
+}
+
+priv struct TimeRead {
+    seconds: u32
+    rest: Txt
+}
+
+/// 10:30 or 10:30:00 in seconds, and what follows.
+priv fn Journal.read_time(j: Journal, t: Txt) -> TimeRead fails { Fail } {
+    let w = split_first(j.text, t)
+    let parts = j.s(w.first).to_owned().split(":")
+    let seconds: u32 = 0
+    let good = parts.len() == 2 || parts.len() == 3
+    for i in 0..parts.len() {
+        let long = parts[i].len()
+        let n = small_number(parts[i]) ?? 99
+        if n >= (if i == 0 { 24u32 } else { 60u32 }) || long != 2 && !(long == 1 && i == 0) {
+            good = false
+            break
+        }
+        seconds = seconds * 60 + n
+    }
+    if !good { fail failed("bad-date", "Invalid date \"${clip(j.s(w.first), 60)}\": a time is written as 10:30:00") }
+    TimeRead { seconds: if parts.len() == 2 { seconds * 60 } else { seconds }, rest: w.rest }
+}
+
+priv fn decimals_of(n: Num) -> u32 { n.places() ?? 8 }
+
+/// Whether nothing follows an amount but a note.
+priv fn is_over(b: [u8], t: Txt) -> bool {
+    let c = first_byte(b, blank_off(b, t))
+    c == 0 || c == ';'
+}
+
+// --- files --------------------------------------------------------------------
 
 /// The full path of a file, as an error names it.
-pub fn full_path(s: str) -> str needs { std.sys.Fs } { "" }
+pub fn full_path(s: str) -> str needs { std.sys.Fs } {
+    if s.starts_with("/") { return s.clone() }
+    let dir = std.sys.Fs.resolve(".") ?? ""
+    let name: view str = if s.starts_with("./") { s[2..] } else { s[0..] }
+    if dir.ends_with("/") { "$dir$name" } else { "$dir/$name" }
+}
+
+/// Block the system says about a failure, with its number.
+priv fn system_says(kind: std.sys.IoKind) -> str {
+    let code = match kind {
+        .NotFound => std.os.ENOENT,
+        .Denied => std.os.EACCES,
+        .Exists => std.os.EEXIST,
+        .NotDir => std.os.ENOTDIR,
+        .IsDir => std.os.EISDIR,
+        .NotEmpty => std.os.ENOTEMPTY,
+        .Invalid => std.os.EINVAL,
+        .TimedOut => std.os.ETIMEDOUT,
+        .BrokenPipe => std.os.EPIPE,
+        .WouldBlock => std.os.EAGAIN,
+        .UnexpectedEof => 0,
+        .Other(code) => code,
+    }
+    "${kind.message()} (os error $code)"
+}
+
+priv fn bytes_of_file(name: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if name == "-" { return std.bytes.Bytes.into_vec(std.sys.Stdio.read_all_bytes(std.u64.MAX)?) }
+    std.sys.Fs.read_os(path_of(name))?
+}
+
+priv fn Reader.read_file(mut r: Reader, name: str, move given: Option<Vec<u8>>)
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Fail } {
+    let path = if name == "-" { "" } else { full_path(name) }
+    let bytes = match move given {
+        .Some(b) => b,
+        .None => bytes_of_file(name) catch {
+            std.sys.IoError { kind, .. } => {
+                fail failed("file", "Cannot read journal file \"$path\": ${system_says(kind)}")
+            }
+        },
+    }
+    let text = text_of(move bytes)
+    if r.j.text.len() + text.len() > 4_000_000_000 {
+        fail failed("file", "Cannot read journal file \"$path\": more than 4 GB of text")
+    }
+    let from = r.j.text.len().to_u32()
+    if from == 0 {
+        r.j.text = move text
+        // Most journals have a posting for each 40 bytes or more.
+        r.j.posts.reserve(r.j.text.len() / 40)
+        r.j.xacts.reserve(r.j.text.len() / 100)
+    } else {
+        r.j.text.push(text)
+    }
+    let end = r.j.text.len().to_u32()
+    let before = r.file
+    r.file = r.j.files.len().to_u32()
+    r.j.files.push(File { path: path.clone(), text: Txt { from, to: end } })
+    let l = Lines { at: if r.j.s(Txt { from, to: end }).starts_with("\u{feff}") { from + 3 } else { from }, end, n: 0 }
+    while l.next(r.j.text) is .Some(line) {
+        let n = l.n
+        r.read_line(mut l, line) catch {
+            f => {
+                let Fail { problems } = f.at(path, n, r.j.s(r.j.trimmed_end(Txt { from: line.from, to: l.done() })))
+                r.problems.append_move(move problems)
+            }
+        }
+    }
+    for c in std.mem.take(mut r.clocks) {
+        let name = r.j.accounts[c.acct].name.clone()
+        r.j.warnings.push(Problem {
+            code: "other", message: "The time for $name that began on ${iso(c.day)} is still running, so it does not count yet",
+            file: path.clone(), line: c.line, context: ""
+        })
+    }
+    r.file = before
+}
+
+priv fn Reader.read_line(mut r: Reader, mut l: Lines, line: Txt)
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Fail } {
+    let c = first_byte(r.j.text, line)
+    if c >= '0' && c <= '9' { return r.block(mut l, line, .Entry)? }
+    match c {
+        0 | ';' | '#' | '%' | '|' | '*' => {},
+        '=' => r.block(mut l, line, .Rule)?,
+        '~' => r.block(mut l, line, .Plan)?,
+        ' ' | '\t' => {
+            if first_byte(r.j.text, r.j.trimmed(line)) != ';' { fail failed("other", "An indented line has to follow an entry") }
+        },
+        _ => {
+            r.directive(mut l, line) catch {
+                f => {
+                    // Block stands below it means nothing without it.
+                    let shown = Txt { from: line.from, to: l.done() }
+                    let n = l.n
+                    while l.below(r.j.text) is .Some(_) {}
+                    fail f.at(r.j.files[r.file].path, n, r.j.s(r.j.trimmed_end(shown)))
+                }
+            }
+        },
+    }
+}
+
+// --- entries ------------------------------------------------------------------
+
+/// An entry, a rule or a plan, with all that is below it.
+priv fn Reader.block(mut r: Reader, mut l: Lines, line: Txt, what: Block) fails { Fail } {
+    let posts = r.j.posts.len()
+    r.line = l.n
+    r.shown = line.to
+    r.block_lines(mut l, line, what) catch {
+        f => {
+            r.note.clear()
+            r.j.posts.truncate(posts)
+            while l.below(r.j.text) is .Some(_) {}
+            fail f.at(r.j.files[r.file].path, r.line, r.j.text[line.from..r.shown])
+        }
+    }
+}
+
+priv fn Reader.block_lines(mut r: Reader, mut l: Lines, line: Txt, what: Block) fails { Fail } {
+    let first = r.j.posts.len().to_u32()
+    let x = Xact {
+        date: Date { days: 0 }, aux: .None, state: .None, inline_note: false, code: NO_TEXT, payee: NO_TEXT, note: NO_TEXT,
+        file: r.file, line: l.n, last_line: l.n, text: Txt { from: line.from, to: 0 }, first, end: first, applied: r.now.tags
+    }
+    let when: Option<Expr> = .None
+    match what {
+        .Entry => r.head(mut x, line)?,
+        .Plan => {
+            let t = r.j.trimmed(line.after(1))
+            x.payee = r.j.trimmed(Txt { from: t.from, to: name_stop(r.j.text, t.from, t.to) })
+        },
+        .Rule => {
+            let t = line.after(1)
+            if (try r.j.s(t).find("  ;")).ok() is .Some(i) { t.to = t.from + i.to_u32() }
+            let words = split_words(r.j.s(r.j.trimmed(t)))
+            when = query(words, mut r.j.comms, r.j.now)?
+            if when is .None { fail failed("bad-expression", "A line with \"=\" has to say which postings it is about") }
+        },
+    }
+    let any = false
+    let names: Vec<str> = []
+    // Where the note stands, which is read once it is whole.
+    let noted = l.n
+    while l.below(r.j.text) is .Some(s) {
+        if r.j.text.byte(s.from.to_u64()) == ';' {
+            r.note.push(s.after(1))
+            r.shown = if l.at > l.end { l.end } else { l.at - 1 }
+            noted = l.n
+            continue
+        }
+        if !r.note.is_empty() {
+            // A mistake in the note is shown with the line after it.
+            r.shown = if l.at > l.end { l.end } else { l.at - 1 }
+            r.line = noted
+            r.end_note(mut x, any)?
+        }
+        r.line = l.n
+        r.shown = if l.at > l.end { l.end } else { l.at - 1 }
+        any = true
+        noted = l.n
+        let p = r.posting(s, l.n, x, what, mut names)?
+        r.j.posts.push(p)
+        if what == .Entry { r.hold(r.j.posts.len() - 1) }
+    }
+    if !r.note.is_empty() {
+        r.line = noted
+        r.end_note(mut x, any)?
+    }
+    r.line = l.n
+    x.last_line = l.n
+    x.text.to = l.done()
+    if move when is .Some(when) {
+        r.rules.push(Rule { when, note: x.note, names, posts: r.take_posts(first) })
+        return
+    }
+    if !any {
+        // Such as "2024-01-01 open Assets:Bank" of beancount, which must not be passed over in silence.
+        if what == .Entry { fail failed("no-postings", "This has a date but no postings below it, so it says nothing") }
+        return
+    }
+    r.balance(x, r.line)?
+    x.end = r.j.posts.len().to_u32()
+    if what == .Plan {
+        let posts = r.take_posts(first)
+        r.j.plans.push(Plan { file: r.file, line: x.line, period: x.payee, posts })
+        return
+    }
+    for i in 0..r.rules.len() { r.apply(i, mut x)? }
+    if r.checks.strict > 0 { r.check_names(x, r.line)? }
+    r.j.xacts.push(x)
+}
+
+/// The last postings, from this one on.
+priv fn Reader.take_posts(mut r: Reader, first: u32) -> Vec<Post> {
+    let out: Vec<Post> = []
+    while r.j.posts.len() > first {
+        if r.j.posts.try_pop() is .Some(p) { out.push(p) }
+    }
+    out.reverse()
+    out
+}
+
+priv fn Reader.head(mut r: Reader, mut x: Xact, line: Txt) fails { Fail } {
+    let s = line
+    x.date = r.day(mut s)?
+    if first_byte(r.j.text, s) == '=' {
+        s = s.after(1)
+        x.aux = .Some(r.day(mut s)?)
+    }
+    let b: [u8] = r.j.text
+    let c = first_byte(b, s)
+    if c != 0 && c != ' ' && c != '\t' {
+        fail failed("bad-date", "Invalid date \"${clip(r.j.s(split_first(b, line).first), 60)}\"")
+    }
+    s = blank_off(b, s)
+    x.state = read_state(b, mut s)
+    if first_byte(b, s) == '(' {
+        let i = where_is(b, s, ')')
+        if i < s.to {
+            x.code = r.j.trimmed(Txt { from: s.from + 1, to: i })
+            s = blank_off(b, Txt { from: i + 1, to: s.to })
+        }
+    }
+    let end = s.to
+    let i = where_is(b, s, ';')
+    while i < s.to {
+        if i == s.from || b[i - 1] == '\t' || i > s.from + 1 && b[i - 1] == ' ' && b[i - 2] == ' ' {
+            end = i
+            r.note.push(Txt { from: i + 1, to: s.to })
+            x.inline_note = true
+            break
+        }
+        i = where_is(b, Txt { from: i + 1, to: s.to }, ';')
+    }
+    x.payee = r.payee(r.j.trimmed_end(Txt { from: s.from, to: end }))
+}
+
+/// `*` or `!`, and move on.
+priv fn read_state(b: [u8], mut s: Txt) -> State {
+    let c = first_byte(b, s)
+    if c != '*' && c != '!' { return .None }
+    s = blank_off(b, s.after(1))
+    if c == '*' { .Cleared } else { .Pending }
+}
+
+/// 1400-01-01 and 9999-12-31
+priv const FIRST_DAY: i32 = -208_188
+
+priv const LAST_DAY: i32 = 2_932_896
+
+/// The date at the start, and move on.
+priv fn Reader.day(r: Reader, mut s: Txt) -> Date fails { Fail } {
+    if read_date(r.j.s(s), r.now.year) is .Some(d) && d.date.days >= FIRST_DAY && d.date.days <= LAST_DAY {
+        s.from += d.len.to_u32()
+        return d.date
+    }
+    fail failed("bad-date", "Invalid date \"${clip(r.j.s(split_first(r.j.text, s).first), 60)}\"")
+}
+
+priv fn Reader.payee(mut r: Reader, t: Txt) -> Txt {
+    if r.payee_aliases.is_empty() { return t }
+    let s: view str = r.j.text[t.from..t.to]
+    if r.payees.lookup_str(s) is .Some(p) { return p }
+    let known = t
+    for a in r.payee_aliases {
+        if a.pattern.fits(s) {
+            known = a.payee
+            break
+        }
+    }
+    r.payees.insert(s.to_owned(), known)
+    known
+}
+
+/// Give the lines of a note to what they are below: the entry, or its last posting.
+priv fn Reader.end_note(mut r: Reader, mut x: Xact, of_post: bool) fails { Fail } {
+    let is_inline = r.note.len() == 1
+    let note = r.note[0]
+    if !is_inline {
+        let all: str = ""
+        for i in 0..r.note.len() {
+            if i > 0 { all.push("\n") }
+            all.push(r.j.s(r.note[i]))
+        }
+        note = r.j.keep(all)
+    }
+    r.note.clear()
+    if r.j.s(note).contains("::") {
+        let lines: Vec<Txt> = []
+        r.j.lines_of(note, mut lines)
+        for l in lines {
+            let tags: Vec<Tag> = []
+            r.j.tags_in(l, mut tags)
+            for t in tags {
+                if t.computed && t.value is .Some(v) {
+                    let e = parse_expr(r.j.text[v.from..v.to], mut r.j.comms, r.j.now)?
+                    r.j.computed.insert(v.from, e)
+                    break
+                }
+            }
+        }
+    }
+    let date: Option<Date> = .None
+    let aux: Option<Date> = .None
+    let b: [u8] = r.j.text
+    let i = where_is(b, note, '[')
+    while i < note.to {
+        let t = Txt { from: i + 1, to: note.to }
+        i = where_is(b, t, '[')
+        t.to = where_is(b, t, ']')
+        let c = first_byte(b, t)
+        if (c < '0' || c > '9') && c != '=' { continue }
+        let mid = where_is(b, t, '=')
+        let d = whole_date(r.j.s(Txt { from: t.from, to: mid }), r.now.year)
+        if mid == t.to {
+            if d is .Some(_) {
+                date = d
+                continue
+            }
+        } else {
+            let a = whole_date(r.j.s(Txt { from: mid + 1, to: t.to }), r.now.year)
+            if a is .Some(_) && (d is .Some(_) || c == '=') {
+                aux = a
+                if d is .Some(_) { date = d }
+                continue
+            }
+        }
+        // Something else in brackets has none of these.
+        if std.bytes.find_byte3(b, t.from.to_u64(), t.to.to_u64(), '/', '-', '.') < t.to {
+            fail failed("bad-date", "Invalid date \"[${clip(r.j.s(t), 60)}]\"")
+        }
+    }
+    if !of_post {
+        x.note = note
+        x.inline_note = x.inline_note && is_inline
+        if date is .Some(d) { x.date = d }
+        if aux is .Some(_) { x.aux = aux }
+        return
+    }
+    let at = r.j.posts.len() - 1
+    r.j.posts[at].note = note
+    if !is_inline { r.j.posts[at].flags &= ~INLINE }
+    if date is .Some(_) || aux is .Some(_) {
+        r.j.posts[at].edit_extra { mut e =>
+            e.date = date
+            e.aux = aux
+        }
+    }
+}
+
+/// Change what most postings do not have.
+priv fn Post.edit_extra(mut p: Post, change: (mut Extra) -> ()) {
+    let e = if std.mem.take(mut p.extra) is .Some(b) { b.take() } else { Extra {} }
+    change(mut e)
+    p.extra = .Some(Box.new(e))
+}
+
+// --- postings -----------------------------------------------------------------
+
+/// The full name of an account, from what is written.
+priv fn Reader.full_name(r: Reader, s: str) -> str {
+    if !r.aliases.is_empty() {
+        if r.aliases.get_view_str(s) is .Some(a) { return a.to_owned() }
+        if (try s.find(":")).ok() is .Some(i) && r.aliases.get_view_str(s[0..i]) is .Some(a) { return "$a${s[i..]}" }
+    }
+    "${r.now.prefix}$s"
+}
+
+priv fn Reader.account(mut r: Reader, t: Txt, x: Xact) -> u32 fails { Fail } {
+    let s: view str = r.j.text[t.from..t.to]
+    let a: u32 = 0
+    if r.known.lookup_str(s) is .Some(known) {
+        a = known
+    } else {
+        let written = s.to_owned()
+        let name = r.full_name(written)
+        a = r.j.add_account(name)?
+        r.known.insert(written, a)
+    }
+    if !r.j.payee_accounts.is_empty() && (r.j.accounts[a].name == "Unknown" || r.j.accounts[a].name == "Expenses:Unknown") {
+        for p in r.j.payee_accounts {
+            if p.pattern.fits(r.j.s(x.payee)) { return p.acct }
+        }
+    }
+    a
+}
+
+/// Something is not declared.
+priv fn Reader.complain(mut r: Reader, line: u32, code: str, message: str) fails { Fail } {
+    let p = Problem { code: code.clone(), message: message.clone(), file: r.j.files[r.file].path.clone(), line, context: "" }
+    if r.checks.strict > 1 { fail Fail { problems: [p] } }
+    r.j.warnings.push(p)
+}
+
+priv struct Value {
+    n: Num
+    c: Comm
+    /// The text of a sum in parentheses.
+    sum: Option<Txt>
+}
+
+/// An amount, or a sum in parentheses, and move on.
+priv fn Reader.value(mut r: Reader, mut s: Txt, tells: Tells) -> Value fails { Fail } {
+    let b: [u8] = r.j.text
+    if first_byte(b, s) != '(' {
+        let Read { n, c, end } = r.j.comms.read(r.j.text[s.from..s.to], tells)?
+        s.from += end.to_u32()
+        return Value { n, c, sum: .None }
+    }
+    let .Some(end) = closing(b, s) else { fail failed("bad-amount", "Missing \")\" in amount \"${clip(r.j.s(s), 60)}\"") }
+    let t = Txt { from: s.from, to: end + 1 }
+    s.from = end + 1
+    match parse_expr_as(r.j.text[t.from..t.to], mut r.j.comms, r.j.now, tells)? {
+        .Const(.Amount(a)) => Value { n: a.n.clone(), c: a.c, sum: .Some(t) },
+        _ => { fail failed("bad-amount", "No quantity in amount \"${clip(r.j.s(t), 60)}\"") },
+    }
+}
+
+/// If it stands between these, what is inside.
+priv fn inside(b: [u8], t: Txt, open: u8, close: u8) -> Option<Txt> {
+    if t.to - t.from < 2 || b[t.from] != open || b[t.to - 1] != close { return .None }
+    .Some(Txt { from: t.from + 1, to: t.to - 1 })
+}
+
+priv fn Reader.posting(mut r: Reader, line: Txt, n: u32, x: Xact, what: Block, mut names: Vec<str>) -> Post fails { Fail } {
+    let s = line
+    let state = read_state(r.j.text, mut s)
+    let end = name_stop(r.j.text, s.from, s.to)
+    let name = r.j.trimmed_end(Txt { from: s.from, to: end })
+    let rest = blank_off(r.j.text, Txt { from: end, to: s.to })
+    let flags: u16 = 0
+    if inside(r.j.text, name, '(', ')') is .Some(t) {
+        name = r.j.trimmed(t)
+        flags = VIRTUAL
+    }
+    if inside(r.j.text, name, '[', ']') is .Some(t) {
+        name = r.j.trimmed(t)
+        flags = VIRTUAL | BRACKET
+    }
+    // After "*" or "!" there can be a note where the account should be.
+    let c = first_byte(r.j.text, name)
+    if c == 0 || c == ';' { fail failed("other", "A posting needs an account") }
+    let acct: u32 = 0
+    if what == .Rule { names.push(r.full_name(r.j.s(name))) } else { acct = r.account(name, x)? }
+    let p = Post { amount: zero(), comm: PLAIN, acct, line: n, flags, state, note: NO_TEXT, extra: .None }
+    if r.checks.strict > 0 && what == .Entry && !r.j.accounts[acct].declared {
+        r.complain(n, "unknown-account", "Unknown account '${r.j.accounts[acct].name}'")?
+    }
+    c = first_byte(r.j.text, rest)
+    if c == 0 || c == ';' {
+        if c == ';' {
+            r.note.push(rest.after(1))
+            p.flags |= INLINE
+        }
+        p.flags |= LEFT_OUT
+        return p
+    }
+    if c != '=' {
+        let Value { n: number, c: comm, sum } = r.value(mut rest, .All)?
+        p.amount = number
+        p.comm = comm
+        if sum is .Some(_) { p.edit_extra { mut e => e.sum = sum } }
+        rest = blank_off(r.j.text, rest)
+        c = first_byte(r.j.text, rest)
+        if c != 0 && c != ';' || !r.fixed.is_empty() {
+            r.price(mut p, x, mut rest, what)?
+            rest = blank_off(r.j.text, rest)
+            c = first_byte(r.j.text, rest)
+        }
+        if r.checks.strict > 0 && what == .Entry && comm != PLAIN && !r.j.comms.info(r.j.comms.base(comm)).declared {
+            r.complain(n, "unknown-commodity", "Unknown commodity '${r.j.comms.info(comm).symbol}'")?
+        }
+    } else {
+        p.flags |= LEFT_OUT
+    }
+    if c == '=' && what != .Rule {
+        rest = blank_off(r.j.text, rest.after(1))
+        let v = r.value(mut rest, .All)?
+        rest = blank_off(r.j.text, rest)
+        c = first_byte(r.j.text, rest)
+        if what == .Entry { r.check_balance(mut p, v.n, v.c)? }
+    }
+    if c == ';' {
+        r.note.push(rest.after(1))
+        p.flags |= INLINE
+    } else if c != 0 {
+        let all = blank_off(r.j.text, Txt { from: end, to: s.to })
+        fail failed("bad-amount", "Unexpected \"${clip(r.j.s(rest), 40)}\" in amount \"${clip(r.j.s(all), 60)}\"")
+    }
+    p
+}
+
+/// The lot and the price, from `{` or `@` on, and move on.
+priv fn Reader.price(mut r: Reader, mut p: Post, x: Xact, mut s: Txt, what: Block) fails { Fail } {
+    let whole = s
+    let lot = Lot {}
+    let total: Option<Amount> = .None
+    let any = false
+    loop {
+        s = blank_off(r.j.text, s)
+        let c = first_byte(r.j.text, s)
+        if c == '{' {
+            let double = r.j.s(s).starts_with("{{")
+            s = blank_off(r.j.text, s.after(if double { 2 } else { 1 }))
+            if first_byte(r.j.text, s) == '=' {
+                lot.fixed = true
+                s = blank_off(r.j.text, s.after(1))
+            }
+            let v = r.value(mut s, .Look)?
+            s = blank_off(r.j.text, s)
+            if !r.j.s(s).starts_with(if double { "}}" } else { "}" }) { fail r.bad_price("Missing \"}\"", whole) }
+            s = s.after(if double { 2 } else { 1 })
+            if lot.price is .Some(_) { fail r.bad_price("Two costs", whole) }
+            if double {
+                lot.price = if v.n.div(p.amount.abs()) is .Some(n) { .Some(Amount { n, c: v.c }) } else { .None }
+                total = .Some(Amount { n: v.n.clone(), c: v.c })
+            } else {
+                lot.price = .Some(Amount { n: v.n.clone(), c: v.c })
+            }
+        } else if c == '[' {
+            let to = where_is(r.j.text, s, ']')
+            if to == s.to { fail r.bad_price("Missing \"]\"", whole) }
+            let t = Txt { from: s.from + 1, to }
+            let d = whole_date(r.j.s(r.j.trimmed(t)), r.now.year)
+            if d is .None { fail failed("bad-date", "Invalid date \"${clip(r.j.s(t), 60)}\"") }
+            lot.date = d
+            s.from = to + 1
+        } else if c == '(' {
+            let .Some(end) = closing(r.j.text, s) else { fail r.bad_price("Missing \")\"", whole) }
+            lot.note = .Some(r.j.s(Txt { from: s.from + 1, to: end }).to_owned())
+            s.from = end + 1
+        } else {
+            break
+        }
+        any = true
+    }
+    let base = p.comm
+    if any && base == PLAIN { fail r.bad_price("A lot without a commodity", whole) }
+    if lot.price is .Some(l) && r.j.comms.base(l.c) == base { fail r.bad_price("A price in the commodity itself", whole) }
+    let priced = first_byte(r.j.text, s) == '@'
+    if !any && !priced {
+        let i = r.now.fixed
+        while i > 0 {
+            i -= 1
+            if r.fixed[i].of == base {
+                lot.price = .Some(r.fixed[i].price.clone())
+                lot.fixed = true
+                break
+            }
+        }
+    }
+    if any {
+        p.edit_extra { mut e =>
+            e.lot = .Some(lot.clone())
+            e.lot_total = total.clone()
+        }
+    }
+    if priced {
+        let all = r.j.s(s).starts_with("@@")
+        s = blank_off(r.j.text, s.after(if all { 2 } else { 1 }))
+        let v = r.value(mut s, .Look)?
+        let c = v.c
+        if v.n.sign() < 0 { fail r.bad_price("A price below zero", whole) }
+        if c == base { fail r.bad_price("A price in the commodity itself", whole) }
+        let cost = if !all { v.n.mul(p.amount) } else if p.amount.sign() < 0 { v.n.neg() } else { v.n.clone() }
+        let rate: Option<Num> = if all { v.n.div(p.amount.abs()) } else { .Some(v.n.clone()) }
+        let places = if all { decimals_of(v.n) + decimals_of(p.amount) + 6 } else { decimals_of(v.n) }
+        if rate is .Some(n) && what == .Entry && base != PLAIN && c != PLAIN && !lot.fixed {
+            r.j.comms.list[c.id].money = true
+            r.j.prices.push(Price { of: base, date: x.date, seconds: 0, rate: n.clone(), is_in: c, places })
+        }
+        if lot.price is .Some(was) {
+            // Block is sold leaves at what it cost.
+            if was.c == c { cost = was.n.mul(p.amount) }
+        } else if base != PLAIN {
+            if rate is .Some(n) { lot.price = .Some(Amount { n: n.clone(), c }) }
+            if lot.date is .None { lot.date = .Some(x.date) }
+        }
+        p.edit_extra { mut e =>
+            e.rate = .Some(Rate { n: v.n.clone(), c, total: all })
+            e.cost = .Some(Amount { n: cost.clone(), c })
+        }
+    }
+    if base != PLAIN { p.comm = r.j.comms.with_lot(base, move lot) }
+}
+
+priv fn Reader.bad_price(r: Reader, why: str, whole: Txt) -> Fail {
+    failed("bad-price", "$why in \"${clip(r.j.s(whole), 60)}\"")
+}
+
+/// Count it for the balance of its account.
+priv fn Reader.hold(mut r: Reader, i: u64) {
+    let p = r.j.posts[i]
+    while r.balances.len() < r.j.accounts.len() { r.balances.push(new_account_sums()) }
+    let c = r.j.comms.base(p.comm)
+    if !p.has(VIRTUAL) { r.balances[p.acct].real.add(p.amount, c) }
+    r.balances[p.acct].all.add(p.amount, c)
+}
+
+/// Whether it is more than nothing with the decimals of its commodity, or with those of `like`.
+priv fn is_off(k: Comms, n: Num, c: Comm, like: Amount) -> bool {
+    let places = k.places(c) ?? 8
+    if c == like.c { places = std.num.max(places, decimals_of(like.n)) }
+    !n.round(places).is_zero()
+}
+
+/// `= AMOUNT`: check what the account holds, or make it so if no amount is given.
+priv fn Reader.check_balance(mut r: Reader, mut p: Post, number: Num, comm: Comm) fails { Fail } {
+    let has = Sum.new()
+    if p.acct < r.balances.len() {
+        has = if p.has(VIRTUAL) { r.balances[p.acct].all.clone() } else { r.balances[p.acct].real.clone() }
+    }
+    let set = p.has(LEFT_OUT)
+    let want = Amount { n: number.clone(), c: comm }
+    p.edit_extra { mut e =>
+        e.balance = .Some(want.clone())
+        e.set = set
+    }
+    // Zero of nothing is zero of all.
+    let any = comm == PLAIN && number.is_zero()
+    if set {
+        p.flags &= ~LEFT_OUT
+        if any && has.all.len() > 1 {
+            fail failed("two-empty-amounts", "The account holds several commodities: name the one that is to be zero")
+        }
+        if any && has.all.len() == 1 {
+            p.amount = has.all[0].n.neg()
+            p.comm = has.all[0].c
+        } else {
+            p.amount = number.sub(has.get(comm))
+            p.comm = comm
+        }
+        return
+    }
+    let k = r.j.comms
+    has.add(p.amount, k.base(p.comm))
+    let wrong = false
+    if any {
+        for a in has.all {
+            if is_off(k, a.n, a.c, want) { wrong = true }
+        }
+    } else {
+        wrong = is_off(k, has.get(comm).sub(number), comm, want)
+    }
+    if !wrong || r.checks.permissive { return }
+    let held: Vec<str> = []
+    if any {
+        for a in has.sorted(k) { held.push(k.text(a.n, a.c)) }
+    } else {
+        held.push(k.text(has.get(comm), comm))
+    }
+    let name = r.j.accounts[p.acct].name
+    fail failed(
+        "balance-assertion",
+        "Balance assertion failed: $name should have ${k.text(number, comm)}, but has ${std.text.join(held, ", ")}"
+    )
+}
+
+// --- adding up ----------------------------------------------------------------
+
+/// Fill in what was left out, or see that the entry adds up to zero.
+priv fn Reader.balance(mut r: Reader, x: Xact, last: u32) fails { Fail } {
+    let first = x.first.to_u64()
+    let sums = std.mem.replace(mut r.sums, new_account_sums())
+    sums.real.all.clear()
+    sums.all.all.clear()
+    let left_out: Option<u64> = .None
+    for i in first..r.j.posts.len() {
+        let p = r.j.posts[i]
+        if p.has(LEFT_OUT) {
+            if left_out is .Some(_) || !p.balances() {
+                fail Fail { problems: [Problem {
+                    code: "two-empty-amounts",
+                    message: if p.balances() { "Only one amount of an entry may be left out" } else { "An account in parentheses needs an amount" },
+                    file: r.j.files[r.file].path.clone(), line: p.line, context: ""
+                }] }
+            }
+            left_out = .Some(i)
+        } else if p.balances() {
+            if p.has(BRACKET) { add_cost(mut sums.all, p) } else { add_cost(mut sums.real, p) }
+        }
+    }
+    if r.bucket is .Some(acct) && r.j.posts.len() == first + 1 && left_out is .None && !sums.real.is_zero() {
+        left_out = .Some(first + 1)
+        r.j.posts.push(Post {
+            amount: zero(), comm: PLAIN, acct, line: last, flags: LEFT_OUT, state: .None, note: NO_TEXT, extra: .None
+        })
+    }
+    if left_out is .Some(i) {
+        let bracket = r.j.posts[i].has(BRACKET)
+        r.fill(i, if bracket { sums.all } else { sums.real })
+        if bracket { sums.all.all.clear() } else { sums.real.all.clear() }
+    }
+    for bracket in [false, true] {
+        let sum = if bracket { sums.all } else { sums.real }
+        if sum.is_zero() || r.settle(x, sum, bracket)? { continue }
+        let off = sum.all.clone()
+        off.sort_by { a, b => r.j.comms.order(a.c, b.c) }
+        let all: Vec<str> = []
+        for a in off { all.push(r.j.comms.full(a.n, a.c)) }
+        fail failed("unbalanced", "The entry does not balance: its amounts add up to ${std.text.join(all, ", ")}")
+    }
+    r.sums = sums
+}
+
+priv fn add_cost(mut s: Sum, p: Post) {
+    if p.extra is .None { return s.add(p.amount, p.comm) }
+    let c = p.cost()
+    s.add(c.n, c.c)
+}
+
+/// Give the opposite of a sum to the posting without an amount, with more postings for more commodities.
+priv fn Reader.fill(mut r: Reader, i: u64, missing: Sum) {
+    if missing.all.len() == 1 {
+        r.j.posts[i].amount = missing.all[0].n.neg()
+        r.j.posts[i].comm = missing.all[0].c
+        return r.hold(i)
+    }
+    let all = missing.all.clone()
+    all.sort_by { a, b => r.j.comms.order(a.c, b.c) }
+    let from = r.j.posts.len()
+    for nth in 0..all.len() {
+        let n = all[nth].n.neg()
+        let c = all[nth].c
+        if nth == 0 {
+            r.j.posts[i].amount = n
+            r.j.posts[i].comm = c
+        } else {
+            let p = r.j.posts[i]
+            let more = Post {
+                amount: n, comm: c, acct: p.acct, line: p.line, flags: p.flags | FURTHER, state: p.state, note: p.note, extra: .None
+            }
+            r.j.posts.push(more)
+        }
+    }
+    r.hold(i)
+    for k in from..r.j.posts.len() { r.hold(k) }
+}
+
+/// Whether amounts of this entry add up to nothing, with the decimals it is written in.
+priv fn Reader.is_settled(r: Reader, x: Xact, sum: Sum) -> bool {
+    let k = r.j.comms
+    for a in sum.all {
+        let own: Option<u32> = .None
+        for i in x.first..r.j.posts.len().to_u32() {
+            let p = r.j.posts[i]
+            if k.base(p.comm) != k.base(a.c) || p.has(LEFT_OUT | GENERATED) { continue }
+            if p.extra is .Some(e) && (e.view().set || e.view().sum is .Some(_)) { continue }
+            if p.amount.places() is .Some(n) && n >= (own ?? 0) { own = .Some(n) }
+        }
+        let places = own ?? (k.places(a.c) ?? 8)
+        if !a.n.round(places).is_zero() { return false }
+    }
+    true
+}
+
+/// Whether the sum of an entry is nothing in the end: with lots at their cost, or as an exchange.
+priv fn Reader.settle(mut r: Reader, x: Xact, sum: Sum, bracket: bool) -> bool fails { Fail } {
+    if r.is_settled(x, sum) { return true }
+    let at_cost = Sum.new()
+    let plain = Sum.new()
+    let lots = false
+    let bare = false
+    let priced = false
+    let used: Vec<Comm> = []
+    let last = r.j.posts.len()
+    for i in x.first.to_u64()..last {
+        let p = r.j.posts[i]
+        if !p.balances() || p.has(BRACKET) != bracket { continue }
+        let k = r.j.comms
+        let cost = p.cost()
+        let lot = k.lot(p.comm)
+        if lot is .Some(l) && l.price is .Some(rate) && !p.has_cost() {
+            at_cost.add(rate.n.mul(cost.n), rate.c)
+        } else {
+            at_cost.add(cost.n, cost.c)
+        }
+        plain.add(cost.n, k.base(cost.c))
+        if lot is .Some(_) { lots = true } else { bare = true }
+        if p.has_cost() { priced = true }
+        if !used.contains(cost.c) { used.push(cost.c) }
+    }
+    if lots && r.is_settled(x, at_cost) {
+        for i in x.first.to_u64()..last {
+            let p = r.j.posts[i]
+            if !p.balances() || p.has(BRACKET) != bracket || p.has_cost() { continue }
+            let .Some(lot) = r.j.comms.lot(p.comm) else { continue }
+            let .Some(price) = lot.price else { continue }
+            let rate = price.n.clone()
+            let of = price.c
+            // It was worth that on this day, too.
+            if !lot.fixed {
+                let base = r.j.comms.base(p.comm)
+                r.j.comms.list[of.id].money = true
+                let places = rate.places() ?? 12
+                r.j.prices.push(Price { of: base, date: x.date, seconds: 0, rate: rate.clone(), is_in: of, places })
+            }
+            let cost = Amount { n: rate.mul(r.j.posts[i].amount), c: of }
+            r.j.posts[i].edit_extra { mut e => e.cost = .Some(cost.clone()) }
+        }
+        return true
+    }
+    // A lot can be named on one side only.
+    if lots && bare && r.is_settled(x, plain) { return true }
+    if used.len() != 2 { return false }
+    let a = used[0]
+    let b = used[1]
+    let of = sum.get(a)
+    let gives = sum.get(b)
+    if lots || priced || of.sign() * gives.sign() >= 0 || a == PLAIN || b == PLAIN { return false }
+    let rate = (gives.div(of) ?? zero()).abs()
+    let with_lot = r.j.comms.with_lot(a, Lot { price: .Some(Amount { n: rate.clone(), c: b }), date: .Some(x.date) })
+    for i in x.first.to_u64()..last {
+        let p = r.j.posts[i]
+        if !p.balances() || p.has(BRACKET) != bracket || p.comm != a { continue }
+        let cost = Amount { n: p.amount.mul(rate), c: b }
+        r.j.posts[i].edit_extra { mut e => e.cost = .Some(cost.clone()) }
+        r.j.posts[i].comm = with_lot
+        r.j.posts[i].flags |= EXCHANGED
+    }
+    let places = std.num.min(decimals_of(gives) + decimals_of(of), r.j.comms.places(b) ?? 0) + 2 * decimals_of(of) + 12
+    r.j.prices.push(Price { of: a, date: x.date, seconds: 0, rate, is_in: b, places })
+    true
+}
+
+priv fn Reader.check_names(mut r: Reader, x: Xact, last: u32) fails { Fail } {
+    if !r.declared_payees.is_empty() && !r.declared_payees.contains(r.j.s(x.payee)) {
+        r.complain(last, "unknown-payee", "Unknown payee '${r.j.s(x.payee)}'")?
+    }
+    if r.declared_tags.is_empty() { return }
+    let lines: Vec<Txt> = []
+    r.j.lines_of(x.note, mut lines)
+    for i in x.first..r.j.posts.len().to_u32() {
+        if !r.j.posts[i].has(GENERATED | FURTHER) { r.j.lines_of(r.j.posts[i].note, mut lines) }
+    }
+    let tags: Vec<Tag> = []
+    for l in lines { r.j.tags_in(l, mut tags) }
+    for t in tags {
+        if !r.declared_tags.contains(r.j.s(t.name)) {
+            r.complain(last, "unknown-tag", "Unknown metadata tag '${r.j.s(t.name)}'")?
+        }
+    }
+}
+
+// --- rules --------------------------------------------------------------------
+
+/// Add what a rule says to an entry, whose postings are the last ones.
+priv fn Reader.apply(mut r: Reader, rule: u64, mut x: Xact) fails { Fail } {
+    let end = r.j.posts.len()
+    for i in x.first.to_u64()..end {
+        if r.j.posts[i].has(GENERATED) || !r.rules[rule].when.holds(r.j, x, r.j.posts[i])? { continue }
+        let from = r.j.posts.len()
+        for nth in 0..r.rules[rule].posts.len() {
+            let t = r.rules[rule].posts[nth]
+            if t.has(LEFT_OUT) { fail failed("two-empty-amounts", "Each posting of a line with \"=\" needs an amount") }
+            let name = r.rules[rule].names[nth].replace("$$account", r.j.accounts[r.j.posts[i].acct].name)
+            let acct = r.j.add_account(name)?
+            let new = Post { flags: t.flags | GENERATED, line: x.line, acct, ..t.clone() }
+            if new.comm == PLAIN {
+                new.amount = r.j.posts[i].amount.mul(t.amount)
+                new.comm = r.j.posts[i].comm
+            }
+            r.j.posts.push(new)
+            r.hold(r.j.posts.len() - 1)
+        }
+        let note = r.rules[rule].note
+        if !note.is_empty() {
+            let was = r.j.posts[i].note
+            if !was.is_empty() { note = r.j.keep("${r.j.s(was)}\n${r.j.s(note)}") }
+            r.j.posts[i].note = note
+            r.j.posts[i].flags &= ~INLINE
+        }
+        for bracket in [false, true] {
+            let sum = Sum.new()
+            for k in from..r.j.posts.len() {
+                let p = r.j.posts[k]
+                if p.balances() && p.has(BRACKET) == bracket { add_cost(mut sum, p) }
+            }
+            if !r.is_settled(x, sum) {
+                fail failed("unbalanced", "The entry does not balance with what the rule for ${r.j.account(r.j.posts[i])} adds")
+            }
+        }
+    }
+    x.end = r.j.posts.len().to_u32()
+}
+
+// --- other lines --------------------------------------------------------------
+
+priv fn not_supported(word: str) -> Fail {
+    failed("not-supported", "\"$word\" is a feature of ledger that blood-money does not have")
+}
+
+priv fn need_more(word: str, rest: Txt, what: str) fails { Fail } {
+    if rest.is_empty() { fail failed("other", "\"$word\" needs $what") }
+}
+
+priv fn Reader.directive(mut r: Reader, mut l: Lines, all: Txt)
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Fail } {
+    let c = first_byte(r.j.text, all)
+    let line = if c == '!' || c == '@' { all.after(1) } else { all }
+    let w = split_first(r.j.text, line)
+    let rest = w.rest
+    let word = r.j.s(w.first).to_owned()
+    if first_byte(r.j.text, line) == 'Y' && line.to - line.from > 1 {
+        let digit = r.j.text.byte(line.from.to_u64() + 1)
+        if digit >= '0' && digit <= '9' {
+            word = "Y"
+            rest = line.after(1)
+        }
+    }
+    match word {
+        "P" => r.market_price(rest)?,
+        "i" => r.clock_in(rest, l.n)?,
+        "o" => r.clock_out(rest)?,
+        "N" => {},
+        "D" => {
+            need_more(word, rest, "an amount such as $1,000.00")?
+            let s = rest
+            let v = r.j.comms.read(r.j.text[s.from..s.to], .All)?
+            s.from += v.end.to_u32()
+            if !is_over(r.j.text, s) { fail r.unexpected(s, rest) }
+            r.j.comms.default_comm = .Some(v.c)
+            r.j.comms.list[v.c.id].declared = true
+        },
+        "Y" | "year" => { r.now.year = r.year(rest)? },
+        "A" | "bucket" => {
+            need_more(word, rest, "an account")?
+            r.bucket = .Some(r.j.add_account(r.full_name(r.j.s(rest)))?)
+        },
+        "alias" => {
+            let mid = where_is(r.j.text, rest, '=')
+            let name = r.j.trimmed(Txt { from: rest.from, to: mid })
+            let of = if mid < rest.to { r.j.trimmed(Txt { from: mid + 1, to: rest.to }) } else { NO_TEXT }
+            if name.is_empty() || of.is_empty() {
+                fail failed("other", "\"alias\" needs a name and an account, as in \"alias food=Expenses:Food\"")
+            }
+            r.add_alias(name, r.j.s(of).to_owned())
+        },
+        "include" => r.include(rest)?,
+        "comment" | "test" => {
+            while l.next(r.j.text) is .Some(t) {
+                if !r.j.s(t).starts_with("end") { continue }
+                let what = r.j.s(r.j.trimmed(t.after(3)))
+                if what == word || what.is_empty() { break }
+            }
+        },
+        "apply" => r.start(rest)?,
+        "end" => {
+            let two = split_first(r.j.text, rest)
+            let kind = r.j.s(if r.j.s(two.first) == "apply" { two.rest } else { rest })
+            if r.before.is_empty() || !kind.is_empty() && kind != r.now.kind { fail failed("other", "\"${r.j.s(line)}\" ends nothing") }
+            r.now = r.before.pop() ?? r.now.clone()
+            r.known.clear()
+        },
+        "account" => {
+            need_more(word, rest, "a name")?
+            r.account_line(mut l, rest)?
+        },
+        "commodity" => {
+            need_more(word, rest, "a name")?
+            r.commodity_line(mut l, rest)?
+        },
+        "payee" => {
+            need_more(word, rest, "a name")?
+            let _ = r.declared_payees.insert(r.j.s(rest).to_owned())
+            while r.setting(mut l) is .Some(s) {
+                match s.key {
+                    "alias" if !s.value.is_empty() => {
+                        r.payee_aliases.push(PayeeAlias { pattern: pattern(r.j.s(s.value).to_owned())?, payee: rest })
+                        r.payees.clear()
+                    },
+                    "note" => {},
+                    "uuid" => { fail not_supported(s.key) },
+                    _ => r.unknown_setting("payee", s, l.n),
+                }
+            }
+        },
+        "tag" => {
+            need_more(word, rest, "a name")?
+            let _ = r.declared_tags.insert(r.j.s(rest).to_owned())
+            while r.setting(mut l) is .Some(s) {
+                match s.key {
+                    "note" => {},
+                    "assert" | "check" | "eval" => { fail not_supported(s.key) },
+                    _ => r.unknown_setting("tag", s, l.n),
+                }
+            }
+        },
+        "I" | "O" | "b" | "h" | "C" | "define" | "def" | "eval" | "python" | "import" | "value" | "assert" | "check" | "capture"
+        | "expr" => { fail not_supported(word) },
+        _ => { fail failed("unknown-directive", "Unknown directive \"${clip(word, 60)}\"") },
+    }
+}
+
+/// Block is left after an amount, or after the price in all of a line.
+priv fn Reader.unexpected(r: Reader, rest: Txt, all: Txt) -> Fail {
+    failed("bad-amount", "Unexpected \"${clip(r.j.s(blank_off(r.j.text, rest)), 40)}\" in amount \"${clip(r.j.s(all), 60)}\"")
+}
+
+priv fn Reader.add_alias(mut r: Reader, name: Txt, of: str) {
+    r.aliases.insert(r.j.s(name).to_owned(), of.clone())
+    r.known.clear()
+}
+
+/// A line below a directive.
+priv struct Setting {
+    key: str
+    value: Txt
+}
+
+priv fn Reader.setting(r: Reader, mut l: Lines) -> Option<Setting> {
+    while l.below(r.j.text) is .Some(t) {
+        if r.j.text.byte(t.from.to_u64()) == ';' { continue }
+        let w = split_first(r.j.text, t)
+        return .Some(Setting { key: r.j.s(w.first).to_owned(), value: w.rest })
+    }
+    .None
+}
+
+priv fn Reader.unknown_setting(mut r: Reader, of: str, s: Setting, line: u32) {
+    let message = if s.value.is_empty() && (s.key == "alias" || s.key == "payee") {
+        "Ignoring $of setting '${s.key}' without a value"
+    } else {
+        "Ignoring unknown $of setting '${s.key}'"
+    }
+    r.j.warnings.push(Problem { code: "other", message, file: r.j.files[r.file].path.clone(), line, context: "" })
+}
+
+/// Without quotes at its ends.
+priv fn unquoted(s: view str) -> str {
+    let all = s.to_owned()
+    std.text.trim_matches(all, "\"").clone()
+}
+
+priv fn Reader.account_line(mut r: Reader, mut l: Lines, rest: Txt) fails { Fail } {
+    let name = "${r.now.prefix}${r.j.s(Txt { from: rest.from, to: name_stop(r.j.text, rest.from, rest.to) })}"
+    let a = r.j.add_account(name)?
+    r.j.accounts[a].declared = true
+    while r.setting(mut l) is .Some(s) {
+        let is_empty = s.value.is_empty()
+        match s.key {
+            "alias" if !is_empty => r.add_alias(s.value, name),
+            "note" => r.j.accounts[a].notes.push(s.value),
+            "payee" if !is_empty => r.j.payee_accounts.push(PayeeAccount { pattern: pattern(r.j.s(s.value).to_owned())?, acct: a }),
+            "default" => { r.bucket = .Some(a) },
+            "open" | "close" => {
+                let day = whole_date(r.j.s(s.value), r.now.year)
+                if day is .None { fail failed("bad-date", "Invalid date \"${clip(r.j.s(s.value), 60)}\"") }
+                if s.key == "open" { r.j.accounts[a].opened = day } else { r.j.accounts[a].closed = day }
+            },
+            "commodity" | "commodities" if !is_empty => {
+                for part in r.j.s(s.value).to_owned().replace(",", " ").split(" ") {
+                    if !part.is_empty() { r.j.accounts[a].only.push(r.j.comms.of(unquoted(part))) }
+                }
+            },
+            "assert" | "check" | "eval" | "value" => { fail not_supported(s.key) },
+            _ => r.unknown_setting("account", s, l.n),
+        }
+    }
+}
+
+priv fn Reader.commodity_line(mut r: Reader, mut l: Lines, rest: Txt) fails { Fail } {
+    let t = r.j.trimmed(Txt { from: rest.from, to: name_stop(r.j.text, rest.from, rest.to) })
+    if first_byte(r.j.text, rest) == '"' { t = Txt { from: rest.from + 1, to: where_is(r.j.text, rest.after(1), '"') } }
+    if t.is_empty() { fail failed("other", "\"commodity\" needs a name") }
+    let symbol = r.j.s(t).to_owned()
+    let c = r.j.comms.of(symbol)
+    r.j.comms.list[c.id].declared = true
+    while r.setting(mut l) is .Some(s) {
+        let v = s.value
+        match s.key {
+            "format" => {
+                let got = r.j.comms.read(r.j.text[v.from..v.to], .Format)?
+                if got.c != c || !is_over(r.j.text, v.after(got.end.to_u32())) {
+                    fail failed("bad-amount", "The format \"${clip(r.j.s(v), 60)}\" is no amount of $symbol")
+                }
+            },
+            "alias" if !v.is_empty() => r.j.comms.alias(unquoted(r.j.s(v)), c),
+            "note" => {},
+            "nomarket" => { r.j.comms.list[c.id].nomarket = true },
+            "default" => { r.j.comms.default_comm = .Some(c) },
+            "assert" | "check" | "eval" | "value" => { fail not_supported(s.key) },
+            _ => r.unknown_setting("commodity", s, l.n),
+        }
+    }
+}
+
+/// Postings to accounts that were not open that day, or in something they may not hold. In the
+/// end, as an account can be declared below its entries.
+priv fn Reader.limits(mut r: Reader) {
+    let any = false
+    for a in r.j.accounts {
+        if a.opened is .Some(_) || a.closed is .Some(_) || !a.only.is_empty() { any = true }
+    }
+    if !any { return }
+    for x in r.j.xacts {
+        for i in x.first..x.end {
+            let p = r.j.posts[i]
+            let name = r.j.account(p)
+            let day = p.own_date() ?? x.date
+            let code = "account-closed"
+            let message = ""
+            if r.j.opened(p.acct) is .Some(d) && day < d {
+                message = "$name was not open yet on ${iso(day)}: it opens on ${iso(d)}"
+            } else if r.j.closed(p.acct) is .Some(d) && day > d {
+                message = "$name was closed by ${iso(day)}: its last day is ${iso(d)}"
+            } else if r.j.limited(p.acct) is .Some(of) && !p.amount.is_zero() {
+                let base = r.j.comms.base(p.comm)
+                if r.j.accounts[of].only.contains(base) { continue }
+                let all: Vec<str> = []
+                for c in r.j.accounts[of].only { all.push(r.j.comms.info(c).name.clone()) }
+                code = "wrong-commodity"
+                message = "$name may only hold ${std.text.join(all, ", ")}, not ${r.j.comms.full(p.amount, base)}"
+            } else {
+                continue
+            }
+            r.problems.push(Problem {
+                code, message, file: r.j.files[x.file].path.clone(), line: p.line,
+                context: r.j.s(r.j.trimmed_end(x.text)).to_owned()
+            })
+        }
+    }
+}
+
+priv fn Reader.year(r: Reader, t: Txt) -> i32 fails { Fail } {
+    let y = small_number(r.j.s(r.j.trimmed(t))) ?? 0
+    if y < 1400 || y > 9999 { fail failed("bad-date", "\"${clip(r.j.s(t), 60)}\" is not a valid year") }
+    y.to_i32()
+}
+
+/// `i DATE TIME ACCOUNT  WHAT`: work on something begins.
+priv fn Reader.clock_in(mut r: Reader, all: Txt, line: u32) fails { Fail } {
+    let s = all
+    let day = r.day(mut s)?
+    let time = r.j.read_time(blank_off(r.j.text, s))?
+    s = time.rest
+    let end = name_stop(r.j.text, s.from, s.to)
+    let account = r.j.trimmed(Txt { from: s.from, to: end })
+    let what = blank_off(r.j.text, Txt { from: end, to: s.to })
+    let c = first_byte(r.j.text, account)
+    if c == 0 || c == ';' { fail failed("other", "\"i\" needs an account for the time after the day and hour") }
+    let mid = where_is(r.j.text, what, ';')
+    let name = r.full_name(r.j.s(account))
+    let acct = r.j.add_account(name)?
+    for c in r.clocks {
+        if c.acct == acct { fail failed("other", "The time for $name is running already: end it with \"o\" first") }
+    }
+    let note = if mid < what.to { Txt { from: mid + 1, to: what.to } } else { NO_TEXT }
+    r.clocks.push(Clock { day, seconds: time.seconds, acct, payee: r.j.trimmed(Txt { from: what.from, to: mid }), note, line })
+}
+
+/// Which of the running clocks is meant.
+priv fn Reader.running(r: Reader, name: str) -> u64 fails { Fail } {
+    if r.clocks.is_empty() { fail failed("other", "No time is running: \"i\" begins it") }
+    if name.is_empty() {
+        if r.clocks.len() == 1 { return 0 }
+        fail failed("other", "Several times are running: name the account of the one that ends")
+    }
+    let full = r.full_name(name)
+    for i in 0..r.clocks.len() {
+        if r.j.accounts[r.clocks[i].acct].name == full { return i }
+    }
+    fail failed("other", "No time is running for \"${clip(name, 60)}\"")
+}
+
+/// `o DATE TIME`: it ends, and becomes an entry with the hours. With several, the account says which.
+priv fn Reader.clock_out(mut r: Reader, all: Txt) fails { Fail } {
+    let s = all
+    let day = r.day(mut s)?
+    let time = r.j.read_time(blank_off(r.j.text, s))?
+    let t = Txt { from: time.rest.from, to: name_stop(r.j.text, time.rest.from, time.rest.to) }
+    let at = r.running(r.j.s(r.j.trimmed(Txt { from: t.from, to: where_is(r.j.text, t, ';') })))?
+    let c = r.clocks[at]
+    let length = (day.days - c.day.days).to_i64() * 86_400 + time.seconds.to_i64() - c.seconds.to_i64()
+    if length < 0 { fail failed("bad-date", "This ends before it begins, on line ${c.line}") }
+    let _ = r.clocks.try_remove(at)
+    let comm = r.j.comms.of("h")
+    r.j.comms.first_look(comm, true, false)
+    r.j.comms.at_least(comm, Num.Dec(0, 2))
+    let amount = whole_num(length).div(whole_num(3600)) ?? zero()
+    let first = r.j.posts.len().to_u32()
+    // In parentheses, as nothing balances it.
+    r.j.posts.push(Post {
+        amount, comm, acct: c.acct, line: c.line, flags: VIRTUAL, state: .None, note: NO_TEXT, extra: .None
+    })
+    let x = Xact {
+        date: c.day, aux: .None, state: .None, inline_note: !c.note.is_empty(), code: NO_TEXT, payee: c.payee, note: c.note,
+        file: r.file, line: c.line, last_line: c.line, text: NO_TEXT, first, end: first + 1, applied: r.now.tags
+    }
+    r.hold(first.to_u64())
+    for i in 0..r.rules.len() { r.apply(i, mut x)? }
+    if r.checks.strict > 0 && !r.j.accounts[c.acct].declared {
+        r.complain(c.line, "unknown-account", "Unknown account '${r.j.accounts[c.acct].name}'")?
+    }
+    r.j.xacts.push(x)
+}
+
+priv fn Reader.market_price(mut r: Reader, all: Txt) fails { Fail } {
+    let s = all
+    let date = r.day(mut s)?
+    s = blank_off(r.j.text, s)
+    let seconds: u32 = 0
+    let c = first_byte(r.j.text, s)
+    if c >= '0' && c <= '9' {
+        let time = r.j.read_time(s)?
+        seconds = time.seconds
+        s = time.rest
+    }
+    let w = split_first(r.j.text, s)
+    if first_byte(r.j.text, s) == '"' {
+        let to = where_is(r.j.text, s.after(1), '"')
+        if to < s.to { w = Words { first: Txt { from: s.from + 1, to }, rest: Txt { from: to + 1, to: s.to } } }
+    }
+    s = blank_off(r.j.text, w.rest)
+    if w.first.is_empty() || s.is_empty() {
+        fail failed("bad-amount", "No quantity specified: \"P\" needs a date, a commodity and its price")
+    }
+    let v = r.value(mut s, .Look)?
+    if !is_over(r.j.text, s) { fail r.unexpected(s, w.rest) }
+    let symbol = r.j.s(w.first).to_owned()
+    let of = r.j.comms.of(symbol)
+    if of == v.c { fail failed("bad-price", "The price of $symbol is in $symbol itself") }
+    r.j.comms.list[v.c.id].money = true
+    let places = decimals_of(v.n)
+    r.j.prices.push(Price { of, date, seconds, rate: v.n.clone(), is_in: v.c, places })
+}
+
+/// `apply KIND VALUE`
+priv fn Reader.start(mut r: Reader, rest: Txt) fails { Fail } {
+    let w = split_first(r.j.text, rest)
+    let kind = r.j.s(w.first).to_owned()
+    let value = r.j.s(w.rest).to_owned()
+    let new = r.now.clone()
+    if value.is_empty() && (kind == "account" || kind == "tag" || kind == "year" || kind == "fixed" || kind == "rate") {
+        fail failed("other", "\"apply $kind\" needs a value")
+    }
+    match kind {
+        "account" => new.prefix.push("$value:"),
+        "tag" => {
+            let all = r.j.applied[new.tags].clone()
+            all.push(if value.contains(":") { w.rest } else { r.j.keep(":$value:") })
+            new.tags = r.j.applied.len().to_u32()
+            r.j.applied.push(all)
+        },
+        "year" => { new.year = r.year(w.rest)? },
+        "fixed" | "rate" => {
+            let two = split_first(r.j.text, w.rest)
+            let symbol = r.j.s(two.first).to_owned()
+            let of = r.j.comms.of(unquoted(symbol))
+            let v = r.j.comms.read(r.j.text[two.rest.from..two.rest.to], .Look)?
+            if of == v.c { fail failed("bad-price", "The price of $symbol is in $symbol itself") }
+            r.fixed.truncate(new.fixed)
+            r.fixed.push(FixedPrice { of, price: Amount { n: v.n.clone(), c: v.c } })
+            new.fixed += 1
+        },
+        _ => { fail failed("unknown-directive", "Unknown directive \"apply ${clip(kind, 60)}\"") },
+    }
+    new.kind = if kind == "rate" { "fixed" } else { kind }
+    r.before.push(std.mem.replace(mut r.now, move new))
+    r.known.clear()
+}
+
+/// The same for all names of a file.
+priv fn file_id(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) ?? path.clone() }
+
+priv fn Reader.include(mut r: Reader, rest: Txt) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Fail } {
+    let name = r.j.s(inside(r.j.text, rest, '"', '"') ?? rest).to_owned()
+    if name.is_empty() { fail failed("other", "\"include\" needs a file") }
+    let here = r.j.files[r.file].path.clone()
+    if name.starts_with("~/") {
+        let home = if std.sys.Env.var_bytes("HOME") is .Some(h) { text_of(h.view_of().to_vec()) } else { "" }
+        name = "$home${name[1..]}"
+    } else if !name.starts_with("/") {
+        let dir = if (try std.text.rfind(here, "/")).ok() is .Some(i) { if i == 0 { "/" } else { here[0..i] } } else { "." }
+        name = "$dir/$name"
+    }
+    if r.open.is_empty() { r.open.push(file_id(here)) }
+    let found: Vec<str> = [name.clone()]
+    if name.contains("*") || name.contains("?") {
+        found = []
+        for f in files_like(name) {
+            // The file itself can be among them.
+            if !r.open.contains(file_id(f)) { found.push(f.clone()) }
+        }
+    }
+    if found.is_empty() { fail failed("file", "File to include was not found: \"${clip(name, 1000)}\"") }
+    for f in found {
+        let this = file_id(f)
+        if r.open.contains(this) || r.open.len() > 100 {
+            fail failed("file", "File to include was included before by itself: \"$f\"")
+        }
+        r.open.push(this)
+        let done = try r.read_file(f, .None)
+        r.open.truncate(r.open.len() - 1)
+        if done is .Err(e) { fail failed("file", "File to include was not found: ${e.message()}") }
+    }
+}
+
+/// Whether a name is what `*` and `?` stand for.
+pub fn is_like(name: [u8], like: [u8]) -> bool {
+    let i: u64 = 0
+    let k: u64 = 0
+    // The last star, and where what it stands for ends.
+    let star: Option<u64> = .None
+    let end: u64 = 0
+    while i < name.len() {
+        if k < like.len() && like[k] == '*' {
+            star = .Some(k)
+            end = i
+            k += 1
+        } else if k < like.len() && (like[k] == '?' || like[k] == name[i]) {
+            i += 1
+            if like[k] == '?' {
+                while i < name.len() && name[i] & 0xC0 == 0x80 { i += 1 }
+            }
+            k += 1
+        } else if star is .Some(s) {
+            end += 1
+            i = end
+            k = s + 1
+        } else {
+            return false
+        }
+    }
+    while k < like.len() && like[k] == '*' { k += 1 }
+    k == like.len()
+}
+
+/// The files that a name with `*` and `?` stands for, in order.
+priv fn files_like(name: str) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = [""]
+    let parts = name.split("/")
+    for i in 1..parts.len() {
+        let part = parts[i]
+        if !part.contains("*") && !part.contains("?") {
+            for f in mut found { f.push("/$part") }
+            continue
+        }
+        let next: Vec<str> = []
+        for f in found {
+            let all = std.sys.Fs.list_lossless(if f.is_empty() { "/" } else { f }) ?? std.os.DirListing { entries: [], invalid: [] }
+            let names: Vec<str> = []
+            for e in all.entries { names.push(e.name.clone()) }
+            for b in all.invalid { names.push(text_of(b.clone())) }
+            for n in names {
+                if is_like(n, part) && (part.starts_with(".") || !n.starts_with(".")) { next.push("$f/$n") }
+            }
+        }
+        next.sort()
+        found = next
+    }
+    found.retain { f => is_file(f) }
+    found
+}
+
+priv fn is_file(f: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.stat_follow_os(path_of(f))).ok() is .Some(s) && s.kind == .File
+}
