@@ -823,10 +823,16 @@ test "what a price is in is money" {
         let j = read_text_of(s)?
         assert j.comms.list[j.comms.of("EUR").id].money && !j.comms.list[j.comms.of("X").id].money
     }
+}
+
+test "small things that changes to the reader showed" {
     all_told([
         ("2024/01/01 x\n  A  1 X @ $$2\n  B  -3 EUR", "3: The entry does not balance: its amounts add up to $$2, -3 EUR"),
         ("2024/01/01 x\n  A  1 @ $$2\n  B  -3 EUR", "3: The entry does not balance: its amounts add up to $$2, -3 EUR"),
         ("P 2024/01/01 \"X Y\"$$2", "2024-01-01+0 X Y at $$2"),
+        ("2024/01/01 x\n  A  ($$1.00 * 0.333)\n  B  $$-0.33", "2024-01-01 A $$0.33300; 2024-01-01 B $$-0.33"),
+        ("Y 9999999999", "1: \"9999999999\" is not a valid year"),
+        ("P 2024/01/01 9:30 X $$2", "2024-01-01+34200 X at $$2"),
         ("Y9998\n1/5 x\n  (A)  1", "9998-01-05 A 1"),
     ], 0)
 }
