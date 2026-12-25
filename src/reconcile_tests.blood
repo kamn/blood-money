@@ -1,0 +1,69 @@
+namespace money
+
+priv fn marked_text(line: str) -> str { std.bytes.to_str(marked_line(line)) ?? "" }
+
+test "the mark for cleared keeps the amount where it is" {
+    assert marked_text("    Assets:Bank      $5\n") == "    * Assets:Bank    $5\n"
+    assert marked_text("\tAssets:Bank  $5\n") == "\t* Assets:Bank  $5\n"
+    assert marked_text("  ! Assets:Bank      $5") == "  * Assets:Bank      $5"
+    assert marked_text("  Assets:Bank") == "  * Assets:Bank"
+}
+
+priv fn free_entry(x: u32, day: i32, n: i64) -> BankEntry {
+    BankEntry { x, p: x, date: day_of(2024, 1, 1).add_days(day), amount: Num.Dec(n, 0), import: .None, cleared: false }
+}
+
+priv fn row_of_bank(day: i32, n: i64) -> BankRow {
+    BankRow {
+        date: day_of(2024, 1, 1).add_days(day), payee: "", code: "", note: "", amount: Amount { n: Num.Dec(n, 0), c: PLAIN },
+        id: "", old: ""
+    }
+}
+
+/// Each row gets an entry of its own with its amount, not too far away, and no row is left with one that is near.
+test "rows find their entries" {
+    let r = std.rand.seeded(9)
+    let j = Journal.new(Now { today: day_of(2024, 6, 15), week_start: 0 }, false)
+    for _ in 0..500 {
+        let entries: Vec<BankEntry> = []
+        for i in 0..r.below(9) { entries.push(free_entry(i.to_u32(), r.below(90).to_i32(), 1 + r.below(3).to_i64())) }
+        let rows: Vec<BankRow> = []
+        for _ in 0..r.below(9) { rows.push(row_of_bank(r.below(90).to_i32(), 1 + r.below(3).to_i64())) }
+        let open = match_rows(j, mut entries, rows)
+        let matched: u64 = 0
+        for e in entries {
+            if e.matched { matched += 1 }
+        }
+        assert matched == rows.len() - open.len()
+        for n in [1i64, 2, 3] {
+            let of_rows: i64 = 0
+            let of_entries: i64 = 0
+            for i in 0..rows.len() {
+                if !open.contains(i) && rows[i].amount.n == Num.Dec(n, 0) { of_rows += 1 }
+            }
+            for e in entries {
+                if e.matched && e.amount == Num.Dec(n, 0) { of_entries += 1 }
+            }
+            assert of_rows == of_entries
+        }
+        for i in open {
+            for e in entries {
+                let days = rows[i].date.days - e.date.days
+                assert e.matched || e.amount != rows[i].amount.n || days < -DAYS_APART || days > DAYS_APART
+            }
+        }
+    }
+}
+
+test "an opposite entry cancels what it takes back, or what stood in its place" {
+    let c = Corrections { all: [], originals: [.Some(0)] }
+    c.all.push(Correction { x: 1, back: true, n: 0 })
+    c.all.push(Correction { x: 2, back: false, n: 0 })
+    // The amount was right: the new one goes, and the first stands for what the bank has.
+    let entries: Vec<BankEntry> = [free_entry(0, 1, 5), free_entry(1, 1, -5), free_entry(2, 1, 5)]
+    cancel_reversed(mut entries, c)
+    assert !entries[0].gone && entries[1].gone && entries[2].gone
+    entries = [free_entry(0, 1, 5), free_entry(1, 1, -5), free_entry(2, 1, 7)]
+    cancel_reversed(mut entries, c)
+    assert entries[0].gone && entries[1].gone && !entries[2].gone
+}

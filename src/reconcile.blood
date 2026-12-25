@@ -1,6 +1,358 @@
-// Compare with the bank, and mark what agrees.
+// Compare an account with the bank, and mark as cleared what the bank has, but only if that adds up
+// to the bank's balance.
 namespace money
 
+/// A cheque may take this long, if no other entry could be meant.
+priv const LATE_DAYS: i32 = 60
+
+/// A posting of the account, by its place and that of its entry.
+priv struct BankEntry {
+    x: u32
+    p: u32
+    /// Of what it corrects, if it does, as the bank knows nothing of that.
+    date: Date
+    amount: Num
+    /// What `import` noted.
+    import: Option<Txt>
+    cleared: bool
+    matched: bool = false
+    /// Taken back by an opposite entry, or that one.
+    gone: bool = false
+    /// The bank has it, as far as is known.
+    counted: bool = false
+    /// ... though nothing says so.
+    assumed: bool = false
+}
+
+priv fn BankEntry.is_free(e: BankEntry) -> bool { !e.matched && !e.gone }
+
+/// An entry that takes back another, or stands in its place, with the number of that reversal.
+@derive(Copy)
+priv struct Correction {
+    x: u32
+    back: bool
+    n: u64
+}
+
+priv struct Corrections {
+    all: Vec<Correction>
+    /// What each reversal takes back, if that was found.
+    originals: Vec<Option<u32>>
+}
+
+priv fn corrections_in(j: Journal) -> Corrections {
+    let out = Corrections { all: [], originals: [] }
+    let tagged: Vec<u32> = []
+    for i in 0..j.xacts.len() {
+        let x = j.xacts[i]
+        if entry_tag(j, x, REVERSES) is .Some(_) || entry_tag(j, x, CORRECTS) is .Some(_) { tagged.push(i.to_u32()) }
+    }
+    if tagged.is_empty() { return out }
+    let names: Map<str, Vec<u32>> = Map.new()
+    for i in 0..j.xacts.len() {
+        names.push_entry(entry_name(j, j.xacts[i]), i.to_u32())
+        names.push_entry(old_name(j, j.xacts[i]), i.to_u32())
+    }
+    let latest: Map<str, u64> = Map.new()
+    for i in tagged {
+        let x = j.xacts[i]
+        if entry_tag(j, x, REVERSES) is .Some(t) {
+            let back = opposite(j, x)
+            let found: Option<u32> = .None
+            if names.get_view_str(j.s(t)) is .Some(all) {
+                for o in all.view_of() {
+                    if found is .None && o != i && effect(j, j.xacts[o]) == back { found = .Some(o) }
+                }
+            }
+            latest.insert(j.s(t).to_owned(), out.originals.len())
+            out.all.push(Correction { x: i, back: true, n: out.originals.len() })
+            out.originals.push(found)
+        }
+        if entry_tag(j, x, CORRECTS) is .Some(t) && latest.lookup_str(j.s(t)) is .Some(n) {
+            out.all.push(Correction { x: i, back: false, n })
+        }
+    }
+    out
+}
+
+/// A free one of these entries with this amount.
+priv fn entry_with(entries: Vec<BankEntry>, x: u32, amount: Num) -> Option<u64> {
+    entries.find_index { e => e.x == x && e.is_free() && e.amount.cmp(amount) is .Equal }
+}
+
+/// An opposite entry cancels what replaced the wrong one, if the amount was right, so that the first
+/// still stands for what the bank has.
+priv fn cancel_reversed(mut entries: Vec<BankEntry>, c: Corrections) {
+    for a in c.all {
+        if !a.back { continue }
+        for i in 0..entries.len() {
+            if entries[i].x != a.x || !entries[i].is_free() { continue }
+            let opposite = entries[i].amount.neg()
+            let other: Option<u64> = .None
+            for b in c.all {
+                if other is .None && !b.back && b.n == a.n { other = entry_with(entries, b.x, opposite) }
+            }
+            if other is .None && c.originals[a.n] is .Some(o) { other = entry_with(entries, o, opposite) }
+            if other is .Some(o) {
+                entries[i].gone = true
+                entries[o].gone = true
+            }
+        }
+    }
+}
+
+/// Find the entry of each row: first by what import noted, then by amount and day, and then late
+/// ones. The answer is the rows that have none.
+priv fn match_rows(j: Journal, mut entries: Vec<BankEntry>, rows: Vec<BankRow>) -> Vec<u64> {
+    let open: Vec<u64> = []
+    for n in 0..rows.len() { open.push(n) }
+    for pass in 0..3 {
+        let left: Vec<u64> = []
+        for n in open {
+            let row = rows[n]
+            let best: Option<u64> = .None
+            let nearest: i32 = 0
+            let count: u64 = 0
+            for i in 0..entries.len() {
+                let e = entries[i]
+                if !e.is_free() { continue }
+                let days = row.date.days - e.date.days
+                let far = if days < 0 { -days } else { days }
+                let fits = match pass {
+                    0 => e.import is .Some(t) && (j.s(t) == row.id || j.s(t) == row.old),
+                    1 => far <= DAYS_APART && e.amount.cmp(row.amount.n) is .Equal,
+                    _ => !e.cleared && days >= 0 && days <= LATE_DAYS && e.amount.cmp(row.amount.n) is .Equal,
+                }
+                if !fits { continue }
+                count += 1
+                if best is .None || far < nearest {
+                    best = .Some(i)
+                    nearest = far
+                }
+            }
+            if best is .Some(i) && (pass < 2 || count == 1) { entries[i].matched = true } else { left.push(n) }
+        }
+        open = left
+    }
+    open
+}
+
+/// The line of a posting with the mark for cleared, and its amount where it was.
+priv fn marked_line(line: [u8]) -> Vec<u8> {
+    let at = skip_blank(line, 0)
+    let out: Vec<u8> = []
+    out.push_bytes(line[0..at])
+    out.push_bytes(b"* ")
+    if at < line.len() && line[at] == '!' {
+        at += 1
+        while at < line.len() && std.text.is_ascii_space(line[at]) { at += 1 }
+        out.push_bytes(line[at..])
+        return out
+    }
+    for i in at..line.len() {
+        if i + 4 <= line.len() && line[i..i + 4].eq(b"    ") {
+            out.push_bytes(line[at..i])
+            out.push_bytes(line[i + 2..])
+            return out
+        }
+    }
+    out.push_bytes(line[at..])
+    out
+}
+
+/// The lines with these numbers, marked.
+priv fn marks(old: [u8], wanted: Set<u32>) -> Vec<Edit> {
+    let out: Vec<Edit> = []
+    let at: u64 = 0
+    let n: u32 = 0
+    while at < old.len() {
+        let end = std.bytes.find_byte(old, at, old.len(), '\n')
+        end = if end < old.len() { end + 1 } else { old.len() }
+        n += 1
+        if wanted.contains(n) { out.push(Edit { at, old: old[at..end].to_vec(), new: marked_line(old[at..end]) }) }
+        at = end
+    }
+    out
+}
+
+priv fn is_before(d: Date, end: Option<Date>) -> bool { if end is .Some(e) { d < e } else { true } }
+
 pub fn reconcile_command(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Host, std.os.Libc } fails { Fail } {
-    fail failed("other", "not written yet")
+    let .Some(given) = o.get("balance") else {
+        fail failed("other", "Say what the bank has at the end: --balance 4210.00, negative for a debt")
+    }
+    if o.args.len() > 1 { fail failed("other", "reconcile takes one CSV file, or none to go by the balance alone") }
+    let has_file = !o.args.is_empty()
+    let rules = bank_rules(o)?
+    let end = o.span(o.now()?)?.end
+    let target = Target.open(o)?
+    let j = read_journal(o, .Some(target.old.clone()))?
+    let .Some(bank) = j.names.lookup_str(rules.account) else {
+        fail failed("other", "There is no account ${rules.account} in the journal")
+    }
+    let used: Vec<Comm> = []
+    for p in j.posts {
+        if p.acct != bank || p.has(VIRTUAL) || p.amount.is_zero() { continue }
+        let c = j.comms.base(p.comm)
+        if !used.contains(c) { used.push(c) }
+    }
+    let rows: Vec<BankRow> = if has_file { bank_rows(o.args[0], rules, mut j.comms)? } else { [] }
+    rows.retain { r => is_before(r.date, end) }
+    if has_file && rows.is_empty() {
+        fail failed("other", "The file has no rows${if end is .Some(e) { " before ${iso(e)}" } else { "" }}")
+    }
+    for r in mut rows { r.amount = in_currency(r.amount.clone(), rules.account, used, mut j.comms)? }
+    let wrong = "Cannot read the amount \"$given\" of --balance"
+    let text = trim_white(given)
+    let read = j.comms.read(text, .Nothing) catch { _ => { fail failed("bad-amount", wrong) } }
+    if read.end < text.len() { fail failed("bad-amount", wrong) }
+    if !rows.is_empty() { used = [rows[0].amount.c] }
+    let balance = in_currency(Amount { n: read.n.clone(), c: read.c }, rules.account, used, mut j.comms)?
+    let comm = balance.c
+    for r in rows {
+        if r.amount.c == comm { continue }
+        fail failed("other", "The balance is in ${j.comms.info(comm).name}, but the file has ${j.comms.info(r.amount.c).name}")
+    }
+
+    let about = corrections_in(j)
+    let replaced: Map<u32, Date> = Map.new()
+    for a in about.all {
+        if !replaced.contains(a.x) && about.originals[a.n] is .Some(o) { replaced.insert(a.x, j.xacts[o].date) }
+    }
+    let entries: Vec<BankEntry> = []
+    let tags: Vec<Tag> = []
+    let note: Vec<Txt> = []
+    for i in 0..j.xacts.len() {
+        let x = j.xacts[i]
+        for n in x.first..x.end {
+            let p = j.posts[n]
+            if p.acct != bank || p.has(VIRTUAL) || j.comms.base(p.comm) != comm { continue }
+            let date = replaced.lookup(i.to_u32()) ?? j.date(x, p)
+            if !is_before(date, end) { continue }
+            tags.clear()
+            note.clear()
+            j.lines_of(p.note, mut note)
+            for l in note { j.tags_in(l, mut tags) }
+            let import: Option<Txt> = .None
+            if tags.find_index({ t => std.text.eq_ignore_ascii_case(j.s(t.name), IMPORT_TAG) }) is .Some(t) { import = tags[t].value }
+            entries.push(BankEntry {
+                x: i.to_u32(), p: n, date, amount: p.amount.clone(), import, cleared: state_of(x, p) is .Cleared
+            })
+        }
+    }
+    cancel_reversed(mut entries, about)
+    let open = match_rows(j, mut entries, rows)
+
+    // What the file cannot show: entries before it, which count if cleared.
+    let start: Option<Date> = if rows.is_empty() { .None } else { .Some(rows[0].date) }
+    let total = zero()
+    let rest = zero()
+    // The first time nothing is cleared yet, so all of them count.
+    let first_time = true
+    for e in entries {
+        let early = e.is_free() && is_before(e.date, start)
+        if early && e.cleared { first_time = start is .None }
+        if e.matched || early && e.cleared {
+            total = total.add(e.amount)
+        } else if early {
+            rest = rest.add(e.amount)
+        }
+    }
+    let with_rest = first_time && !(total.cmp(balance.n) is .Equal)
+    if with_rest { total = total.add(rest) }
+    let agrees = total.cmp(balance.n) is .Equal && open.is_empty()
+    let only_here: Vec<u64> = []
+    let mark: Vec<u64> = []
+    let late: Set<u32> = Set.new()
+    let assumed: u64 = 0
+    for i in 0..entries.len() {
+        let early = entries[i].is_free() && is_before(entries[i].date, start)
+        entries[i].counted = entries[i].matched || early && (with_rest || entries[i].cleared)
+        entries[i].assumed = with_rest && early && !entries[i].cleared
+        let e = entries[i]
+        // Without a file, those not cleared yet are where to look.
+        if !e.gone && (!e.counted || !agrees && start is .None && e.assumed) { only_here.push(i) }
+        if start is .Some(_) && e.assumed { assumed += 1 }
+        if !e.gone && !e.counted { continue }
+        if !e.cleared { mark.push(i) }
+        // What the bank never had wrong counts, though the journal had it wrong at that time.
+        if !is_before(j.date(j.xacts[e.x], j.posts[e.p]), end) { let _ = late.insert(e.x) }
+    }
+
+    if agrees {
+        let wanted: Set<u32> = Set.new()
+        for i in mark {
+            let p = j.posts[entries[i].p]
+            if j.xacts[entries[i].x].file != 0 {
+                fail failed("other", "The entry on line ${p.line} is in another file, and only ${target.name} can be changed")
+            }
+            if p.has(GENERATED) {
+                fail failed("other", "The entry on line ${p.line} gets this from a rule, which cannot be marked for one entry alone")
+            }
+            let _ = wanted.insert(p.line)
+        }
+        let _ = target.edit(o, marks(target.old, wanted)) { new =>
+            let found: Set<u32> = Set.new()
+            for x in new.xacts {
+                if x.file != 0 { continue }
+                for i in x.first..x.end {
+                    let p = new.posts[i]
+                    if wanted.contains(p.line) && state_of(x, p) is .Cleared && new.account(p) == rules.account { let _ = found.insert(p.line) }
+                }
+            }
+            if new.xacts.len() != j.xacts.len() || found.len() != wanted.len() {
+                fail failed("other", "The marks would not be read back as they were written")
+            }
+        }?
+    }
+    let done = agrees && !o.has("dry-run")
+    let difference = balance.n.sub(total)
+    let matched = rows.len() - open.len()
+    if o.has("json") {
+        let at_bank: Vec<str> = []
+        for n in open {
+            let r = rows[n]
+            at_bank.push("{\"date\":\"${iso(r.date)}\",\"payee\":${quoted(r.payee)},\"amount\":${json_amount(j.comms, r.amount.n, comm)}}")
+        }
+        let here: Vec<str> = []
+        for i in only_here {
+            let e = entries[i]
+            let x = j.xacts[e.x]
+            let p = j.posts[e.p]
+            here.push("{\"date\":\"${iso(j.date(x, p))}\",\"payee\":${quoted(j.s(x.payee))},\"amount\":${json_amount(j.comms, e.amount, comm)},\"cleared\":${e.cleared},\"line\":${p.line}}")
+        }
+        out.push_str("{\"agrees\":$agrees,\"saved\":$done,\"bank_balance\":${json_amount(j.comms, balance.n, comm)},\"journal_balance\":${json_amount(j.comms, total, comm)},\"difference\":${json_amount(j.comms, difference, comm)}")
+        out.push_str(",\"matched\":$matched,\"earlier_assumed\":$assumed,\"corrected_later\":${late.len()},\"marked\":${if agrees { mark.len() } else { 0 }}")
+        out.push_str(",\"only_at_bank\":${json_list(at_bank)},\"only_in_journal\":${json_list(here)}}\n")
+    } else {
+        if has_file { out.push_str("$matched of ${rows.len()} bank rows are in the journal.\n") }
+        if assumed > 0 { out.push_str("None before them is cleared yet, so all $assumed count as being at the bank.\n") }
+        if !open.is_empty() { out.push_str("Only at the bank, so add or import them:\n") }
+        for n in open {
+            let r = rows[n]
+            out.push_str("  ${iso(r.date)} ${r.payee}  ${j.comms.text(r.amount.n, comm)}\n")
+        }
+        if !only_here.is_empty() { out.push_str("Only in the journal, so on their way to the bank, or wrong:\n") }
+        for i in only_here {
+            let e = entries[i]
+            let x = j.xacts[e.x]
+            let p = j.posts[e.p]
+            let mark = if e.cleared { ", though marked as cleared" } else { "" }
+            out.push_str("  ${iso(j.date(x, p))} ${j.s(x.payee)}  ${j.comms.text(e.amount, comm)}  (line ${p.line}$mark)\n")
+        }
+        if agrees {
+            let what = if done { "newly marked as cleared" } else { "to mark as cleared (--dry-run)" }
+            out.push_str("${rules.account} agrees with the bank: ${j.comms.text(balance.n, comm)}. ${mark.len()} $what.\n")
+        }
+    }
+    if end is .Some(e) && late.len() > 0 {
+        complain(mut out, "This counts ${late.len()} corrections dated ${iso(e)} or later. Without them, balance -e ${iso(e)} shows what ${rules.account} held before they were made")
+    }
+    if agrees { return }
+    if has_file && open.is_empty() && only_here.is_empty() {
+        complain(mut out, "Every row and every entry has its pair, so look at the --balance, and at the first balance in the journal")
+    }
+    let debt = total.neg().cmp(balance.n) is .Equal && !total.is_zero()
+    let sign = if debt { ". A debt takes a negative --balance" } else { "" }
+    fail failed("does-not-reconcile", "${rules.account} does not match the bank: the bank has ${j.comms.text(balance.n, comm)}, the entries it knows of make ${j.comms.text(total, comm)}, a difference of ${j.comms.text(difference, comm)}$sign")
 }
