@@ -23,6 +23,10 @@ test "help and the version need no journal" {
         for i in 0..HELP.len() { assert all.contains("  ${HELP[i].0} ") && all.contains(HELP[i].2) || HELP[i].0.is_empty() }
         assert ran(["--help"]) == (0, all.clone())
         assert ran(["help", "nothing"]) == (0, all.clone())
+        // A letter for the options that have one.
+        let of_balance = ran(["balance", "--help"]).1
+        assert of_balance.contains("\n  -f, --file ") && of_balance.contains("\n      --")
+        assert ran(["guide"]).1.starts_with("# blood-money for agents\n")
         // Without a command it is a mistake.
         assert ran([]) == (1, all.clone())
         for c in 0..COMMANDS.len() {

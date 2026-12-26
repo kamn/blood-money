@@ -253,3 +253,12 @@ test "one file at a time" {
         assert done is .Err(f) && f.message().starts_with("reconcile takes one CSV file")
     }
 }
+
+test "of two entries as near, the first is the one, and a nearer one wins" {
+    let j = Journal.new(Now { today: day_of(2024, 6, 15), week_start: 0 }, false)
+    for (days, which) in [([8i32, 12], 0u64), ([12, 8], 0), ([8, 11], 1), ([10, 10], 0)] {
+        let entries: Vec<BankEntry> = [free_entry(0, days[0], 5), free_entry(1, days[1], 5)]
+        assert match_rows(j, mut entries, [row_of_bank(10, 5)]).is_empty()
+        assert entries[which].matched && !entries[1 - which].matched
+    }
+}

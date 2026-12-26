@@ -300,6 +300,7 @@ $ reg --aux-date Salary
 $ reg --wide Books
 24-Mar-02 Bookshop                           Expenses:Books                                        $12.50               $12.50
 $ print Landlord
+
 ### shares and prices
 P 2024/01/01 ACME $10.00
 P 2024/02/01 ACME $12.00
@@ -459,6 +460,7 @@ $ bal
 $ reg
 
 $ print
+
 ### bugs we fixed: wrong answers
 2024/01/05 a
     A                              $1
@@ -1428,3 +1430,49 @@ Total                                                      $30       $90   $60
 Left out, as they do not say which shares were sold: 2. See them with --json.
 $ !gains -b 2025/01/12
 Left out, as they do not say which shares were sold: 2. See them with --json.
+### what only a wrong sign would change
+P 2024/01/01 ACME €10
+P 2024/02/01 ACME €12
+P 2024/03/01 ACME €9
+
+2024/01/02 Café
+    Expenses:Food:Bread          €3.20
+    Expenses:Food:Fruit:Apples   €4.10
+    Assets:Bank
+2024/01/20 Broker
+    Assets:Shares                2 ACME
+    Assets:Bank                  €-20.00
+2024/02/10 Job
+    Assets:Bank                €100.00
+    Income:Job:Extra            €-60.00
+    Income:Job                  €-40.00
+$ reg --depth 1
+24-Jan-02 Café                  Assets                       €-7.30       €-7.30
+                                Expenses                      €7.30            0
+24-Jan-20 Broker                Assets                       2 ACME
+                                                            €-20.00       2 ACME
+                                                                         €-20.00
+24-Feb-10 Job                   Assets                      €100.00       2 ACME
+                                                                          €80.00
+                                Income                     €-100.00       2 ACME
+                                                                         €-20.00
+$ reg --depth 2 Food
+24-Jan-02 Café                  Expenses:Food                 €7.30        €7.30
+$ reg --sort amount --invert Bank Job
+24-Feb-10 Job                   Assets:Bank                €-100.00     €-100.00
+24-Jan-02 Café                  Assets:Bank                   €7.30      €-92.70
+24-Jan-20 Broker                Assets:Bank                  €20.00      €-72.70
+24-Feb-10 Job                   Income:Job                   €40.00      €-32.70
+                                Income:Job:Extra             €60.00       €27.30
+$ reg --sort amount Bank Job
+24-Feb-10 Job                   Income:Job:Extra            €-60.00      €-60.00
+                                Income:Job                  €-40.00     €-100.00
+24-Jan-20 Broker                Assets:Bank                 €-20.00     €-120.00
+24-Jan-02 Café                  Assets:Bank                  €-7.30     €-127.30
+24-Feb-10 Job                   Assets:Bank                 €100.00      €-27.30
+$ reg -V Shares
+24-Jan-20 Broker                Assets:Shares                €20.00       €20.00
+24-Feb-01 Commodities revalued  <Revalued>                    €4.00       €24.00
+24-Mar-01 Commodities revalued  <Revalued>                   €-6.00       €18.00
+$ reg -V --historical Shares
+24-Jan-20 Broker                Assets:Shares                €20.00       €20.00

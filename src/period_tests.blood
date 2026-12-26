@@ -45,6 +45,8 @@ test "words that are no period" {
     assert span_text("last") == "Unexpected date \"last\""
     assert span_text("every 2 x") == "Unexpected date \"x\" in \"every 2 x\""
     assert span_text("2024/1/1x") == "Invalid date \"2024/1/1x\""
+    assert span_text("2024/001/20") == "Invalid date \"2024/001/20\""
+    assert span_text("2024/01/020") == "Invalid date \"2024/01/020\""
     assert span_text("3/005") == "Invalid date \"3/005\""
     assert span_text("003/5") == "Invalid date \"003/5\""
     assert span_text("9/99") == "Invalid date \"9/99\""
