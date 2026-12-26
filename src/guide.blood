@@ -78,6 +78,10 @@ blood-money reconcile november.csv --rules bank.rules --balance 3195.90 -e 2026/
 blood-money incomestatement -p 2026/11 --json
 ```
 
+On Windows, that is for Git Bash. PowerShell has no `<`: set `$env:BLOOD_MONEY_FILE = "money.ledger"`, and take text in
+with `cmd /c "blood-money add --json < opening.txt"`. Where this guide says `< /dev/null`, that is `< NUL` there. A save
+also makes an empty file such as `.money.ledger.blood-money-lock` beside the journal. Leave it there.
+
 ## Every month
 
 1. **Import** the bank's file with `--dry-run`. If you already wrote down some of that month yourself, reconcile first and `correct` wrong amounts, or a row comes in beside the wrong entry. If rows went to `Expenses:Unknown`, add `payee` lines to the accounts, and only then import.
