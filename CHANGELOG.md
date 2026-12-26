@@ -1,5 +1,30 @@
 # Changes
 
+## 0.0.2 - 2026-12-25
+
+Blood Money now runs on Windows.
+
+- **A download for Windows**, on x86-64, and an installer that needs no administrator.
+- **Saves are as safe there.** A program that is stopped, or a disk that is full, leaves the old journal or the new one, whole.
+- **Paths with drives.** `include` takes `C:\books\2026.ledger`, with either slash.
+- **Windows PowerShell.** The mark it puts before text on standard input is passed over.
+
+Nothing changes for journals on macOS and Linux.
+
+### Install
+
+On macOS and Linux:
+
+```sh
+curl -fsSL https://kamn.github.io/blood-money/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://kamn.github.io/blood-money/install.ps1 | iex
+```
+
 ## 0.0.1 - 2026-12-25
 
 The first release: track your money in one text file, by hand or with your AI agent.
