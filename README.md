@@ -5,7 +5,7 @@
 Track your money in one text file. blood-money is a fast command-line ledger that your AI agent can run by itself:
 it adds each entry, checks it before it is saved, and tells you where your money goes.
 
-[Website](https://kamn.github.io/blood-money/) · [Guide for agents](docs/agent-guide.md)
+[Website](https://kamn.github.io/blood-money/) · [Guide for agents](docs/agent-guide.md) · [Changes](CHANGELOG.md)
 
 ## Install
 

@@ -71,9 +71,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+      # The part of CHANGELOG.md about this version.
+      - run: |
+          awk -v v="${GITHUB_REF_NAME#v}" '/^## /{on = $2 == v; next} on' CHANGELOG.md > "$RUNNER_TEMP/notes"
+          grep -q . "$RUNNER_TEMP/notes"
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" blood-money-* --repo "$GITHUB_REPOSITORY" --generate-notes
+      - run: gh release create "$GITHUB_REF_NAME" blood-money-* --repo "$GITHUB_REPOSITORY" --title "blood-money ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes"
         env:
           GH_TOKEN: ${{ github.token }}
