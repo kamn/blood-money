@@ -63,9 +63,9 @@ jobs:
           done
       - name: Pack
         run: |
-          # The licences of what is in it besides our own code.
+          # The licences of what is in it besides our own code, which come with Blood.
           for f in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
-            curl -fsSL --retry 5 "https://raw.githubusercontent.com/anomalyco/blood/$BLOOD_TAG/$f"; echo
+            cat "$(find "$RUNNER_TEMP/blood" -name $f | grep .)"; echo
           done > LIBRARIES
           file=blood-money-$TARGET.tar.gz
           if [ "$RUNNER_OS" = Windows ]; then
