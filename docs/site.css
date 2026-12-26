@@ -57,6 +57,9 @@ h2{margin:0 0 16px;font-size:17px;font-weight:400;line-height:1.5;text-transform
 .t{text-align:right;white-space:nowrap}
 .env{display:grid;grid-template-columns:8ch minmax(60px,1fr) 20ch;gap:20px;align-items:center;height:44px}
 .envs{margin-bottom:28px}
+.proof div{display:grid;grid-template-columns:100px 16ch minmax(0,1fr);gap:4px 24px;align-items:baseline;padding:8px 0}
+.proof div+div{border-top:1px solid #242424}
+.proof b{font:400 30px/1.2 Anton,Impact,sans-serif;color:var(--red);text-align:right}
 pre{margin:0;overflow-x:auto;font:inherit;line-height:1.65;scrollbar-width:thin}
 ins{display:block;width:max-content;min-width:100%;margin-left:0;padding:10px 14px;background:#1d0f12;text-decoration:none}
 .scroll{overflow-x:auto;margin-bottom:26px}
@@ -73,6 +76,7 @@ li::before{content:"▸";display:inline-block;width:3ch;color:var(--red);text-in
 footer{padding:64px 0 80px}
 @media(max-width:1080px){header{grid-template-columns:minmax(0,1fr)}.notes{position:relative;width:calc(100% + 48px);margin:24px -24px 0}.notes img{-webkit-mask:linear-gradient(transparent,#000 25% 75%,transparent);mask:linear-gradient(transparent,#000 25% 75%,transparent)}}
 @media(max-width:820px){
+ .proof div{grid-template-columns:100px minmax(0,1fr)}.proof .dim{grid-column:2}
  body{font-size:14px}
  header{padding:16px 0 40px}
  h1{font-size:42px;margin-bottom:28px}

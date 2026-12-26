@@ -8,9 +8,9 @@
 // trapped is lost. The tests of saving_tests.blood are left out: they are of a model, and run none of our code.
 namespace coverage
 
-const SERVICES: [str; 2] = ["provide { std.sys.Host, std.os.Libc } {", "provide { std.sys.Host } {"]
+const SERVICES: [str; 2] = ["provide { std.sys.Host, System } {", "provide { std.sys.Host } {"]
 const CLANG: str = "/clang"
-const TEST: str = "() needs { std.test.Asserts, std.sys.Host, std.os.Libc } fails { Fail, std.json.Bad, std.Overflow, std.NotFound, std.sys.IoError, std.Malformed, std.os.Errno } "
+const TEST: str = "() needs { std.test.Asserts, std.sys.Host, System } fails { Fail, std.json.Bad, std.Overflow, std.NotFound, std.sys.IoError, std.sys.Nonzero, std.Malformed, std.os.Errno } "
 
 fn tool(name: str) -> str needs { std.sys.Env } {
     if std.sys.Env.var("LLVM") is .Some(dir) { "$dir/$name" } else { name.clone() }
@@ -100,7 +100,7 @@ fn as_program(dir: str) needs { std.sys.Host } fails { std.sys.IoError, std.Malf
         }
         std.sys.write_text(path, out)?
     }
-    std.sys.write_text("$dir/src/covered.blood", "namespace covered\n\npub fn main() -> u8 {\n    provide { std.sys.Host, std.os.Libc, std.test.RecordAsserts } {\n$calls        0\n    }\n}\n")?
+    std.sys.write_text("$dir/src/covered.blood", "namespace covered\n\npub fn main() -> u8 {\n    provide { std.sys.Host, money.System, std.test.RecordAsserts } {\n$calls        0\n    }\n}\n")?
     let package = std.sys.Fs.read_text("$dir/package.blood")?
     let batches = package.find("    batches: [") ?? package.len()
     std.sys.write_text("$dir/package.blood", "${package[..batches]}    batches: [Batch { name: \"all\", include: [\"*\"] }]\n}\n")?
