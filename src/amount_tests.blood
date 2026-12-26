@@ -156,6 +156,14 @@ test "what is wrong with an amount" {
     }
 }
 
+test "of a wrong amount, 60 letters are told" {
+    for n in [59u64, 60, 61, 90] {
+        let k = Comms.new()
+        let .Err(f) = try k.read("--${"5".repeat(n - 2)}", .All) else { fail failed("other", "$n letters were read") }
+        assert f.message() == "Unexpected \"-\" in amount \"--${"5".repeat((if n < 60 { n } else { 60 }) - 2)}\""
+    }
+}
+
 test "the first way to write a commodity stays" {
     let k = Comms.new()
     let a = k.of("A")

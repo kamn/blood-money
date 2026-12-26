@@ -318,10 +318,11 @@ test "a journal that is not there, or no file, is told by its name" {
     provide { std.sys.Host, System } {
         let root = std.r#test.TempDir.with_prefix("told")?
         defer std.r#test.TempDir.close_quiet(move root)
-        let none = std.path.join(root.path(), "none")
+        let folder = slashed(root.path())
+        let none = "$folder/none"
         assert (try Target.open(options_for(none, []))) is .Err(f) && f.message().starts_with("There is no journal \"$none\"")
         assert !std.sys.Fs.exists(none)?
-        assert (try Target.open(options_for(root.path(), []))) is .Err(f) && f.message().starts_with("Cannot add to \"${root.path()}\": ")
+        assert (try Target.open(options_for(folder, []))) is .Err(f) && f.message().starts_with("Cannot add to \"$folder\": ")
         assert (try Target.open(options_for("-", []))) is .Err(_)
     }
 }
