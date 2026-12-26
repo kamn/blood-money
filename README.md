@@ -13,7 +13,15 @@ it adds each entry, checks it before it is saved, and tells you where your money
 curl -fsSL https://kamn.github.io/blood-money/install.sh | sh
 ```
 
-For macOS and Linux. It puts one file in `~/.local/bin`; run it again to update.
+For macOS and Linux. It puts one file in `~/.local/bin`; run it again to update. On Windows, in PowerShell:
+
+```powershell
+irm https://kamn.github.io/blood-money/install.ps1 | iex
+```
+
+This puts it in `%LOCALAPPDATA%\Programs\blood-money`, for you only and without an administrator, and adds that folder to
+your Path. The first save makes an empty file such as `.money.ledger.blood-money-lock` beside the journal. Leave it
+there, and leave it out of git.
 
 ## Give it to your agent
 
