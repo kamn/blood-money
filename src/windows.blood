@@ -1,0 +1,50 @@
+// What the library does not do on Windows. On other systems, nothing here is called.
+namespace money
+
+@target(os: "windows")
+pub extern service Windows {
+    fn copy_file(@ptr from: [u16], @ptr to: [u16], only_new: i32) -> i32 = "CopyFileW";
+    fn file_security(@ptr of: [u16], what: u32, @ptr mut into: [u8], len: u32, mut needed: u32) -> i32 = "GetFileSecurityW";
+    fn set_file_security(@ptr of: [u16], what: u32, @ptr from: [u8]) -> i32 = "SetFileSecurityW";
+    fn peek(pipe: u64, @ptr into: Option<[u8]>, len: u32, @ptr read: Option<[u32]>, mut there: u32, @ptr left: Option<[u32]>) -> i32 = "PeekNamedPipe";
+    fn last_error() -> u32 = "GetLastError";
+}
+
+/// All that is asked of the system itself.
+pub bundle System = { std.os.Libc, Windows }
+
+/// Who may do what with a file, but not whose it is.
+priv const PERMISSIONS: u32 = 4
+/// They cannot be longer.
+priv const SPACE_FOR_THEM: u32 = 70_000
+
+/// Copy a file with its permissions, attributes and further streams.
+pub fn copy_whole(from: std.path.OsPath, to: std.path.OsPath) needs { System } fails { std.os.Errno } {
+    if std.os.target() is .Windows {
+        let a = std.sys.to_win32_wide_path(from.to_str() ?? "")
+        let b = std.sys.to_win32_wide_path(to.to_str() ?? "")
+        // The permissions first, so that nobody else can read the text in the meantime.
+        std.os.close_quiet(std.os.open_bytes(to.view_of(), std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, 0)?)
+        let who: Vec<u8> = Vec.filled(SPACE_FOR_THEM.to_u64(), 0)
+        let needed: u32 = 0
+        let done = Windows.file_security(a, PERMISSIONS, mut who, SPACE_FOR_THEM, mut needed) != 0
+        // Those that come from the folder are still said to do so, if this is asked for.
+        if who[3] & 4 != 0 { who[3] |= 1 }
+        if !(done && Windows.set_file_security(b, PERMISSIONS, who) != 0 && Windows.copy_file(a, b, 0) != 0) {
+            fail std.os.Errno { code: std.sys.win32_error_to_errno(Windows.last_error()) }
+        }
+    }
+}
+
+/// Whether standard input is a pipe that is open and has nothing in it.
+pub fn is_silent_pipe() -> bool needs { System } {
+    if std.os.target() is .Windows {
+        let input = std.os.from_raw(0)
+        let silent = std.os.with_win32_handle(input.borrow(), { h =>
+            let there: u32 = 0
+            Windows.peek(h, .None, 0, .None, mut there, .None) != 0 && there == 0
+        }) ?? false
+        let _ = std.os.into_raw(move input)
+        silent
+    } else { false }
+}

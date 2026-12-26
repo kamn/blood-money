@@ -146,7 +146,7 @@ priv const CODES: [(str, str); 33] = [
     ("wrong-commodity", "Use the right account or commodity. Ask the user before you change \"commodity\" below \"account\""),
     ("not-enough-shares", "Look for a purchase that is missing. To sell what is not held yet, leave out --sell"),
     ("unknown-shares", "Correct the earlier sale so that it names its shares, as in -5 ACME {$10} [2024/01/31] @ $12"),
-    ("no-input", "Give the entries on standard input, or end the command with \"< /dev/null\" for none"),
+    ("no-input", "Give the entries on standard input, or end the command with \"< ${std.os.NULL_DEVICE}\" for none"),
     ("already-corrected", "Correct the entry that replaced it instead"),
     ("locked", "Give what is new a date after the lock. A mistake from before it can be corrected on such a date, too"),
     ("no-rate", "Add \"@ RATE\" or \"@@ TOTAL\" from the receipt or the statement, and do not work it out from the other amount"),

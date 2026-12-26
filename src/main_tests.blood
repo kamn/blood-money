@@ -8,14 +8,14 @@ test "the lines of an error are shown as they are" {
 }
 
 /// The status and what is written.
-priv fn ran(words: Vec<str>) -> (u8, str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } {
+priv fn ran(words: Vec<str>) -> (u8, str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, System } {
     let out = std.bytes.Bytes.new()
     let status = run(words, mut out) catch { f => { return (99, f.message()) } }
     (status, out.to_str() ?? "")
 }
 
 test "help and the version need no journal" {
-    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null, std.os.Libc } {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null, System } {
         assert ran(["version"]) == (0, "blood-money $VERSION\n")
         assert ran(["--version"]) == (0, "blood-money $VERSION\n")
         let (status, all) = ran(["help"])
@@ -38,7 +38,7 @@ test "help and the version need no journal" {
 }
 
 test "a command says what it takes" {
-    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null, std.os.Libc } {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null, System } {
         assert ran(["-f", "j", "add", "lunch"]).1.contains("add takes no arguments")
         assert ran(["-f", "j", "correct"]).1.contains("correct takes the line of the entry")
         assert ran(["-f", "j", "correct", "1", "2"]).1.contains("correct takes the line of the entry")

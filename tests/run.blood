@@ -47,12 +47,40 @@ pub fn put(path: str, text: [u8]) needs { std.sys.Fs } fails { std.sys.IoError }
     std.sys.Fs.write_all(fd, text)?
 }
 
-/// Nothing of the machine that it runs on may show, such as its time zone or settings.
+/// A shell, which on Windows is that of Git.
+pub fn shell() -> str { if std.os.target() is .Windows { "C:/Program Files/Git/usr/bin/sh.exe" } else { "/bin/sh" } }
+
+/// What a program finds in its environment: nothing of the machine that it runs on, such as its time zone or settings.
+pub fn surroundings(home: str, programs: str) -> Vec<str> {
+    if std.os.target() is .Windows {
+        // The last one is so that this shell takes "/Food/" for no path.
+        ["TZ=UTC", "COLUMNS=80", "HOME=$home", "PATH=$programs;C:/Program Files/Git/usr/bin", "SystemRoot=C:/Windows", "MSYS_NO_PATHCONV=1"]
+    } else {
+        ["TZ=UTC", "COLUMNS=80", "HOME=$home", "PATH=${if programs.is_empty() { "" } else { "$programs:" }}/usr/bin:/bin"]
+    }
+}
+
+/// The full path, as the program writes it.
+pub fn resolved(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = std.path.resolve(path)?
+    if std.os.target() is .Windows { all.replace("\\", "/") } else { all }
+}
+
+/// Start a program with this as its standard input. For Windows, where no shell can put a file there without staying
+/// between.
+pub fn start_with(c: std.sys.Command, input: [u8], move errors: std.sys.Stream) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: errors, own_group: false, reset_sigpipe: true })?
+    // It may not want it.
+    let _ = try std.sys.IoChild.write_all(mut child, input)
+    std.sys.IoChild.close_stdin(mut child)
+    child
+}
+
 pub fn ask(program: str, dir: str, args: [str], input: Option<Vec<u8>>) -> Answer needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let c = std.sys.command(program)
     for a in args { c.args.push(a.clone()) }
     c.cwd = dir.clone()
-    c.env = .Some(["TZ=UTC", "COLUMNS=80", "HOME=$dir", "PATH=/usr/bin:/bin"])
+    c.env = .Some(surroundings(dir, ""))
     c.timeout_ns = 8_000_000_000
     answer_of(c, input) catch {
         std.sys.IoError { kind, .. } if kind is .TimedOut => Answer { status: "too slow", out: [], err: [] }
@@ -62,11 +90,15 @@ pub fn ask(program: str, dir: str, args: [str], input: Option<Vec<u8>>) -> Answe
 
 fn answer_of(c: std.sys.Command, input: Option<Vec<u8>>) -> Answer needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
     let run = c.clone()
+    if std.os.target() is .Windows && input is .Some(text) {
+        let o = std.sys.IoChild.close(start_with(c, text, move std.sys.Stream.Capture)?)?
+        return Answer { status: shown(o.status), out: std.bytes.of_str(o.stdout), err: std.bytes.of_str(o.stderr) }
+    }
     if input is .Some(text) {
         // From a file, so that the time limit holds and nobody waits for the other to read.
         let file = "${c.cwd}.in"
         put(file, text)?
-        run.program = "/bin/sh"
+        run.program = shell()
         run.args = ["-c", "exec \"$$@\" < \"$$0\"", file, c.program.clone()]
         for a in c.args { run.args.push(a.clone()) }
     }

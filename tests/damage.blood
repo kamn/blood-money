@@ -29,7 +29,7 @@ struct Part {
 }
 
 pub fn main() -> u8 fails { std.sys.Nonzero, std.os.Errno, std.sys.IoError, std.Malformed, std.Overflow } {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, money.System, std.tasks.PoolTasks } {
         let args = std.os.args()
         if args.len() > 0 && args[0] == "as-money" {
             let out = std.bytes.Bytes.new()
@@ -238,7 +238,7 @@ fn words_of(c: trial.Case, journal: str) -> Vec<str> {
 
 /// Read every fourth input, and say the number of the one at hand and how many had an answer.
 fn work(project: str, seed: u64, first: u64, until: u64)
-needs { std.sys.Host, std.os.Libc } fails { std.os.Errno, std.sys.IoError, std.Malformed } {
+needs { std.sys.Host, money.System } fails { std.os.Errno, std.sys.IoError, std.Malformed } {
     let m = maker(project, seed)?
     let i = first
     let answered: u64 = 0
@@ -276,7 +276,7 @@ needs { std.sys.Host, std.os.Libc } fails { std.os.Errno, std.sys.IoError, std.M
 }
 
 /// Put this into the file that standard input is.
-fn give(text: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+fn give(text: [u8]) needs { money.System } fails { std.os.Errno } {
     let fd = std.os.from_raw(0)
     errdefer std.os.close_quiet(move fd)
     std.os.ftruncate(mut fd, 0)?

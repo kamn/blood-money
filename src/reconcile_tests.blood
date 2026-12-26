@@ -122,7 +122,7 @@ test "of entries with one name, the amounts tell which was taken back" {
 
 /// All that is said about a journal and a bank's file, and the numbers of the lines that are marked then.
 priv fn bank_answer(journal: str, csv: str, balance: str, more: Vec<Given>) -> str
-needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError, std.Malformed } {
+needs { std.sys.Host, System } fails { std.sys.IoError, std.Malformed } {
     let root = std.r#test.TempDir.with_prefix("reconcile")?
     defer std.r#test.TempDir.close_quiet(move root)
     let name = std.path.join(root.path(), "j")
@@ -153,7 +153,7 @@ needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError, std.Malformed } {
         if lines[i] == was[i] { continue }
         said.push(if lines[i].trim_view().starts_with("* ") { " ${i + 1}" } else { " wrong" })
     }
-    said.replace(name, "J")
+    said.replace(slashed(name), "J")
 }
 
 priv const BANK_JOURNAL: str = """
@@ -180,7 +180,7 @@ priv const BANK_JOURNAL: str = """
     """
 
 test "an account that nobody has compared yet" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         let csv = "2024-03-05,SHOP,-20\n2024-03-05,SHOP,-3\n2024-03-09,RENT,-30\n2024-03-10,X,-9\n"
         let until: Vec<Given> = [Given { name: "end", value: "2024/03/10" }]
         let head = "3 of 3 bank rows are in the journal.\nNone before them is cleared yet, so all 1 count as being at the bank.\n"
@@ -201,7 +201,7 @@ test "an account that nobody has compared yet" {
 }
 
 test "what was cleared before counts, and nothing else before the file does" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         let j = """
             2024/03/01 Open
                 * Assets:Bank   $$100
@@ -226,7 +226,7 @@ test "what was cleared before counts, and nothing else before the file does" {
 }
 
 test "a file before the journal, the bank second, and no end of the last line" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         let j = "include cleared\n2024/03/05 Shop\n    Expenses:Food  $$20\n    Assets:Bank"
         assert bank_answer(j, "", "-15", [])? == "Assets:Bank agrees with the bank: $$-15. 1 newly marked as cleared.\nmarked 4"
         // What is not real tells nothing about the currency.
@@ -236,14 +236,14 @@ test "a file before the journal, the bank second, and no end of the last line" {
 }
 
 test "a later entry that is marked says nothing about the first time" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         let j = "2024/03/01 Open\n    Assets:Bank  $$100\n    Equity\n2024/03/05 Shop\n    Assets:Bank  $$-20\n    Food\n2024/03/06 Card\n    * Assets:Bank  $$-4\n    Food\n"
         assert bank_answer(j, "2024-03-05,SHOP,-20\n", "80", [])? == "1 of 1 bank rows are in the journal.\nNone before them is cleared yet, so all 1 count as being at the bank.\nOnly in the journal, so on their way to the bank, or wrong:\n  2024-03-06 Card  $$-4  (line 8, though marked as cleared)\nAssets:Bank agrees with the bank: $$80. 2 newly marked as cleared.\nmarked 2 5"
     }
 }
 
 test "one file at a time" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         let o = Options {
             files: ["/none"], given: [Given { name: "balance", value: "1" }], command: "reconcile", kind: 'c', args: ["a", "b"],
             real_today: day_of(2024, 6, 15)

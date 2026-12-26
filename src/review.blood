@@ -452,7 +452,7 @@ priv fn missing_files(j: Journal, x: Xact, mut out: Vec<Warning>) needs { std.sy
         let name = j.s(t.value ?? NO_TEXT)
         let journal = j.files[x.file].path
         let folder: view str = journal[0..if (try journal.rfind("/")).ok() is .Some(i) { i + 1 } else { 0 }]
-        let place = if name.starts_with("/") { name.to_owned() } else { "$folder$name" }
+        let place = if is_full(name) { name.to_owned() } else { "$folder$name" }
         if !is_file(place) { out.push(new_warning(j, x, "missing-file", "There is no file \"$name\"")) }
     }
 }
@@ -632,7 +632,7 @@ pub fn is_locked(j: Journal, lock: Option<Date>, x: Xact) -> bool {
 
 /// `lock [DATE]`: nothing up to that day is added or taken out any more.
 pub fn lock_command(o: Options, mut out: std.bytes.Bytes)
-needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fails { Fail } {
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, System } fails { Fail } {
     let target = Target.open(o)?
     let today = o.now()?.today
     let now = lock_line(target.old)?

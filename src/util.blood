@@ -94,6 +94,24 @@ pub fn raw_bytes(s: [u8]) -> Vec<u8> {
     out
 }
 
+/// Windows takes "/" in a path as well as "\", so there all have that.
+pub fn slashed(s: view str) -> str { if std.os.target() is .Windows { s.to_owned().replace("\\", "/") } else { s.to_owned() } }
+
+/// Whether a path begins at the top, which can be a drive on Windows.
+pub fn is_full(s: view str) -> bool {
+    s.starts_with("/") || std.os.target() is .Windows && s.len() > 1 && s.byte(1) == ':'
+}
+
+/// The folder of the user.
+pub fn home() -> Option<str> needs { std.sys.Env } {
+    for name in ["HOME", "USERPROFILE"] {
+        if name == "HOME" || std.os.target() is .Windows {
+            if std.sys.Env.var_bytes(name) is .Some(h) { return .Some(slashed(text_of(h.view_of().to_vec()))) }
+        }
+    }
+    .None
+}
+
 /// A path as the system wants it.
 pub fn path_of(s: str) -> std.path.OsPath { std.path.OsPath.from_bytes(raw_bytes(s)) }
 
