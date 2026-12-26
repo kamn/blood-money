@@ -21,3 +21,13 @@ jobs:
       - run: blood build whole.main -o whole.exe
       - run: ./whole.exe ./blood-money.exe
         shell: bash
+      - name: Saves and the installer on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          blood build saves.main -o saves.exe
+          printf 'create vdisk file=C:\\small.vhd maximum=32\nattach vdisk\ncreate partition primary\nformat fs=ntfs quick\nassign letter=V\n' > disk.txt
+          MSYS_NO_PATHCONV=1 diskpart /s disk.txt
+          SMALL_DISK=V:/ ./saves.exe ./blood-money.exe
+          pwsh -File tests/install.ps1 blood-money.exe
+          powershell -ExecutionPolicy Bypass -File tests/install.ps1 blood-money.exe

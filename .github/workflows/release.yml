@@ -1,4 +1,4 @@
-# A tag such as v0.0.1 tests the program on each system, and makes the downloads for docs/install.sh.
+# A tag such as v0.0.1 tests the program on each system, and makes the downloads for docs/install.sh and docs/install.ps1.
 # Started by hand, it does the same without a release.
 name: release
 on:
@@ -16,9 +16,14 @@ jobs:
           - { target: x86_64-apple-darwin, os: macos-15 }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
           - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04 }
+          - { target: x86_64-pc-windows-msvc, os: windows-2025, exe: .exe }
     runs-on: ${{ matrix.os }}
     env:
       TARGET: ${{ matrix.target }}
+      PROGRAM: blood-money${{ matrix.exe }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - run: test "v$(sed -n 's/^.*const VERSION.* = "\(.*\)"/\1/p' src/main.blood)" = "$GITHUB_REF_NAME"
@@ -40,17 +45,22 @@ jobs:
           esac
           # Or it would not start on an older processor.
           case "$TARGET" in x86_64-*) export BLOOD_CPU=generic ;; esac
-          blood build money.main --target "$TARGET" "$@" -o blood-money
+          blood build money.main --target "$TARGET" "$@" -o "$PROGRAM"
       - name: Try the program
         run: |
-          if [ "$TARGET" = x86_64-apple-darwin ]; then
-            softwareupdate --install-rosetta --agree-to-license
-            arch -x86_64 bash tests/install.sh blood-money
-          else
-            bash tests/install.sh blood-money
-          fi
-          blood build whole.main -o "$RUNNER_TEMP/whole"
-          "$RUNNER_TEMP/whole" ./blood-money
+          case "$TARGET" in
+            x86_64-apple-darwin)
+              softwareupdate --install-rosetta --agree-to-license
+              arch -x86_64 bash tests/install.sh blood-money ;;
+            *-windows-*)
+              pwsh -File tests/install.ps1 "$PROGRAM"
+              powershell -ExecutionPolicy Bypass -File tests/install.ps1 "$PROGRAM" ;;
+            *) bash tests/install.sh blood-money ;;
+          esac
+          for t in whole ${{ matrix.exe && 'saves' }}; do
+            blood build $t.main -o "$RUNNER_TEMP/$t.exe"
+            "$RUNNER_TEMP/$t.exe" "./$PROGRAM"
+          done
       - name: Pack
         run: |
           # The licences of what is in it besides our own code.
@@ -58,12 +68,18 @@ jobs:
             curl -fsSL --retry 5 "https://raw.githubusercontent.com/anomalyco/blood/$BLOOD_TAG/$f"; echo
           done > LIBRARIES
           file=blood-money-$TARGET.tar.gz
-          tar -czf "$file" blood-money LICENSE LIBRARIES
-          shasum -a 256 "$file" > "$file.sha256"
+          if [ "$RUNNER_OS" = Windows ]; then
+            file=blood-money-$TARGET.zip
+            "$SYSTEMROOT/System32/tar.exe" -acf "$file" "$PROGRAM" LICENSE LIBRARIES
+            sha256sum -t "$file" > "$file.sha256"
+          else
+            tar -czf "$file" "$PROGRAM" LICENSE LIBRARIES
+            shasum -a 256 "$file" > "$file.sha256"
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
-          path: blood-money-*.tar.gz*
+          path: blood-money-${{ matrix.target }}.*
   release:
     if: github.ref_type == 'tag'
     needs: build
