@@ -25,7 +25,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let args = std.os.args()
         if args.is_empty() {
-            std.sys.Stdio.eprintln("saves PROGRAM [STEPS] [SEED]")
+            std.sys.Stdio.eprintln("saves PROGRAM [STEPS] [SEED]\nSMALL_DISK=DIR is a small disk of its own that may be filled, for Windows, where no file can have a limit.")
             return 2
         }
         let steps = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 400 } else { 400 }
@@ -48,8 +48,8 @@ pub fn main() -> u8 {
 fn all_of(program: str, steps: u64, seed: u64) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, std.tasks.Tasks } fails { Wrong, std.sys.IoError } {
     let root = std.r#test.TempDir.with_prefix("saves")?
     defer std.r#test.TempDir.close_quiet(move root)
-    let top = std.sys.Fs.resolve(root.path())?
-    let program = std.sys.Fs.resolve(program)?
+    let top = trial.resolved(root.path())?
+    let program = trial.resolved(program)?
     std.sys.Stdio.eprintln("What add and correct do")
     adds(new_place(program, top, "add")?)?
     corrects(new_place(program, top, "correct")?)?
@@ -57,11 +57,15 @@ fn all_of(program: str, steps: u64, seed: u64) needs { std.sys.Process, std.sys.
     keeps_the_file(new_place(program, top, "keep")?)?
     std.sys.Stdio.eprintln("Standard input that never comes, and closed output")
     does_not_wait(new_place(program, top, "wait")?)?
-    std.sys.Stdio.eprintln("Killed, and on a full disk")
+    std.sys.Stdio.eprintln(if std.os.target() is .Windows { "Killed" } else { "Killed, and on a full disk" })
     let done = std.tasks.par_map(LANES) { lane => try all_or_nothing(program, top, lane, steps / LANES.len(), seed) }
     for r in done {
         if r is .Err(e) { fail Wrong { what: e.what.clone() } }
     }
+    if std.sys.Env.var("SMALL_DISK") is .Some(disk) {
+        std.sys.Stdio.eprintln("On a full disk")
+        on_full_disk(new_place(program, disk, "full")?)?
+    } else if std.os.target() is .Windows { std.sys.Stdio.eprintln("A full disk is left out, as SMALL_DISK names none") }
     std.sys.Stdio.eprintln("Many agents")
     many_agents(new_place(program, top, "agents")?, seed)?
     std.sys.Stdio.eprintln("Nothing changes in locked days")
@@ -92,8 +96,15 @@ fn Place.journal(p: Place) -> str needs { std.sys.Fs } fails { std.sys.IoError }
 /// Ask about journal `j`, with a file of its own as standard input. `before` are commands of the shell.
 fn Place.start(p: Place, name: str, input: str, before: str, args: [str]) -> std.sys.IoChild
 needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    if std.os.target() is .Windows && before.is_empty() {
+        let c = std.sys.command(p.program)
+        for a in ["--args-only", "--now", "2024/06/15", "-f", "j"] { c.args.push(a.clone()) }
+        for a in args { c.args.push(a.clone()) }
+        c.cwd = p.dir.clone()
+        return trial.start_with(c, std.bytes.of_str(input), move std.sys.Stream.MergeStdout)?
+    }
     p.put(name, input)?
-    let c = std.sys.command("/bin/sh")
+    let c = std.sys.command(trial.shell())
     for a in ["-c", "exec < '${p.dir}/$name'; $before exec '${p.program}' --args-only --now 2024/06/15 -f j \"$$@\"", "sh"] { c.args.push(a.clone()) }
     for a in args { c.args.push(a.clone()) }
     c.cwd = p.dir.clone()
@@ -152,7 +163,7 @@ fn adds(p: Place) needs { std.sys.Process, std.sys.Fs } fails { Wrong, std.sys.I
     let s = p.ask(coffee, ["add"])?
     expect(s.ok && s.text == "Added 2024/01/02 Coffee (line 5)\nNew account: Food:Cofee\n", s.text)?
     expect(p.journal()? == "$start\n\n$coffee", "the journal after one entry")?
-    let again = p.ask(coffee, ["add"])?
+    let again = p.ask("\u{feff}$coffee", ["add"])?
     expect(again.ok && again.text.contains("Already in the journal"), again.text)?
     let half = p.ask("$coffee\n2024/01/03 Tea\n    Food  $$1\n    A:Bank\n", ["add"])?
     expect(!half.ok && half.text.contains("repeat") && p.journal()? == "$start\n\n$coffee", half.text)?
@@ -197,13 +208,13 @@ fn keeps_the_file(p: Place) needs { std.sys.Process, std.sys.Fs, std.os.Libc } f
         set_mode("${books.dir}/$real", 0o640)?
         books.put(".j.blood-money", "left by a crash")?
         books.put(".real.blood-money", "left by a crash")?
-        if link { std.sys.Fs.symlink("real", "${books.dir}/j")? }
+        if link { books.link("real", "j")? }
         let file = std.path.OsPath.from_str("${books.dir}/$real")
         if twice { std.sys.Fs.link_os(file, std.path.OsPath.from_str("${books.dir}/other"))? }
         // As after a crash in the middle of a save, which is no other name.
         std.sys.Fs.link_os(file, std.path.OsPath.from_str("${books.dir}/.$real.blood-money-old"))?
         let was = std.sys.Fs.stat_os(file)?
-        if closed { set_mode(books.dir, 0o555)? }
+        if closed { close_folder(books.dir)? }
         let entry = "2024/02/01 P\n    Expenses:Food  $$1\n    Assets:Bank\n"
         let why = ""
         for args in ["add", "correct 1", "lock 2024/01/31"] {
@@ -211,12 +222,12 @@ fn keeps_the_file(p: Place) needs { std.sys.Process, std.sys.Fs, std.os.Libc } f
             let s = ended(p.start("in", entry, "cd books;", args.split(" "))?)?
             if why.is_empty() && !(s.ok && std.sys.Fs.read("${books.dir}/$real")? != before) { why = "$args: ${s.text}" }
         }
-        set_mode(books.dir, 0o755)?
+        open_folder(books.dir)?
         expect(why.is_empty(), why)?
         let is = std.sys.Fs.stat_os(file)?
         // A new file has taken its place, but where that would lose a name or cannot be.
         expect((is.inode == was.inode) == (twice || closed), "link $link, twice $twice, closed $closed: which file it is")?
-        expect(is.mode == was.mode && is.mode & 0o777 == 0o640, "permissions")?
+        expect(is.mode == was.mode && (is.mode & 0o777 == 0o640 || std.os.target() is .Windows), "permissions")?
         expect((std.sys.Fs.lstat("${books.dir}/j")?.kind is .Symlink) == link, "the link")?
         if twice { expect(std.sys.Fs.read("${books.dir}/other")? == std.sys.Fs.read("${books.dir}/$real")?, "the other name")? }
         std.sys.Fs.remove_tree(books.dir)?
@@ -227,6 +238,31 @@ fn set_mode(path: str, mode: u32) needs { std.sys.Fs, std.os.Libc } fails { std.
     let fd = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close_quiet(move fd)
     std.os.fchmod(fd.borrow().raw_fd(), mode) catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+}
+
+/// From now on, it takes no new file.
+fn close_folder(dir: str) needs { std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    if std.os.target() is .Windows { icacls(dir, ["/deny", "*S-1-1-0:(WD)"])? } else { set_mode(dir, 0o555)? }
+}
+
+fn open_folder(dir: str) needs { std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    if std.os.target() is .Windows { icacls(dir, ["/remove:d", "*S-1-1-0"])? } else { set_mode(dir, 0o755)? }
+}
+
+/// The library makes no links on Windows.
+fn Place.link(p: Place, there: str, name: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong, std.sys.IoError } {
+    if !(std.os.target() is .Windows) { return std.sys.Fs.symlink(there, "${p.dir}/$name")? }
+    let c = std.sys.command("C:\\Windows\\System32\\cmd.exe")
+    c.args = ["/c", "mklink", "${p.dir}/$name".replace("/", "\\"), there.clone()]
+    let done = std.sys.Process.run_status(c)?
+    expect(done.status == std.sys.Exit.Code(0), "no link: ${done.stderr}")?
+}
+
+fn icacls(path: str, args: [str]) needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command("C:/Windows/System32/icacls.exe")
+    c.args.push(path.replace("/", "\\"))
+    for a in args { c.args.push(a.clone()) }
+    let _ = std.sys.Process.run_status(c)?
 }
 
 fn does_not_wait(p: Place) needs { std.sys.Process, std.sys.Fs } fails { Wrong, std.sys.IoError } {
@@ -273,7 +309,8 @@ needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Wrong, std.sys.IoEr
         let dry = r.below(8) == 0
         if dry { args.push("--dry-run") }
         let kill = r.below(3) == 0
-        let full = !kill && r.below(4) == 0
+        // Windows has no such limit.
+        let full = !kill && r.below(4) == 0 && !(std.os.target() is .Windows)
         // The size limit counts blocks of 512 or 1024 bytes. The journal gets 0 to 1023 more.
         let limit = "trap '' XFSZ; (ulimit -f 1; head -c 5000 /dev/zero > probe) 2>/dev/null; ulimit -f $$((${old.len() + 1023} / $$(wc -c < probe)));"
         let began = std.sys.Clock.now()
@@ -305,9 +342,34 @@ needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Wrong, std.sys.IoEr
         }
         // What a kill has left goes with the next save.
         if !kill && new != old {
-            for e in std.sys.Fs.list(p.dir)? { expect(!e.name.contains("blood-money"), "${e.name} is left: $at")? }
+            for e in std.sys.Fs.list(p.dir)? { expect(!e.name.contains("blood-money") || e.name.ends_with("-lock"), "${e.name} is left: $at")? }
         }
     }
+}
+
+/// Fill a disk, and save with ever more room: the save is there whole, or the old text and nothing else.
+fn on_full_disk(p: Place) needs { std.sys.Process, std.sys.Fs } fails { Wrong, std.sys.IoError } {
+    let old = "${"; é\n".repeat(100_000)}$OPEN"
+    p.put("j", old)?
+    let n: u64 = 0
+    for size in [1_000_000u64, 50_000, 1000] {
+        while (try std.sys.Fs.write("${p.dir}/fill$n", Vec.filled(size, 'x'))) is .Ok(_) { n += 1 }
+    }
+    let refused: u64 = 0
+    let saved = false
+    while !saved && n > 0 {
+        let s = p.ask("2024/02/01 P\n    Expenses:Food  $$1\n    Assets:Bank\n", ["add"])?
+        let new = p.journal()?
+        saved = s.ok
+        if saved { expect(new.starts_with(old) && new.contains("2024/02/01 P"), "not whole: ${s.text}")? } else {
+            refused += 1
+            expect(new == old, "changed, but not saved: ${s.text}")?
+        }
+        for e in std.sys.Fs.list(p.dir)? { expect(!e.name.contains("blood-money") || e.name.ends_with("-lock"), "${e.name} is left: ${s.text}")? }
+        n -= 1
+        std.sys.Fs.remove("${p.dir}/fill$n")?
+    }
+    expect(saved && refused > 0, "saved $saved, refused $refused times")?
 }
 
 struct Live {

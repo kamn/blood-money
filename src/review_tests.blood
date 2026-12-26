@@ -332,7 +332,7 @@ test "what changes into another kind needs a rate" {
 }
 
 /// What `lock` says, and the journal after it. Without a day it only tells.
-priv fn locked(text: str, day: str, dry: bool) -> (str, str) needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError, std.Malformed } {
+priv fn locked(text: str, day: str, dry: bool) -> (str, str) needs { std.sys.Host, System } fails { std.sys.IoError, std.Malformed } {
     let root = std.r#test.TempDir.with_prefix("lock")?
     defer std.r#test.TempDir.close_quiet(move root)
     let name = std.path.join(root.path(), "j")
@@ -345,7 +345,7 @@ priv fn locked(text: str, day: str, dry: bool) -> (str, str) needs { std.sys.Hos
 }
 
 test "the day of a lock" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         for (old, gap) in [("", ""), ("; a\n", "\n"), ("; a", "\n\n")] {
             let is = "$old$gap; Lock: 2024/06/01\n"
             assert locked(old, "", false)? == ("The books are not locked.\n", old.clone())

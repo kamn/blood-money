@@ -4,7 +4,7 @@ namespace money
 priv const VERSION: str = "0.0.1"
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         // Writing to `| head` fails then, and does not kill.
         std.sys.Process.ignore_sigpipe()
         let words: Vec<str> = []
@@ -15,7 +15,7 @@ pub fn main() -> u8 {
 }
 
 /// Do what these words ask, and give the exit status.
-pub fn answer(words: Vec<str>, mut out: std.bytes.Bytes) -> u8 needs { std.sys.Host, std.os.Libc } {
+pub fn answer(words: Vec<str>, mut out: std.bytes.Bytes) -> u8 needs { std.sys.Host, System } {
     let done = try run(words, mut out)
     let read = try flush(mut out)
     if read is .Err(_) { return 0 }
@@ -29,7 +29,7 @@ pub fn answer(words: Vec<str>, mut out: std.bytes.Bytes) -> u8 needs { std.sys.H
 }
 
 priv fn run(words: Vec<str>, mut out: std.bytes.Bytes) -> u8
-needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fails { Fail } {
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, System } fails { Fail } {
     let o = read_options(words)?
     if o.has("version") || o.command == "version" && !o.has("help") {
         out.push_str("blood-money $VERSION\n")

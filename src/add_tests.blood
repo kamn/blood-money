@@ -43,7 +43,7 @@ priv fn options_for(name: str, move args: Vec<str>) -> Options {
 }
 
 test "to correct an entry keeps the bytes of a journal that is not UTF-8" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         let root = std.r#test.TempDir.with_prefix("correct")?
         defer std.r#test.TempDir.close_quiet(move root)
         let name = std.path.join(root.path(), "j")
@@ -63,7 +63,7 @@ test "to correct an entry keeps the bytes of a journal that is not UTF-8" {
 
 /// What `correct` adds to a journal, or what it says instead. There is a file "more" beside it, for which "DIR/more" stands.
 /// Each time in another folder, as a journal stays locked until the program ends.
-priv fn corrected(text: str, line: str, new: Vec<str>) -> str needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError, std.Malformed } {
+priv fn corrected(text: str, line: str, new: Vec<str>) -> str needs { std.sys.Host, System } fails { std.sys.IoError, std.Malformed } {
     let root = std.r#test.TempDir.with_prefix("correct")?
     defer std.r#test.TempDir.close_quiet(move root)
     let name = std.path.join(root.path(), "j")
@@ -81,7 +81,7 @@ priv fn squeezed(s: str) -> str {
 }
 
 test "what takes back an entry" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         let all = [
             // Shares of a lot, at a price for each and for all.
             ("2024/01/05 * Sell\n    Shares  -5 AA {$3} [2024/01/01] @ $6\n    Cash  $30\n    Income:Gain  $-15\n",
@@ -109,7 +109,7 @@ test "what takes back an entry" {
 }
 
 test "which entry is taken back, and on which day" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         // Not the one on the same line of another file.
         let text = "include more\n\n2024/01/05 Shop\n    Food  5\n    Cash\n"
         assert squeezed(corrected(text, "3", [])?).starts_with("2024/01/05 Shop\n; Reverses: 2024/01/05 Shop\n")
@@ -135,7 +135,7 @@ test "which entry is taken back, and on which day" {
 }
 
 test "what correct would do" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         let shop = "2024/01/05 Shop\n    Food  5\n    Cash\n"
         let entry = corrected(shop, "1", [])?[1..]
         for json in [false, true] {
@@ -155,7 +155,7 @@ test "what correct would do" {
 }
 
 /// What `add` does with a text on standard input, and the journal after it.
-priv fn added(text: str, new: str) -> (str, str) needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError, std.Malformed, Fail } {
+priv fn added(text: str, new: str) -> (str, str) needs { std.sys.Host, System } fails { std.sys.IoError, std.Malformed, Fail } {
     let root = std.r#test.TempDir.with_prefix("add")?
     defer std.r#test.TempDir.close_quiet(move root)
     let name = std.path.join(root.path(), "j")
@@ -166,7 +166,7 @@ priv fn added(text: str, new: str) -> (str, str) needs { std.sys.Host, std.os.Li
 }
 
 test "only entries are added, and each once" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         let a = "2024/01/05 A\n    Food  5\n    Cash\n"
         let b = a.replace("01/05 A", "02/05 B")
         assert added(a, b)? == ("Added 2024/02/05 B (line 5)\n", "$a\n$b")
@@ -187,8 +187,11 @@ test "only entries are added, and each once" {
 
 // --- saving -------------------------------------------------------------------
 
+/// The files in a folder with a journal: on Windows, there is the one that is locked for the folder.
+priv const ALONE: u64 = if std.os.target() is .Windows { 2 } else { 1 };
+
 /// A journal in a folder of its own, as it is on the disk.
-priv fn fresh_journal(dir: str, text: str, mode: u32) -> str needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+priv fn fresh_journal(dir: str, text: str, mode: u32) -> str needs { std.sys.Fs, System } fails { std.sys.IoError, std.os.Errno } {
     std.sys.Fs.make_dir_all(dir)?
     let name = std.path.join(dir, "j")
     std.sys.write_text(name, text)?
@@ -204,7 +207,7 @@ priv fn mode_and_number(name: str) -> (u16, u64) needs { std.sys.Fs } fails { st
 }
 
 test "a save puts the new end after what stays, in whatever way it has to" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         let root = std.r#test.TempDir.with_prefix("save")?
         defer std.r#test.TempDir.close_quiet(move root)
         let r = std.rand.seeded(2)
@@ -218,7 +221,7 @@ test "a save puts the new end after what stays, in whatever way it has to" {
             let name = fresh_journal(dir, old, mode)?
             let link = std.path.join(dir, "link")
             let is_link = r.below(2) == 0
-            if is_link { std.sys.Fs.symlink("j", link)? }
+            if is_link { link_to("j", link)? }
             let other = std.path.join(dir, "other")
             let has_other = r.below(4) == 0
             if has_other { std.sys.Fs.link_os(path_of(name), path_of(other))? }
@@ -240,17 +243,17 @@ test "a save puts the new end after what stays, in whatever way it has to" {
             want.append_copy(std.bytes.of_str(more))
             assert std.sys.Fs.read(name)? == want
             let after = mode_and_number(name)?
-            assert after.0 == before.0 && after.0 == mode.to_u16()
+            assert after.0 == before.0 && (after.0 == mode.to_u16() || std.os.target() is .Windows)
             assert (after.1 == before.1) == (has_other || is_open)
             if has_other { assert std.sys.Fs.read(other)? == want }
             if is_link { assert std.sys.Fs.lstat(link)?.kind is .Symlink }
-            if !is_open { assert std.sys.Fs.list(dir)?.len() == 1 + (if is_link { 1 } else { 0 }) + (if has_other { 1 } else { 0 }) }
+            if !is_open { assert std.sys.Fs.list(dir)?.len() == ALONE + (if is_link { 1 } else { 0 }) + (if has_other { 1 } else { 0 }) }
         }
     }
 }
 
 test "what an editor has written since is not lost" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         let root = std.r#test.TempDir.with_prefix("editor")?
         defer std.r#test.TempDir.close_quiet(move root)
         for n in 0..6 {
@@ -269,14 +272,14 @@ test "what an editor has written since is not lost" {
             let done = try t.write(b"mine\n", 9)
             assert done is .Err(_)
             if done is .Err(f) { assert f.message().contains("changed by something else") }
-            assert std.sys.Fs.read_text(name)? == kept && std.sys.Fs.list(std.path.join(root.path(), "d$n"))?.len() == 1
+            assert std.sys.Fs.read_text(name)? == kept && std.sys.Fs.list(std.path.join(root.path(), "d$n"))?.len() == ALONE
         }
     }
 }
 
 @timeout(ms: 20000)
 test "a journal that was just emptied is looked at twice" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         let root = std.r#test.TempDir.with_prefix("empty")?
         defer std.r#test.TempDir.close_quiet(move root)
         let t = open_target(fresh_journal(root.path(), "", 0o644)?)?
@@ -288,7 +291,7 @@ test "a journal that was just emptied is looked at twice" {
 
 @timeout(ms: 20000)
 test "a journal that cannot be opened leaves its folder free" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         let root = std.r#test.TempDir.with_prefix("free")?
         defer std.r#test.TempDir.close_quiet(move root)
         let name = fresh_journal(root.path(), "old\n", 0o644)?
@@ -301,7 +304,7 @@ test "a journal that cannot be opened leaves its folder free" {
 }
 
 test "a journal that is not there is not made" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         let root = std.r#test.TempDir.with_prefix("none")?
         defer std.r#test.TempDir.close_quiet(move root)
         let done = try open_target(std.path.join(root.path(), "no"))
@@ -312,7 +315,7 @@ test "a journal that is not there is not made" {
 }
 
 test "a journal that is not there, or no file, is told by its name" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         let root = std.r#test.TempDir.with_prefix("told")?
         defer std.r#test.TempDir.close_quiet(move root)
         let none = std.path.join(root.path(), "none")

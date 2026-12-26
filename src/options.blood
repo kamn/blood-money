@@ -310,11 +310,11 @@ pub fn text_of_file(name: str) -> str needs { std.sys.Fs } fails { Fail } {
 priv fn settings_file(o: Options) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
     if o.get("init-file") is .Some(f) { return .Some(f) }
     let all: Vec<str> = []
-    if std.sys.Env.var("HOME") is .Some(h) { all.push("$h/.blood-money") }
+    if home() is .Some(h) { all.push("$h/.blood-money") }
     all.push("./.blood-money")
     all.push("./.ledgerrc")
     if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(c) { all.push("$c/ledger/ledgerrc") }
-    if std.sys.Env.var("HOME") is .Some(h) {
+    if home() is .Some(h) {
         all.push("$h/.config/ledger/ledgerrc")
         all.push("$h/.ledgerrc")
     }

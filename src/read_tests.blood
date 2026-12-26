@@ -261,15 +261,15 @@ test "patterns of files mean what they say" {
 }
 
 test "a file is there behind a link, too" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         let root = std.r#test.TempDir.with_prefix("links")?
         defer std.r#test.TempDir.close_quiet(move root)
         let there = std.path.join(root.path(), "file")
         let link = std.path.join(root.path(), "link")
         let broken = std.path.join(root.path(), "broken")
         std.sys.write_text(there, "a")?
-        std.sys.Fs.symlink("file", link)?
-        std.sys.Fs.symlink("nothing", broken)?
+        link_to("file", link)?
+        link_to("nothing", broken)?
         assert is_file(there) && is_file(link)
         assert !is_file(broken) && !is_file(root.path())
     }

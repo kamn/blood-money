@@ -307,7 +307,7 @@ test "what a row is known by never changes, as journals have it" {
 }
 
 /// What `import` of a file says, and the journal after it. In another folder each time, as a journal stays locked.
-priv fn imported(text: str, csv: str, rules: str, more: Vec<str>) -> (str, str) needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError, std.Malformed } {
+priv fn imported(text: str, csv: str, rules: str, more: Vec<str>) -> (str, str) needs { std.sys.Host, System } fails { std.sys.IoError, std.Malformed } {
     let root = std.r#test.TempDir.with_prefix("import")?
     defer std.r#test.TempDir.close_quiet(move root)
     let dir = root.path().clone()
@@ -329,7 +329,7 @@ priv fn counted(s: str) -> str {
 }
 
 test "what is imported is known again, whatever becomes of it" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         let old = "; Lock: 2024/01/31\naccount Expenses:Food\n    payee Bio\naccount Expenses:Fun\n    payee Bio Kino\naccount Bank\ncommodity EUR\n\n2024/03/01 By hand\n    Expenses:Food  7 EUR\n    Bank\n"
         let csv = "Date,Payee,Code,Note,Amount\n2024-01-31,Late,,,-1\n2024-02-01T09:00,Bio Kino,(7),a: b,-2.5\n2024-02-02,Work,,,3.25\n2024-02-02,Work,,,3.25\n2024-03-03,Shop,,,-7\n"
         let rules = "# a comment\n; another\n\naccount Bank\ncurrency EUR\n"
@@ -358,7 +358,7 @@ test "what is imported is known again, whatever becomes of it" {
 }
 
 test "what import would do" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, System } {
         let old = "2024/03/01 Shop\n    Food  7\n    Bank\n"
         let csv = "Date,Payee,Amount\n2024-06-01,Shop,-8\n"
         for (more, account) in [("dry-run", "Expenses:Unknown"), ("dry-run auto-match", "Food")] {

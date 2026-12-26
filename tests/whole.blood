@@ -13,8 +13,8 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
         }
         let place = std.r#test.TempDir.with_prefix("whole")?
         defer std.r#test.TempDir.close_quiet(move place)
-        let dir = std.path.resolve(place.path())?
-        let program = std.path.resolve(args[0])?
+        let dir = trial.resolved(place.path())?
+        let program = trial.resolved(args[0])?
         let failed = false
         for part in PARTS {
             let wanted = args.len() == 1
@@ -30,7 +30,13 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
                 "damage" | "banks" | "accounts" => many(program, dir, part)
                 "orders" => orders(dir, program)
                 "pages" => pages("$dir/pages", program)?
-                _ => sql(dir, program)
+                _ => {
+                    if std.os.target() is .Windows {
+                        std.sys.Stdio.write_out("sql: left out, as Windows has no sqlite3\n")?
+                        continue
+                    }
+                    sql(dir, program)
+                }
             }
             for i in 0..score.bad.len() { if i < 5 { std.sys.Stdio.write_out("${score.bad[i]}\n\n")? } }
             std.sys.Stdio.write_out("$part: ${score.tried} checks, ${score.bad.len()} wrong\n")?

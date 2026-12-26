@@ -32,9 +32,14 @@ priv fn entries_in(text: str) -> Vec<str> {
 
 /// All of standard input. Agents often run commands with one that is open but never written to,
 /// so this does not wait for ever for a beginning.
-priv fn standard_input() -> Vec<u8> needs { std.os.Libc } fails { Fail } {
-    if std.os.term_poll(0, std.os.POLLIN, PATIENCE) == 0 {
-        fail failed("no-input", "Nothing came on standard input for ${PATIENCE / 1000} seconds. For no entries at all, end the command with \"< /dev/null\"")
+priv fn standard_input() -> Vec<u8> needs { std.sys.Clock, System } fails { Fail } {
+    let waited: i32 = 0
+    while waited < PATIENCE && is_silent_pipe() {
+        std.sys.Clock.sleep(std.time.millis(10))
+        waited += 10
+    }
+    if waited >= PATIENCE || std.os.term_poll(0, std.os.POLLIN, PATIENCE) == 0 {
+        fail failed("no-input", "Nothing came on standard input for ${PATIENCE / 1000} seconds. For no entries at all, end the command with \"< ${std.os.NULL_DEVICE}\"")
     }
     let all = std.bytes.Bytes.new()
     let input = std.os.from_raw(0)
@@ -42,7 +47,9 @@ priv fn standard_input() -> Vec<u8> needs { std.os.Libc } fails { Fail } {
     let _ = std.os.into_raw(move input)
     // It may be closed.
     if done is .Err(e) && e.code != std.os.EBADF { fail failed("file", "Cannot read standard input: ${os_error(e)}") }
-    std.bytes.Bytes.into_vec(move all)
+    let all = std.bytes.Bytes.into_vec(move all)
+    // A mark that Windows PowerShell puts at the start.
+    if all.len() >= 3 && all[0..3] == b"\xef\xbb\xbf" { all[3..].to_vec() } else { all }
 }
 
 priv struct NewEntries {
@@ -68,7 +75,7 @@ priv fn new_entries(move new: Vec<u8>) -> NewEntries fails { Fail } {
 }
 
 pub fn add_command(o: Options, mut out: std.bytes.Bytes)
-needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fails { Fail } {
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, System } fails { Fail } {
     if !o.args.is_empty() || std.sys.Stdio.is_tty(0) {
         fail failed("other", "add takes no arguments: give it entries, as they are to stand in the journal, on standard input")
     }
@@ -76,7 +83,7 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fai
 }
 
 priv fn add(o: Options, move given: NewEntries, mut out: std.bytes.Bytes)
-needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fails { Fail } {
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, System } fails { Fail } {
     if given.all.is_empty() { fail failed("not-an-entry", "No entries on standard input") }
 
     let target = Target.open(o)?
@@ -231,7 +238,7 @@ priv fn line_number(s: str) -> Option<u32> {
 /// `correct LINE`: take back an entry with an opposite one, and add what is on
 /// standard input in its place. The old one stays, for all to see.
 pub fn correct_command(o: Options, mut out: std.bytes.Bytes)
-needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fails { Fail } {
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, System } fails { Fail } {
     if o.has("sell") { fail failed("other", "--sell works with add, not with correct: name the shares in the entry") }
     if o.args.len() != 1 {
         fail failed("other", "correct takes the line of the entry, as add and register --json show it, and what replaces it on standard input")
@@ -240,7 +247,7 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fai
 }
 
 priv fn correct(o: Options, wanted: Vec<str>, mut out: std.bytes.Bytes)
-needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc } fails { Fail } {
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, System } fails { Fail } {
     let at = o.args[0].clone()
     let target = Target.open(o)?
     let j = read_journal(o, .Some(target.old.clone()))?
@@ -331,9 +338,9 @@ pub struct Edit {
 
 /// A program can be started with its standard output or error closed. What it opens next must not
 /// take their place, or messages would go into the journal.
-priv fn fill_standard_streams() needs { std.os.Libc } fails { std.os.Errno } {
+priv fn fill_standard_streams() needs { System } fails { std.os.Errno } {
     loop {
-        let fd = std.os.open_bytes("/dev/null", std.os.O_RDWR, 0)?
+        let fd = std.os.open_bytes(std.os.NULL_DEVICE, std.os.O_RDWR, 0)?
         let raw = std.os.into_raw(move fd)
         if raw > 2 {
             std.os.close_quiet(std.os.from_raw(raw))
@@ -342,9 +349,25 @@ priv fn fill_standard_streams() needs { std.os.Libc } fails { std.os.Errno } {
     }
 }
 
-priv fn locked_folder(of: std.path.OsPath) -> Option<i32> needs { std.os.Libc } {
-    let dir = std.path.OsPath.from_bytes(of.parent() ?? b".")
-    let fd = std.os.open_bytes(dir.view_of(), std.os.O_RDONLY, 0) catch { _ => return .None }
+/// A file of ours in the folder of the journal.
+priv fn beside_it(of: std.path.OsPath, end: str) -> std.path.OsPath {
+    let leaf = std.bytes.Bytes.new()
+    leaf.push_byte('.')
+    leaf.push_bytes(of.file_name() ?? [])
+    leaf.push_str(".blood-money$end")
+    std.path.OsPath.from_bytes(of.parent() ?? []).join(leaf)
+}
+
+priv fn locked_folder(of: std.path.OsPath) -> Option<i32> needs { System } {
+    let place = std.path.OsPath.from_bytes(of.parent() ?? b".")
+    let how = std.os.O_RDONLY
+    if std.os.target() is .Windows {
+        // No folder can be locked there, so a file in it stands for it. That stays, or one could lock it while
+        // another one makes it anew.
+        place = beside_it(of, "-lock")
+        how |= std.os.O_CREAT
+    }
+    let fd = std.os.open_bytes(place.view_of(), how, 0o600) catch { _ => return .None }
     if (try std.os.flock(fd, .Exclusive)) is .Err(_) {
         std.os.close_quiet(move fd)
         return .None
@@ -362,7 +385,7 @@ priv struct LockedText {
     text: Vec<u8>
 }
 
-priv fn read_locked(to: std.path.OsPath) -> Option<LockedText> needs { std.os.Libc } fails { std.os.Errno } {
+priv fn read_locked(to: std.path.OsPath) -> Option<LockedText> needs { System } fails { std.os.Errno } {
     let fd = std.os.open_bytes(to.view_of(), std.os.O_RDWR | std.os.O_APPEND, 0)?
     errdefer std.os.close_quiet(move fd)
     std.os.flock(fd, .Exclusive)?
@@ -377,7 +400,7 @@ priv fn read_locked(to: std.path.OsPath) -> Option<LockedText> needs { std.os.Li
     .Some(LockedText { file: std.os.into_raw(move fd), was, text: std.bytes.Bytes.into_vec(move text) })
 }
 
-pub fn Target.open(o: Options) -> Target needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { Fail } {
+pub fn Target.open(o: Options) -> Target needs { std.sys.Fs, std.sys.Clock, System } fails { Fail } {
     if o.files.is_empty() { fail failed("no-journal", "No journal file: name it with -f FILE, or in BLOOD_MONEY_FILE") }
     if o.files.len() > 1 || o.files[0] == "-" { fail failed("other", "This needs exactly one journal file (use -f)") }
     let name = full_path(o.files[0])
@@ -390,7 +413,7 @@ pub fn Target.open(o: Options) -> Target needs { std.sys.Fs, std.sys.Clock, std.
     }
 }
 
-pub fn open_target(name: str) -> Target needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.os.Errno } {
+pub fn open_target(name: str) -> Target needs { std.sys.Fs, std.sys.Clock, System } fails { std.os.Errno } {
     fill_standard_streams()?
     let to = path_of(name)
     // A link whose name or target is no UTF-8 is not followed, and what is behind it is written in place.
@@ -423,7 +446,7 @@ pub fn open_target(name: str) -> Target needs { std.sys.Fs, std.sys.Clock, std.o
 
 /// Append entries if the journal is right with them and `check` agrees, which gets them by their places.
 pub fn Target.save(t: Target, o: Options, new: [u8], count: u64, only_known: bool, check: (Journal, Vec<u32>) -> () from { check } fails E) -> Saved
-needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { Fail, E } {
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, System } fails { Fail, E } {
     let size = t.old.len()
     let more = std.bytes.Bytes.new()
     if size > 0 { more.push_str(if t.old[size - 1] == '\n' { "\n" } else { "\n\n" }) }
@@ -491,7 +514,7 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { Fail, E } 
 /// Replace some lines, in the order of the text, if the journal is right with that and `check` agrees. The answer is
 /// whether it was done.
 pub fn Target.edit(t: Target, o: Options, lines: Vec<Edit>, check: Journal -> () from { check } fails E) -> bool
-needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { Fail, E } {
+needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, System } fails { Fail, E } {
     let old: [u8] = t.old
     let from = if lines.is_empty() { old.len() } else { lines[0].at }
     let more = std.bytes.Bytes.new()
@@ -517,15 +540,9 @@ priv fn joined(a: [u8], b: [u8]) -> Vec<u8> {
 
 /// Put `more` in place of all that the journal has after `from`. The new text is made ready in a file beside it,
 /// which then takes its name: a crash of the computer leaves one or the other.
-pub fn Target.write(t: Target, more: [u8], from: u64) needs { std.os.Libc } fails { Fail } {
-    let leaf = std.bytes.Bytes.new()
-    leaf.push_byte('.')
-    leaf.push_bytes(t.to.file_name() ?? [])
-    leaf.push_str(".blood-money")
-    let dir = std.path.OsPath.from_bytes(t.to.parent() ?? [])
-    let beside = dir.join(leaf)
-    leaf.push_str("-old")
-    let aside = dir.join(leaf)
+pub fn Target.write(t: Target, more: [u8], from: u64) needs { System } fails { Fail } {
+    let beside = beside_it(t.to, "")
+    let aside = beside_it(t.to, "-old")
     try {
         t.write_beside(beside, aside, more, from) catch {
             e => {
@@ -557,7 +574,7 @@ priv fn Target.unchanged(t: Target, now: std.sys.CStat) fails { Fail } {
 }
 
 priv fn Target.write_beside(t: Target, beside: std.path.OsPath, aside: std.path.OsPath, more: [u8], from: u64)
-needs { std.os.Libc } fails { std.os.Errno, Fail } {
+needs { System } fails { std.os.Errno, Fail } {
     let to: [u8] = t.to.view_of()
     let .Some(folder) = t.folder else { fail std.os.Errno { code: std.os.EXDEV } }
     // What a crash has left.
@@ -573,9 +590,17 @@ needs { std.os.Libc } fails { std.os.Errno, Fail } {
     let kept = (try std.os.link_bytes(to, aside.view_of())) is .Ok(_)
     std.os.rename_bytes(beside.view_of(), to)?
     // The name is on the disk as well, where the system can do that.
-    let dir = std.os.from_raw(folder)
-    let _ = try std.os.sync(dir)
-    let _ = std.os.into_raw(move dir)
+    if std.os.target() is .Windows {
+        // With the file, its name goes there, too.
+        if (try std.os.open_bytes(to, std.os.O_WRONLY, 0)) is .Ok(fd) {
+            let _ = try std.os.sync(fd)
+            std.os.close_quiet(move fd)
+        }
+    } else {
+        let dir = std.os.from_raw(folder)
+        let _ = try std.os.sync(dir)
+        let _ = std.os.into_raw(move dir)
+    }
     // The last look is as late as can be, for one who had opened the old file by then.
     if kept {
         let now = std.os.stat_bytes(aside.view_of())?
@@ -589,15 +614,15 @@ needs { std.os.Libc } fails { std.os.Errno, Fail } {
     }
 }
 
-priv fn unlink_left(path: std.path.OsPath) needs { std.os.Libc } fails { std.os.Errno } {
+priv fn unlink_left(path: std.path.OsPath) needs { System } fails { std.os.Errno } {
     std.os.unlink_bytes(path.view_of()) catch { std.os.Errno { code } => if code != std.os.ENOENT { fail std.os.Errno { code } } }
 }
 
 /// A copy of the journal with `more` after `from`, safe on the disk.
-priv fn Target.copy_with(t: Target, beside: std.path.OsPath, more: [u8], from: u64) needs { std.os.Libc } fails { std.os.Errno } {
-    let is_cloned = false
+priv fn Target.copy_with(t: Target, beside: std.path.OsPath, more: [u8], from: u64) needs { System } fails { std.os.Errno } {
+    let is_cloned = std.os.target() is .Windows
     // A clone has the same permissions, and the system makes it without writing the text again.
-    if (try std.text.from_utf8_slice(beside.view_of())) is .Ok(path) {
+    if is_cloned { copy_whole(t.to, beside)? } else if (try std.text.from_utf8_slice(beside.view_of())) is .Ok(path) {
         let source = std.os.open_bytes(t.to.view_of(), std.os.O_RDONLY, 0)?
         defer std.os.close_quiet(move source)
         is_cloned = std.os.clone_file_fd_to_path(source, path)?
@@ -619,7 +644,7 @@ priv fn Target.copy_with(t: Target, beside: std.path.OsPath, more: [u8], from: u
 
 /// For a file with several names or another owner, or in a folder that takes no new file. If the
 /// computer crashes within this, what stands after `from` may be damaged.
-priv fn Target.write_in_place(t: Target, more: [u8], from: u64) needs { std.os.Libc } fails { std.os.Errno, Fail } {
+priv fn Target.write_in_place(t: Target, more: [u8], from: u64) needs { System } fails { std.os.Errno, Fail } {
     let fd = std.os.open_bytes(t.to.view_of(), std.os.O_WRONLY, 0)?
     defer std.os.close_quiet(move fd)
     t.unchanged(fd.fstat()?)?
@@ -632,7 +657,7 @@ priv fn Target.write_in_place(t: Target, more: [u8], from: u64) needs { std.os.L
     }
 }
 
-priv fn write_at(fd: std.os.Fd, all: [u8], from: u64) needs { std.os.Libc } fails { std.os.Errno } {
+priv fn write_at(fd: std.os.Fd, all: [u8], from: u64) needs { System } fails { std.os.Errno } {
     let done: u64 = 0
     while done < all.len() {
         let n = fd.pwrite(all[done..], from + done)?
@@ -642,7 +667,7 @@ priv fn write_at(fd: std.os.Fd, all: [u8], from: u64) needs { std.os.Libc } fail
 }
 
 /// Write this from there on, as the end of the file, and wait until it is on the disk.
-priv fn put_text(mut fd: std.os.Fd, all: [u8], from: u64) needs { std.os.Libc } fails { std.os.Errno } {
+priv fn put_text(mut fd: std.os.Fd, all: [u8], from: u64) needs { System } fails { std.os.Errno } {
     write_at(fd, all, from)?
     std.os.ftruncate(mut fd, from + all.len())?
     std.os.sync(fd)?
