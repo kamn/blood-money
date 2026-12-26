@@ -5,7 +5,7 @@
 Blood Money now runs on Windows.
 
 - **A download for Windows**, on x86-64, and an installer that needs no administrator.
-- **Saves are as safe there.** A program that is stopped, or a disk that is full, leaves the old journal or the new one, whole.
+- **Saves are as safe there.** A program that is stopped, or a disk that is full, leaves the old journal or the new one, whole. As on other systems, that does not hold where no new file can take its place, such as while another program keeps the journal open.
 - **Paths with drives.** `include` takes `C:\books\2026.ledger`, with either slash.
 - **Windows PowerShell.** The mark it puts before text on standard input is passed over.
 
