@@ -1,8 +1,22 @@
 # Changes
 
-## Unreleased
+## 0.0.3 - 2026-12-27
 
 - **Rules of your own.** `assert` and `check` below `account`, `tag` and `= QUERY`, as in ledger. An entry that breaks an `assert` is refused, and one that does not pass a `check` gets a warning.
+
+### Install
+
+On macOS and Linux:
+
+```sh
+curl -fsSL https://kamn.github.io/blood-money/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://kamn.github.io/blood-money/install.ps1 | iex
+```
 
 ## 0.0.2 - 2026-12-25
 
