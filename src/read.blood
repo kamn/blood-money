@@ -52,9 +52,30 @@ priv enum Block {
     Plan
 }
 
-/// `= QUERY` and what it adds.
+/// `assert EXPR` or `check EXPR`: what has to be true of a posting, or should be.
+priv struct Test {
+    holds: Expr
+    is_assert: bool
+    /// As it is written, and where.
+    text: Txt
+    file: u32
+    line: u32
+}
+
+/// A test that a posting did not pass. Whether that counts shows once all is read.
+priv struct Failure {
+    x: u32
+    line: u32
+    is_assert: bool
+    message: str
+}
+
+/// `= QUERY`, with what it adds and what it asks. What stands below an account or a tag is one, too.
 priv struct Rule {
     when: Expr
+    tests: Vec<Test>
+    /// The tag that it is about, if it is about one. An entry is asked once then.
+    tag: Option<str>
     note: Txt
     /// The accounts, which can have $account in them.
     names: Vec<str>
@@ -116,6 +137,7 @@ priv struct Reader {
     declared_payees: Set<str>
     declared_tags: Set<str>
     rules: Vec<Rule>
+    failures: Vec<Failure>
     clocks: Vec<Clock>
     balances: Vec<AccountSums>
     /// The lines of the note that is being read.
@@ -138,13 +160,14 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Fail } {
         file: 0, j: Journal.new(now, checks.use_aux), checks, problems: [],
         now: Applied { kind: "", prefix: "", tags: 0, year: now.today.ymd().y, fixed: 0 },
         before: [], aliases: Map.new(), known: Map.new(), bucket: .None, fixed: [], payees: Map.new(), payee_aliases: [],
-        declared_payees: Set.new(), declared_tags: Set.new(), rules: [], clocks: [], balances: [], note: [], open: [],
+        declared_payees: Set.new(), declared_tags: Set.new(), rules: [], failures: [], clocks: [], balances: [], note: [], open: [],
         line: 0, shown: 0, sums: new_account_sums()
     }
     for f in files {
         r.read_file(f, std.mem.take(mut given)) catch { Fail { problems } => r.problems.append_cloned(problems) }
     }
     r.limits()
+    r.judge()
     if !r.problems.is_empty() { fail Fail { problems: std.mem.take(mut r.problems) } }
     let Reader { j, .. } = move r
     j
@@ -311,6 +334,9 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Fail } {
             f => {
                 let Fail { problems } = f.at(path, n, r.j.s(r.j.trimmed_end(Txt { from: line.from, to: l.done() })))
                 r.problems.append_move(move problems)
+                // The entry is not kept, so nothing is to be said of it, or of the next one in its place.
+                let kept = r.j.xacts.len().to_u32()
+                r.failures.retain { f => f.x < kept }
             }
         }
     }
@@ -389,6 +415,7 @@ priv fn Reader.block_lines(mut r: Reader, mut l: Lines, line: Txt, what: Block) 
     }
     let any = false
     let names: Vec<str> = []
+    let tests: Vec<Test> = []
     // Where the note stands, which is read once it is whole.
     let noted = l.n
     while l.below(r.j.text) is .Some(s) {
@@ -406,8 +433,16 @@ priv fn Reader.block_lines(mut r: Reader, mut l: Lines, line: Txt, what: Block) 
         }
         r.line = l.n
         r.shown = if l.at > l.end { l.end } else { l.at - 1 }
-        any = true
         noted = l.n
+        if what == .Rule {
+            let w = split_first(r.j.text, s)
+            let word = r.j.s(w.first)
+            if (word == "assert" || word == "check") && !w.rest.is_empty() {
+                tests.push(r.new_test(s, w.rest, l.n, .None)?)
+                continue
+            }
+        }
+        any = true
         let p = r.posting(s, l.n, x, what, mut names)?
         r.j.posts.push(p)
         if what == .Entry { r.hold(r.j.posts.len() - 1) }
@@ -420,7 +455,7 @@ priv fn Reader.block_lines(mut r: Reader, mut l: Lines, line: Txt, what: Block) 
     x.last_line = l.n
     x.text.to = l.done()
     if move when is .Some(when) {
-        r.rules.push(Rule { when, note: x.note, names, posts: r.take_posts(first) })
+        r.rules.push(Rule { when, tests, tag: .None, note: x.note, names, posts: r.take_posts(first) })
         return
     }
     if !any {
@@ -1129,8 +1164,61 @@ priv fn Reader.apply(mut r: Reader, rule: u64, mut x: Xact) fails { Fail } {
                 fail failed("unbalanced", "The entry does not balance with what the rule for ${r.j.account(r.j.posts[i])} adds")
             }
         }
+        if r.ask(rule, x, i)? && r.rules[rule].tag is .Some(_) { break }
     }
     x.end = r.j.posts.len().to_u32()
+}
+
+/// `assert EXPR` or `check EXPR`, all of which is `line`. With a tag, `value` is what that says.
+priv fn Reader.new_test(mut r: Reader, line: Txt, rest: Txt, n: u32, tag: Option<str>) -> Test fails { Fail } {
+    let is_assert = first_byte(r.j.text, line) == 'a'
+    need_more(if is_assert { "assert" } else { "check" }, rest, "an expression, such as has_tag(\"Receipt\")")?
+    let holds = if tag is .Some(t) {
+        parse_tag_expr(r.j.text[rest.from..rest.to], mut r.j.comms, r.j.now, t)?
+    } else {
+        parse_expr(r.j.text[rest.from..rest.to], mut r.j.comms, r.j.now)?
+    }
+    Test { holds, is_assert, text: line, file: r.file, line: n }
+}
+
+/// Try the tests of a rule on a posting of the entry that is being read. The answer is whether it failed one.
+priv fn Reader.ask(mut r: Reader, rule: u64, x: Xact, i: u64) -> bool fails { Fail } {
+    let p = r.j.posts[i]
+    let any = false
+    for t in r.rules[rule].tests {
+        if t.holds.holds(r.j, x, p)? { continue }
+        any = true
+        let what: str = if r.rules[rule].tag is .Some(name) { "The tag $name" } else { r.j.account(p).to_owned() }
+        let place = if t.file == r.file { "line ${t.line}" } else { "line ${t.line} of \"${r.j.files[t.file].path}\"" }
+        r.failures.push(Failure {
+            x: r.j.xacts.len().to_u32(), line: p.line, is_assert: t.is_assert,
+            message: "$what does not pass \"${r.j.s(t.text)}\" from $place"
+        })
+    }
+    any
+}
+
+/// What failed a test is an error or a doubt, unless it was put right: an entry that takes back another has its signs
+/// turned and none of its tags, and what was taken back does not count.
+priv fn Reader.judge(mut r: Reader) {
+    if r.failures.is_empty() { return }
+    let settled: Set<u32> = []
+    for t in takings(r.j) {
+        settled.insert(t.0)
+        settled.insert(t.1)
+    }
+    for f in std.mem.take(mut r.failures) {
+        if settled.contains(f.x) { continue }
+        if !f.is_assert {
+            r.j.doubts.push(Doubt { x: f.x, message: f.message })
+            continue
+        }
+        let x = r.j.xacts[f.x]
+        r.problems.push(Problem {
+            code: "assertion-failed", message: f.message, file: r.j.files[x.file].path.clone(), line: f.line,
+            context: r.j.s(r.j.trimmed_end(x.text)).to_owned()
+        })
+    }
 }
 
 // --- other lines --------------------------------------------------------------
@@ -1230,7 +1318,12 @@ needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { Fail } {
             while r.setting(mut l) is .Some(s) {
                 match s.key {
                     "note" => {},
-                    "assert" | "check" | "eval" => { fail not_supported(s.key) },
+                    "assert" | "check" => {
+                        let name = r.j.s(rest).to_owned()
+                        let asked = r.new_test(s.line, s.value, l.n, .Some(name.clone()))?
+                        r.rules.push(Rule { when: is_tagged(name)?, tests: [asked], tag: .Some(name), note: NO_TEXT, names: [], posts: [] })
+                    },
+                    "eval" => { fail not_supported(s.key) },
                     _ => r.unknown_setting("tag", s, l.n),
                 }
             }
@@ -1255,13 +1348,14 @@ priv fn Reader.add_alias(mut r: Reader, name: Txt, of: str) {
 priv struct Setting {
     key: str
     value: Txt
+    line: Txt
 }
 
 priv fn Reader.setting(r: Reader, mut l: Lines) -> Option<Setting> {
     while l.below(r.j.text) is .Some(t) {
         if r.j.text.byte(t.from.to_u64()) == ';' { continue }
         let w = split_first(r.j.text, t)
-        return .Some(Setting { key: r.j.s(w.first).to_owned(), value: w.rest })
+        return .Some(Setting { key: r.j.s(w.first).to_owned(), value: w.rest, line: t })
     }
     .None
 }
@@ -1302,7 +1396,11 @@ priv fn Reader.account_line(mut r: Reader, mut l: Lines, rest: Txt) fails { Fail
                     if !part.is_empty() { r.j.accounts[a].only.push(r.j.comms.of(unquoted(part))) }
                 }
             },
-            "assert" | "check" | "eval" | "value" => { fail not_supported(s.key) },
+            "assert" | "check" => {
+                let asked = r.new_test(s.line, s.value, l.n, .None)?
+                r.rules.push(Rule { when: is_account(name), tests: [asked], tag: .None, note: NO_TEXT, names: [], posts: [] })
+            },
+            "eval" | "value" => { fail not_supported(s.key) },
             _ => r.unknown_setting("account", s, l.n),
         }
     }

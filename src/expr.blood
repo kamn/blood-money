@@ -568,6 +568,8 @@ priv struct ExprReader {
     at: u64
     now: Now
     tells: Tells
+    /// The tag that `value` is of, if there is one.
+    tag: Option<str>
     /// So that neither a long nor a deep one can use up the stack.
     left: u64
     depth: u64
@@ -577,7 +579,15 @@ pub fn parse_expr(s: view str, mut k: Comms, now: Now) -> Expr fails { Fail } { 
 
 /// Where its amounts tell how their commodities look.
 pub fn parse_expr_as(s: view str, mut k: Comms, now: Now, tells: Tells) -> Expr fails { Fail } {
-    let r = ExprReader { all: s.to_owned(), at: 0, now, tells, left: 2000, depth: 0 }
+    parse_all(ExprReader { all: s.to_owned(), at: 0, now, tells, tag: .None, left: 2000, depth: 0 }, mut k)?
+}
+
+/// Where `value` is what this tag says.
+pub fn parse_tag_expr(s: view str, mut k: Comms, now: Now, tag: str) -> Expr fails { Fail } {
+    parse_all(ExprReader { all: s.to_owned(), at: 0, now, tells: .Nothing, tag: .Some(tag.clone()), left: 2000, depth: 0 }, mut k)?
+}
+
+priv fn parse_all(move r: ExprReader, mut k: Comms) -> Expr fails { Fail } {
     let e = r.any_of(mut k)?
     if r.at < r.all.len() { fail r.unexpected() }
     e
@@ -790,6 +800,7 @@ priv fn ExprReader.named(mut r: ExprReader, mut k: Comms) -> Expr fails { Fail }
         if f.0 == name { return .Field(f.1) }
     }
     if name == "today" { return .Const(.Date(r.now.today)) }
+    if name == "value" && r.tag is .Some(t) { return .TagValue(exact_pattern(t)?) }
     if name == "true" || name == "false" { return .Const(.Yes(name == "true")) }
     if !(name == "abs" || name == "has_tag" || name == "tag") || !r.take("(") {
         fail wrong_expr("Unknown name \"${clip(name, 60)}\" in the expression \"${r.shown()}\"")
@@ -809,6 +820,14 @@ priv fn ExprReader.named(mut r: ExprReader, mut k: Comms) -> Expr fails { Fail }
     r.count()?
     if name == "tag" { .TagValue(p) } else { .Tag(TagPattern { name: p, value: .None }) }
 }
+
+/// What is true of the postings to one account, and not of those below it.
+pub fn is_account(name: str) -> Expr {
+    .Two(Box.new(TwoSides { op: .Eq, a: .Field(.Account), b: .Const(.Text(name.clone())) }))
+}
+
+/// What is true of the postings that have this tag, or whose entry has it.
+pub fn is_tagged(name: str) -> Expr fails { Fail } { .Tag(TagPattern { name: exact_pattern(name)?, value: .None }) }
 
 // --- queries ------------------------------------------------------------------
 

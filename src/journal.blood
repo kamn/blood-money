@@ -202,6 +202,13 @@ pub struct Journal {
     /// What stands after `Name::`, by where that starts in the text.
     computed: Map<u32, Expr>
     warnings: Vec<Problem>
+    doubts: Vec<Doubt>
+}
+
+/// An entry, by its place, that does not pass a `check` of the journal.
+pub struct Doubt {
+    x: u32
+    message: str
 }
 
 pub fn Journal.new(now: Now, use_aux: bool) -> Journal {
@@ -209,7 +216,7 @@ pub fn Journal.new(now: Now, use_aux: bool) -> Journal {
     applied.push([])
     Journal {
         now, use_aux, text: "", files: [], xacts: [], posts: [], accounts: [], names: Map.new(), comms: Comms.new(),
-        prices: [], plans: [], payee_accounts: [], applied, computed: Map.new(), warnings: []
+        prices: [], plans: [], payee_accounts: [], applied, computed: Map.new(), warnings: [], doubts: []
     }
 }
 

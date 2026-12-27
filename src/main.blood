@@ -61,10 +61,15 @@ priv fn report(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Fs, std.sys
     let _ = o.span(o.now()?)?
     let j = read_journal(o, .None)?
     let warnings = std.mem.take(mut j.warnings)
+    let doubts = doubtful(j)
     if o.get("forecast") is .Some(day) { forecast(mut j, day, mut out)? }
     let done = try one_report(o, mut j, mut out)
     if done is .Err(f) && f.problems.is_empty() { return }
     for w in warnings { warn(mut out, w) }
+    // `check` has them in its answer.
+    if o.command != "check" {
+        for w in doubts { warn(mut out, Problem { code: w.code, message: "${w.of}: ${w.message}", file: w.file, line: w.line, context: "" }) }
+    }
     if done is .Err(f) { fail Fail { problems: f.problems.clone() } }
 }
 

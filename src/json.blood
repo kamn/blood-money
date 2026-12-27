@@ -126,10 +126,11 @@ pub fn register_line(
 }
 
 /// Each code of an error, and what to do. The codes are promised to stay, the words are not.
-priv const CODES: [(str, str); 33] = [
+priv const CODES: [(str, str); 34] = [
     ("unbalanced", "Make the amounts of the entry add up to zero, or leave one of them out"),
     ("two-empty-amounts", "Write all amounts of the entry but one"),
     ("balance-assertion", "The account does not hold what \"= AMOUNT\" says: look for a missing, repeated or wrong entry before it"),
+    ("assertion-failed", "Put right what the \"assert\" of the journal asks for. Ask the user before you change that line"),
     ("unknown-account", "Correct the name, or declare it with a line \"account NAME\""),
     ("unknown-commodity", "Correct the name, or declare it with a line \"commodity NAME\""),
     ("unknown-payee", "Correct the name, or declare it with a line \"payee NAME\""),

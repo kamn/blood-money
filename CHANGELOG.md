@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- **Rules of your own.** `assert` and `check` below `account`, `tag` and `= QUERY`, as in ledger. An entry that breaks an `assert` is refused, and one that does not pass a `check` gets a warning.
+
 ## 0.0.2 - 2026-12-25
 
 Blood Money now runs on Windows.

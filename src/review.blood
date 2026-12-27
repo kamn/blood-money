@@ -80,6 +80,14 @@ priv fn effect_as(j: Journal, x: Xact, turned: bool) -> Vec<Effect> {
 /// The entries that others take back, by their first posting.
 pub fn taken_back(j: Journal) -> Set<u32> {
     let out: Set<u32> = []
+    for t in takings(j) { out.insert(j.xacts[t.0].first) }
+    out
+}
+
+/// Each entry that is taken back, and the one that does it, by their places.
+pub fn takings(j: Journal) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    let gone: Set<u32> = []
     let back: Vec<u32> = []
     // The entries of each name that is looked for.
     let named: Map<str, Vec<u32>> = Map.new()
@@ -98,8 +106,9 @@ pub fn taken_back(j: Journal) -> Set<u32> {
         let .Some(t) = taken_name(j, j.xacts[i]) else { continue }
         let .Some(all) = named.get_view_str(j.s(t)) else { continue }
         for o in all.view_of() {
-            if o != i && !out.contains(j.xacts[o].first) && effect(j, j.xacts[o]) == was {
-                out.insert(j.xacts[o].first)
+            if o != i && !gone.contains(o) && effect(j, j.xacts[o]) == was {
+                gone.insert(o)
+                out.push((o, i))
                 break
             }
         }
@@ -397,6 +406,9 @@ pub fn warnings_of(j: Journal, before: Vec<u32>, added: Vec<u32>, fresh: Vec<u32
         note_past(mut past, j, i)
     }
     for i in added { missing_files(j, j.xacts[i], mut out) }
+    for d in j.doubts {
+        if added.contains(d.x) { out.push(new_warning(j, j.xacts[d.x], "check-failed", d.message)) }
+    }
     for i in added {
         let x = j.xacts[i]
         for p in j.posts[x.first..x.end] {
@@ -488,6 +500,9 @@ priv fn is_held(j: Journal, x: Xact, p: Post) -> bool {
     held_before(j, before, p).add(p.amount).sign() >= 0
 }
 
+/// What did not pass a `check` that the journal has itself.
+pub fn doubtful(j: Journal) -> Vec<Warning> { [new_warning(j, j.xacts[d.x], "check-failed", d.message) for d in j.doubts] }
+
 /// How often an account is used, and where first.
 @derive(Copy)
 priv struct UsedAccount {
@@ -503,6 +518,7 @@ priv fn odd_things(j: Journal) -> Vec<Warning> needs { std.sys.Fs } {
     order.sort_by { a, b => j.xacts[a].date.cmp(j.xacts[b].date) }
     let past = new_past(.None)
     let out: Vec<Warning> = []
+    out.append_move(doubtful(j))
     let used: Vec<UsedAccount> = []
     for a in 0..j.accounts.len() { used.push(UsedAccount { acct: a.to_u32(), n: 0, x: 0 }) }
     let gone = taken_back(j)

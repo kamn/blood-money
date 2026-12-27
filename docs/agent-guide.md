@@ -189,7 +189,8 @@ has as cleared. If not, it changes nothing and gives the `difference`:
 Without a file, all entries not yet cleared must add up to the balance.
 
 **Check.** `check --json` lists what looks odd in the whole journal, with the same `warnings`: `odd-date`,
-`large-amount`, `possible-repeat`, `similar-account`, `missing-file`, and `no-rate` for an exchange that does not say its rate.
+`large-amount`, `possible-repeat`, `similar-account`, `missing-file`, `check-failed` for a rule of the user, and `no-rate` for an
+exchange that does not say its rate.
 When you add a sale, there is also `which-shares`.
 These are questions, not errors.
 
@@ -233,6 +234,27 @@ account Assets:Checking
 All of these can be left out. An entry before the first day, after the last or in another commodity is then an error,
 also for the accounts below it. `note type:` says what an account is, if its name does not: asset, liability, equity,
 income, expense, or cash, which `cashflow` is about. Without it, that is assets with a name such as Checking, Savings or Cash.
+
+## Asserts and checks
+
+The user can have rules of their own, which the journal keeps. With `assert`, an entry that breaks one is refused. With
+`check`, it is saved, and `add` and `check` have a `check-failed` in `warnings`:
+
+```ledger
+account Expenses:Travel
+    assert has_tag("Receipt")
+= /^Expenses:Eating Out/
+    check amount < 100
+tag Receipt
+    assert value =~ /^[0-9]+-[0-9]+$/
+```
+
+- Below `account`, it is about that account alone. Below `= /^NAME/`, also about the accounts below it. Below `tag`, `value` is what the tag says.
+- Write it as after `--limit`: `amount`, `account`, `payee`, `note`, `code`, `date`, `has_tag("NAME")`, `tag("NAME")`, with `and`, `or`, `not`.
+- It is asked of the entries below it in the file. For all entries, put it at the top. For new ones only, put it at the end.
+- Use `check` for what the bank's file cannot have, such as a receipt. One row that breaks an `assert` stops the whole `import`.
+- What `correct` took back is not asked, nor is what takes it back.
+- Do not take out or change a rule to get an entry in. Ask the user.
 
 ## Shares
 
@@ -289,6 +311,7 @@ Go by `code`; the words may change. Lines with `warning` or `note` are not error
 | `not-supported` | A ledger feature that is not in blood-money. Ask the user before you take the line out |
 | `not-an-entry` | `add` only takes dated entries. Lines such as `account NAME` go into the file itself |
 | `no-json` | This command has no JSON answer: leave out `--json` |
+| `assertion-failed` | The entry breaks a rule of the user. Correct the entry, or ask the user. See Asserts and checks |
 | `balance-assertion` | Look for a missing, repeated or wrong entry before that line |
 | `does-not-reconcile` | See Reconcile |
 | `repeated-entry` | It is there already; if it happened twice, give one a code |

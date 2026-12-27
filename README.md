@@ -88,6 +88,7 @@ Error: The entry does not balance: its amounts add up to $8.00
 | See where your money goes | `balance`, `register`, `incomestatement`, `balancesheet`, `cashflow` |
 | Plan | `budget`, `envelopes`, `--forecast` |
 | Take in the bank's file, and compare with it | `import`, `reconcile` |
+| Have rules of your own, such as a receipt for each trip | `assert` and `check` in the journal |
 | Correct a mistake, and close a month | `correct`, `lock` |
 | Follow shares and currencies | `gains`, `prices`, `-X '$'` |
 | Ask anything else | `sql` |

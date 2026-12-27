@@ -2112,3 +2112,135 @@ New account: Bank
 2024/03/02 Shop
     Food  $1
     Bank
+
+### rules of the user
+>>> j
+account Bank
+account Food
+account Trips
+    assert has_tag("Receipt")
+= /^Food/
+    check amount < 100
+
+2024/03/01 Open
+    Bank  $1000
+    Equity
+>>> in
+2024/03/02 Train
+    Trips  $50
+    Bank
+$ add --json < in
+{"note":"Nothing was added."}
+{"error":{"code":"assertion-failed","message":"Trips does not pass \"assert has_tag(\"Receipt\")\" from line 4","hint":"Put right what the \"assert\" of the journal asks for. Ask the user before you change that line","file":"j","line":13,"context":"2024/03/02 Train\n    Trips  $50\n    Bank"}}
+[exit 1]
+$ add < in
+Nothing was added.
+"j", line 13:
+> 2024/03/02 Train
+>     Trips  $50
+>     Bank
+Error: Trips does not pass "assert has_tag("Receipt")" from line 4
+[exit 1]
+>>> in
+2024/03/02 Train
+    ; Receipt: 12
+    Trips  $50
+    Bank
+
+2024/03/03 Feast
+    Food  $150
+    Bank
+$ add --json < in
+{"saved":true,"added":[{"date":"2024-03-02","payee":"Train","line":12},{"date":"2024-03-03","payee":"Feast","line":17}],"new_accounts":[],"warnings":[{"code":"check-failed","message":"Food does not pass \"check amount < 100\" from line 6","file":"j","line":17}]}
+[j is now]
+account Bank
+account Food
+account Trips
+    assert has_tag("Receipt")
+= /^Food/
+    check amount < 100
+
+2024/03/01 Open
+    Bank  $1000
+    Equity
+
+2024/03/02 Train
+    ; Receipt: 12
+    Trips  $50
+    Bank
+
+2024/03/03 Feast
+    Food  $150
+    Bank
+$ check
+line 17, 2024/03/03 Feast: Food does not pass "check amount < 100" from line 6
+$ check --json
+{"warnings":[{"code":"check-failed","message":"Food does not pass \"check amount < 100\" from line 6","file":"j","line":17}]}
+$ bal Food
+                $150  Food
+Warning: "j", line 17: 2024/03/03 Feast: Food does not pass "check amount < 100" from line 6
+>>> none
+
+$ correct 13 --json < none
+{"saved":true,"added":[{"date":"2024-03-02","payee":"Train","line":21}],"new_accounts":[],"warnings":[]}
+[j is now]
+account Bank
+account Food
+account Trips
+    assert has_tag("Receipt")
+= /^Food/
+    check amount < 100
+
+2024/03/01 Open
+    Bank  $1000
+    Equity
+
+2024/03/02 Train
+    ; Receipt: 12
+    Trips  $50
+    Bank
+
+2024/03/03 Feast
+    Food  $150
+    Bank
+
+2024/03/02 Train
+    ; Reverses: 2024/03/02 Train
+    Trips                                         $-50
+    Bank                                           $50
+$ correct 18 --json < none
+{"saved":true,"added":[{"date":"2024-03-03","payee":"Feast","line":26}],"new_accounts":[],"warnings":[]}
+[j is now]
+account Bank
+account Food
+account Trips
+    assert has_tag("Receipt")
+= /^Food/
+    check amount < 100
+
+2024/03/01 Open
+    Bank  $1000
+    Equity
+
+2024/03/02 Train
+    ; Receipt: 12
+    Trips  $50
+    Bank
+
+2024/03/03 Feast
+    Food  $150
+    Bank
+
+2024/03/02 Train
+    ; Reverses: 2024/03/02 Train
+    Trips                                         $-50
+    Bank                                           $50
+
+2024/03/03 Feast
+    ; Reverses: 2024/03/03 Feast
+    Food                                         $-150
+    Bank                                          $150
+$ check
+Nothing looks odd.
+$ bal Trips Food
+

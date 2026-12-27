@@ -31,7 +31,7 @@ fn guide(p: trial.Place) -> trial.Score needs { std.sys.Fs, std.sys.Process } fa
     let j: str = ""
     let blocks = text.split("\n```ledger\n")
     for i in 1..blocks.len() { j.push("${trial.before(blocks[i], "\n```")}\n\n") }
-    score.same("other blocks", "${blocks.len() - 1}", "5")
+    score.same("other blocks", "${blocks.len() - 1}", "6")
     p.put("j", "${j}2024/01/01 Broker\n    Assets:Broker  10 ABC @ $$5.00\n    Equity:Opening\naccount Income:Gains\n")?
     let sold = p.feed("-f j add --sell oldest", "${block(text, "ledger sale")}\n")?.all()
     score.check(sold.contains("Added"), sold)
