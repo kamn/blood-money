@@ -1210,12 +1210,12 @@ priv fn Reader.judge(mut r: Reader) {
     for f in std.mem.take(mut r.failures) {
         if settled.contains(f.x) { continue }
         if !f.is_assert {
-            r.j.doubts.push(Doubt { x: f.x, message: f.message })
+            r.j.doubts.push(Doubt { x: f.x, message: f.message.clone() })
             continue
         }
         let x = r.j.xacts[f.x]
         r.problems.push(Problem {
-            code: "assertion-failed", message: f.message, file: r.j.files[x.file].path.clone(), line: f.line,
+            code: "assertion-failed", message: f.message.clone(), file: r.j.files[x.file].path.clone(), line: f.line,
             context: r.j.s(r.j.trimmed_end(x.text)).to_owned()
         })
     }

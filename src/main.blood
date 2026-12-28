@@ -68,7 +68,7 @@ priv fn report(o: Options, mut out: std.bytes.Bytes) needs { std.sys.Fs, std.sys
     for w in warnings { warn(mut out, w) }
     // `check` has them in its answer.
     if o.command != "check" {
-        for w in doubts { warn(mut out, Problem { code: w.code, message: "${w.of}: ${w.message}", file: w.file, line: w.line, context: "" }) }
+        for w in doubts { warn(mut out, Problem { code: w.code.clone(), message: "${w.of}: ${w.message}", file: w.file.clone(), line: w.line, context: "" }) }
     }
     if done is .Err(f) { fail Fail { problems: f.problems.clone() } }
 }

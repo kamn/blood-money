@@ -253,8 +253,7 @@ priv fn note_past(mut past: Past, j: Journal, i: u32) {
     for p in j.posts[x.first..x.end] {
         if !is_counted(p) { continue }
         if keep {
-            let all = past.days.values_view_mut()
-            all[day].push_entry(paid_key(j, p), this)
+            past.days.with_value_mut(day) { all => all.push_entry(paid_key(j, p), this) }
         }
         let comm = j.comms.base(p.comm)
         let size = p.amount.abs()
