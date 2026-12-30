@@ -2,6 +2,8 @@
 
 # blood-money
 
+[![BloodPkg](https://bloodpkg.org/badge/kamn/blood-money.svg)](https://bloodpkg.org/pkg/kamn/blood-money/)
+
 Track your money in one text file. blood-money is a fast command-line ledger that your AI agent can run by itself:
 it adds each entry, checks it before it is saved, and tells you where your money goes.
 
