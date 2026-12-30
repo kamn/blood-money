@@ -1,5 +1,7 @@
-# A tag such as v0.0.1 tests the program on each system, and makes the downloads for docs/install.sh and docs/install.ps1.
-# Started by hand, it does the same without a release.
+# A tag such as v0.0.1 makes the downloads for docs/install.sh and docs/install.ps1. Tag only what passed on main: on Linux, its tests are not repeated.
+# Started by hand, it does the same without a release, and with all tests.
+# The programs for macOS are made on Linux and not run here, since GitHub often has no Mac free. Whoever releases tries them on a Mac:
+# tests/whole.blood and tests/install.sh, with what a start by hand has made.
 name: release
 on:
   workflow_dispatch:
@@ -12,8 +14,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { target: aarch64-apple-darwin, os: macos-15 }
-          - { target: x86_64-apple-darwin, os: macos-15 }
+          - { target: aarch64-apple-darwin, os: ubuntu-24.04 }
+          - { target: x86_64-apple-darwin, os: ubuntu-24.04 }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
           - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04 }
           - { target: x86_64-pc-windows-msvc, os: windows-2025, exe: .exe }
@@ -31,6 +33,25 @@ jobs:
       - uses: ./.github/actions/blood
       - run: blood check
       - run: blood test
+        if: runner.os == 'Windows' || github.ref_type != 'tag' && !contains(matrix.target, 'apple')
+      - name: A linker for macOS
+        if: contains(matrix.target, 'apple')
+        run: |
+          echo "ziglang==0.17.1 --hash=sha256:ea6cc5d87b033cf0aedfbc8f9549a908cae6c50ac31f1698188fa48a74524b54" > "$RUNNER_TEMP/zig.txt"
+          python3 -m venv "$RUNNER_TEMP/zig" && "$RUNNER_TEMP/zig/bin/pip" install -q --only-binary :all: --require-hashes -r "$RUNNER_TEMP/zig.txt"
+          # clang compiles, and zig links: it has what that needs of macOS.
+          mkdir "$RUNNER_TEMP/cc" "$RUNNER_TEMP/no-sdk"
+          cat > "$RUNNER_TEMP/cc/clang" <<'END'
+          #!/bin/bash
+          for a in "$@"; do case $a in -c|--version|-v|-E|-S|-print*|-dump*) exec /usr/bin/clang "$@";; esac; done
+          out=()
+          for a in "$@"; do case $a in --target=*|-isysroot*|--) ;; *) out+=("$a");; esac; done
+          exec "$RUNNER_TEMP/zig/bin/python" -m ziglang cc -target "${TARGET%%-*}-macos.15.0" "${out[@]}"
+          END
+          chmod +x "$RUNNER_TEMP/cc/clang"
+          echo "BLOOD_DIRECT_LD=0" >> "$GITHUB_ENV"
+          echo "BLOOD_MACOSX_SDK=$RUNNER_TEMP/no-sdk" >> "$GITHUB_ENV"
+          echo "BLOOD_CC=$RUNNER_TEMP/cc/clang" >> "$GITHUB_ENV"
       - name: Build
         run: |
           case "$TARGET" in
@@ -46,12 +67,14 @@ jobs:
           # Or it would not start on an older processor.
           case "$TARGET" in x86_64-*) export BLOOD_CPU=generic ;; esac
           blood build money.main --target "$TARGET" "$@" -o "$PROGRAM"
+          case "$TARGET" in
+            aarch64-apple-*) file "$PROGRAM" | tee /dev/stderr | grep -q "Mach-O 64-bit arm64 executable" ;;
+            x86_64-apple-*) file "$PROGRAM" | tee /dev/stderr | grep -q "Mach-O 64-bit x86_64 executable" ;;
+          esac
       - name: Try the program
+        if: "!contains(matrix.target, 'apple')"
         run: |
           case "$TARGET" in
-            x86_64-apple-darwin)
-              softwareupdate --install-rosetta --agree-to-license
-              arch -x86_64 bash tests/install.sh blood-money ;;
             *-windows-*)
               pwsh -File tests/install.ps1 "$PROGRAM"
               powershell -ExecutionPolicy Bypass -File tests/install.ps1 "$PROGRAM" ;;
