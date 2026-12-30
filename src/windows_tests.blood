@@ -37,7 +37,9 @@ test "a save on Windows keeps permissions, attributes and further streams" {
             std.sys.Fs.make_dir_all(dir)?
             let name = std.path.join(dir, "j")
             std.sys.write_text(name, "old\n")?
-            let note = std.os.open_bytes(path_of("$name:note").view_of(), std.os.O_WRONLY | std.os.O_CREAT, 0)?
+            // Only a path like this may name a further stream.
+            let further = "\\\\?\\${full_path(name).replace("/", "\\")}:note"
+            let note = std.os.open_bytes(path_of(further).view_of(), std.os.O_WRONLY | std.os.O_CREAT, 0)?
             defer std.os.close_quiet(move note)
             write_at(note, b"kept", 0)?
             said_by("icacls", "$name $own")?
@@ -47,7 +49,7 @@ test "a save on Windows keeps permissions, attributes and further streams" {
             let t = open_target(name)?
             t.write(b"new\n", 4) catch { f => { std.r#test.fail_msg(f.message()) } }
             assert "${said_by("icacls", name)?}${said_by("attrib", name)?}" == before
-            assert std.sys.Fs.read_text(name)? == "old\nnew\n" && std.sys.Fs.read_text("$name:note")? == "kept"
+            assert std.sys.Fs.read_text(name)? == "old\nnew\n" && std.sys.Fs.read_text(further)? == "kept"
         }
     }
 }
