@@ -55,8 +55,6 @@ jobs:
       - name: Build
         run: |
           case "$TARGET" in
-            # Without this, the assembler refuses the parts of an Intel Mac program.
-            x86_64-apple-*) set -- --lto=full ;;
             # Clang does not look for the files of gcc by itself for musl on ARM.
             *-linux-musl)
               mkdir "$RUNNER_TEMP/cc"
@@ -66,7 +64,7 @@ jobs:
           esac
           # Or it would not start on an older processor.
           case "$TARGET" in x86_64-*) export BLOOD_CPU=generic ;; esac
-          blood build money.main --target "$TARGET" "$@" -o "$PROGRAM"
+          blood build money.main --target "$TARGET" -o "$PROGRAM"
           case "$TARGET" in
             aarch64-apple-*) file "$PROGRAM" | tee /dev/stderr | grep -q "Mach-O 64-bit arm64 executable" ;;
             x86_64-apple-*) file "$PROGRAM" | tee /dev/stderr | grep -q "Mach-O 64-bit x86_64 executable" ;;
