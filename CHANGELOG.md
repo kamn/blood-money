@@ -1,6 +1,6 @@
 # Changes
 
-## 0.0.3 - 2026-12-27
+## 0.0.3 - 2026-12-30
 
 - **Rules of your own.** `assert` and `check` below `account`, `tag` and `= QUERY`, as in ledger. An entry that breaks an `assert` is refused, and one that does not pass a `check` gets a warning.
 
