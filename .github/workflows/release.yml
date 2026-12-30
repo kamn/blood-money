@@ -44,9 +44,26 @@ jobs:
           cat > "$RUNNER_TEMP/cc/clang" <<'END'
           #!/bin/bash
           for a in "$@"; do case $a in -c|--version|-v|-E|-S|-print*|-dump*) exec /usr/bin/clang "$@";; esac; done
+          zig=("$RUNNER_TEMP/zig/bin/python" -m ziglang)
           out=()
-          for a in "$@"; do case $a in --target=*|-isysroot*|--) ;; *) out+=("$a");; esac; done
-          exec "$RUNNER_TEMP/zig/bin/python" -m ziglang cc -target "${TARGET%%-*}-macos.15.0" "${out[@]}"
+          if [ "$TARGET" = aarch64-apple-darwin ]; then
+            for a in "$@"; do case $a in --target=*|-isysroot*|--) ;; *) out+=("$a");; esac; done
+            exec "${zig[@]}" cc -target aarch64-macos.15.0 "${out[@]}"
+          fi
+          # Blood signs the program where the linker has left room for that. For Intel, zig does so only if there are entitlements, here none.
+          echo '<plist version="1.0"><dict/></plist>' > "$RUNNER_TEMP/none.plist"
+          while [ $# -gt 0 ]; do
+            case $1 in
+              --target=*|-isysroot*|-F*|--) ;;
+              -o) out+=("-femit-bin=$2"); shift ;;
+              -Wl,-dead_strip) out+=(--gc-sections) ;;
+              -Wl,-x) out+=(-fstrip) ;;
+              @*|*.o) out+=("$1") ;;
+              *) echo "not known here: $1" >&2; exit 1 ;;
+            esac
+            shift
+          done
+          exec "${zig[@]}" build-exe -target x86_64-macos.15.0 -OReleaseSmall -lc --entitlements "$RUNNER_TEMP/none.plist" "${out[@]}"
           END
           chmod +x "$RUNNER_TEMP/cc/clang"
           echo "BLOOD_DIRECT_LD=0" >> "$GITHUB_ENV"
